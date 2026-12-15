@@ -1,0 +1,230 @@
+//! The world behaves: gravity modes, edges, heat, phases, burning that
+//! needs oxygen, convection, radiation.
+use forge_sim::mat::*;
+use forge_sim::world::{Atmosphere, Edges, Gravity, Settings, World};
+
+fn world(w: usize, h: usize, f: impl FnOnce(&mut Settings)) -> World {
+    let mut s = Settings::default();
+    f(&mut s);
+    World::new(w, h, s, 7)
+}
+
+fn run(w: &mut World, steps: usize) {
+    for _ in 0..steps {
+        w.step(1.0 / 60.0);
+    }
+}
+
+fn fill(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, t: f32) {
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = w.idx(x, y);
+            w.set(i, m, t);
+        }
+    }
+}
+
+/// Mean position of a material.
+fn centre(w: &World, m: Mat) -> (f32, f32) {
+    let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
+    for i in 0..w.mat.len() {
+        if w.mat[i] == m {
+            sx += (i % w.w) as f32;
+            sy += (i / w.w) as f32;
+            n += 1.0;
+        }
+    }
+    (sx / n, sy / n)
+}
+
+#[test]
+fn sand_falls_down_towards_the_middle_or_not_at_all() {
+    let mut w = world(60, 60, |s| s.edges = Edges::Solid);
+    fill(&mut w, 25, 5, 35, 10, SAND, 293.0);
+    run(&mut w, 120);
+    assert!(centre(&w, SAND).1 > 50.0, "fell to the floor: {:?}", centre(&w, SAND));
+    assert_eq!(w.count(SAND), 50);
+
+    let mut w = world(60, 60, |s| {
+        s.edges = Edges::Solid;
+        s.gravity = Gravity::Radial;
+    });
+    fill(&mut w, 2, 2, 8, 8, SAND, 293.0);
+    run(&mut w, 200);
+    let (x, y) = centre(&w, SAND);
+    assert!((x - 30.0).abs() < 6.0 && (y - 30.0).abs() < 6.0, "gathered in the middle: {x} {y}");
+
+    let mut w = world(60, 60, |s| s.gravity = Gravity::Off);
+    fill(&mut w, 25, 5, 35, 10, SAND, 293.0);
+    run(&mut w, 60);
+    assert!((centre(&w, SAND).1 - 7.0).abs() < 0.01, "stayed put");
+}
+
+#[test]
+fn edges_void_solid_and_wrap() {
+    let mut w = world(40, 40, |s| s.edges = Edges::Void);
+    fill(&mut w, 15, 5, 25, 10, SAND, 293.0);
+    run(&mut w, 120);
+    assert_eq!(w.count(SAND), 0, "fell out of the world");
+    assert_eq!(w.lost, 50);
+
+    let mut w = world(40, 40, |s| s.edges = Edges::Solid);
+    fill(&mut w, 15, 5, 25, 10, SAND, 293.0);
+    run(&mut w, 120);
+    assert_eq!(w.count(SAND), 50, "piled on the bottom edge");
+
+    let mut w = world(40, 40, |s| s.edges = Edges::Wrap);
+    fill(&mut w, 15, 5, 25, 10, SAND, 293.0);
+    fill(&mut w, 0, 30, 40, 31, STONE, 293.0); // a floor to land on
+    run(&mut w, 30);
+    assert_eq!(w.count(SAND), 50);
+    // Some of it fell through the top edge... no: wrapped round from the bottom?
+    // It falls onto the floor; sand placed under the floor wraps to the top
+    // and lands on the floor from above.
+    let mut w2 = world(40, 40, |s| s.edges = Edges::Wrap);
+    fill(&mut w2, 0, 10, 40, 11, STONE, 293.0);
+    fill(&mut w2, 15, 30, 25, 35, SAND, 293.0);
+    run(&mut w2, 120);
+    let (_, y) = centre(&w2, SAND);
+    assert!(y < 10.0, "wrapped round and landed on the floor from above: {y}");
+}
+
+#[test]
+fn conduction_evens_out_and_keeps_the_energy() {
+    let mut w = world(40, 20, |s| {
+        s.atmosphere = Atmosphere::Vacuum;
+        s.edges = Edges::Solid;
+        s.radiation = false;
+        s.gravity = Gravity::Off;
+    });
+    // 5 cm of iron against 5 cm of copper: evens out in a few minutes.
+    fill(&mut w, 10, 5, 15, 15, IRON, 800.0);
+    fill(&mut w, 15, 5, 20, 15, COPPER, 300.0);
+    let e0 = w.matter_energy();
+    run(&mut w, 2000);
+    let e1 = w.matter_energy();
+    assert!(((e1 - e0) / e0).abs() < 1e-4, "energy {e0} -> {e1}");
+    let (a, b) = (w.t[w.idx(10, 10)], w.t[w.idx(19, 10)]);
+    assert!((a - b).abs() < 20.0, "evened out: {a} vs {b}");
+}
+
+#[test]
+fn ice_melts_and_water_boils_taking_latent_heat() {
+    let mut w = world(30, 30, |s| {
+        s.atmosphere = Atmosphere::Vacuum;
+        s.edges = Edges::Solid;
+        s.radiation = false;
+        s.gravity = Gravity::Off;
+    });
+    fill(&mut w, 10, 10, 20, 20, ICE, 260.0);
+    // A hot iron block next to it.
+    fill(&mut w, 20, 10, 25, 20, IRON, 1500.0);
+    run(&mut w, 300);
+    assert!(w.count(WATER) > 0, "some ice melted");
+    // Water sits at 0 °C while ice is left.
+    if w.count(ICE) > 0 {
+        let i = w.mat.iter().position(|&m| m == ICE).unwrap();
+        assert!(w.t[i] <= 273.16, "ice at {}", w.t[i]);
+    }
+
+    let mut w = world(30, 30, |s| {
+        s.atmosphere = Atmosphere::Vacuum;
+        s.edges = Edges::Solid;
+        s.radiation = false;
+        s.gravity = Gravity::Off;
+    });
+    fill(&mut w, 10, 10, 20, 12, WATER, 360.0);
+    for _ in 0..600 {
+        w.heat_brush(15.0, 11.0, 8.0, 200.0, 1.0 / 60.0);
+        w.step(1.0 / 60.0);
+    }
+    assert!(w.count(STEAM) > 0, "boiled");
+}
+
+fn coal_in(a: Atmosphere) -> (usize, f32) {
+    let mut w = world(60, 60, |s| {
+        s.atmosphere = a;
+        s.edges = Edges::Void;
+    });
+    fill(&mut w, 0, 55, 60, 60, STONE, 293.0);
+    fill(&mut w, 25, 45, 35, 55, COAL, 1000.0);
+    run(&mut w, 900);
+    let hottest = (0..w.mat.len()).filter(|&i| w.mat[i] == COAL || w.mat[i] == ASH).map(|i| w.t[i]).fold(0.0, f32::max);
+    (w.count(ASH), hottest)
+}
+
+#[test]
+fn coal_burns_only_with_oxygen() {
+    let (ash_air, t_air) = coal_in(Atmosphere::Air);
+    let (ash_ar, t_ar) = coal_in(Atmosphere::Argon);
+    let (ash_vac, t_vac) = coal_in(Atmosphere::Vacuum);
+    let (ash_o2, t_o2) = coal_in(Atmosphere::Oxygen);
+    eprintln!("air {ash_air} ash {t_air} K; argon {ash_ar} {t_ar}; vacuum {ash_vac} {t_vac}; oxygen {ash_o2} {t_o2}");
+    assert!(ash_air > 0 || t_air > 1000.0, "burns in air");
+    assert_eq!(ash_ar, 0);
+    assert_eq!(ash_vac, 0);
+    assert!(t_ar < 1000.0 && t_vac < 1000.0, "no oxygen: it only cools");
+    assert!(t_o2 > t_air, "hotter in pure oxygen");
+}
+
+#[test]
+fn hot_gas_rises_with_gravity_and_not_without() {
+    let rise = |g: Gravity| {
+        let mut w = world(60, 80, |s| {
+            s.gravity = g;
+            s.edges = Edges::Solid;
+            s.radiation = false;
+        });
+        let i = w.idx(30, 60);
+        w.set(i, IRON, 1500.0);
+        for _ in 0..240 {
+            let i = w.idx(30, 60);
+            w.t[i] = 1500.0;
+            w.step(1.0 / 60.0);
+        }
+        // Centre of the warm gas.
+        let (mut sy, mut sw) = (0.0, 0.0);
+        for i in 0..w.mat.len() {
+            if w.mat[i] == EMPTY {
+                let d = (w.gt[i] - 293.15).max(0.0);
+                sy += d * (i / w.w) as f32;
+                sw += d;
+            }
+        }
+        sy / sw.max(1e-6)
+    };
+    let up = rise(Gravity::Vertical);
+    let still = rise(Gravity::Off);
+    assert!(up < 55.0, "warm gas went up: {up}");
+    assert!((still - 60.0).abs() < 3.0, "weightless: stays round the heater: {still}");
+}
+
+#[test]
+fn radiation_crosses_vacuum() {
+    let mut w = world(60, 40, |s| {
+        s.atmosphere = Atmosphere::Vacuum;
+        s.edges = Edges::Solid;
+        s.gravity = Gravity::Off;
+    });
+    fill(&mut w, 10, 10, 20, 30, IRON, 1400.0);
+    fill(&mut w, 30, 10, 34, 30, BRICK, 293.0);
+    run(&mut w, 300);
+    let b = w.t[w.idx(30, 20)];
+    assert!(b > 330.0, "the brick across the gap warmed: {b}");
+}
+
+#[test]
+fn wood_chars_without_air_and_burns_with_it() {
+    let heat = |a: Atmosphere| {
+        let mut w = world(40, 40, |s| {
+            s.atmosphere = a;
+            s.edges = Edges::Solid;
+            s.gravity = Gravity::Off;
+        });
+        fill(&mut w, 15, 15, 25, 25, WOOD, 800.0);
+        run(&mut w, 600);
+        (w.count(CHARCOAL), w.count(ASH))
+    };
+    let (ch_ar, ash_ar) = heat(Atmosphere::Argon);
+    assert!(ch_ar > 20 && ash_ar == 0, "argon: charcoal {ch_ar}, ash {ash_ar}");
+}

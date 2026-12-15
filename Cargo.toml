@@ -1,0 +1,34 @@
+[package]
+name = "forge-sim"
+description = "Falling-sand sandbox with real heat: conduction, convection, radiation, combustion that needs oxygen, melting and boiling."
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "forge_sim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forge-sim"
+path = "src/main.rs"
+
+[dependencies]
+sim-core = { git = "https://github.com/Plutonium239ohno/SimCore.git", branch = "main" }
+macroquad = "0.4.16"
+rayon = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Tests run the physics for many steps: keep them fast.
+[profile.test]
+opt-level = 3
