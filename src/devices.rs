@@ -92,6 +92,13 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                         ay = j / w.w;
                         continue;
                     }
+                    // Past the end, it pushes along the same stuff already
+                    // pumped out (pressure), to the first free cell.
+                    if w.mat[j] == w.mat[src] && k == Kind::Liquid {
+                        ax = j % w.w;
+                        ay = j / w.w;
+                        continue;
+                    }
                     let kj = mat::get(w.mat[j]).kind;
                     if kj == Kind::Empty || (kj == Kind::Gas && k != Kind::Gas) {
                         dst = Some(j);

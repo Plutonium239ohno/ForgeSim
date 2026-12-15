@@ -14,8 +14,8 @@ const O2_RHO: f32 = 1.43;
 const TO_FLAME: f32 = 0.6;
 /// Share of a powder cell that is gaps (air).
 const PORES: f32 = 0.4;
-/// Soot concentration per kg of soot made in one cell.
-const SOOT_PER_KG: f32 = 1.2e7;
+/// Smoke density per unit of soot mass fraction in the gas.
+const SOOT_PER_FRACTION: f32 = 60.0;
 /// Burn rates in the table are per 1 cm² face.
 const RATE_PER_FACE: f32 = FACE / 1e-4;
 
@@ -24,11 +24,60 @@ fn flame_limit(o2: f32) -> f32 {
     300.0 + 1740.0 * (o2 / 0.21).sqrt().min(1.8)
 }
 
+/// A flame or fire touches the cell (piloted ignition).
+fn flame_near(w: &World, cx: usize, cy: usize) -> bool {
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+        w.nb(cx, cy, dx, dy).is_some_and(|j| {
+            let m = w.mat[j];
+            m == mat::FIRE || (m == EMPTY && w.gt[j] > 900.0) || (w.fuel[j] < 1.0 && w.t[j] > 700.0 && mat::get(m).burn.is_some())
+        })
+    })
+}
+
+/// A fire cell: heats fuel it touches towards burning, then dies down into
+/// hot gas (quickly without oxygen).
+fn fire_cell(w: &mut World, i: usize, cx: usize, cy: usize, dh: f32) {
+    let o2 = w.o2[i];
+    let t = w.t[i];
+    // Its own gas is flame-hot (and lights what that touches).
+    if w.gas_active() && o2 > 0.02 {
+        w.gt[i] = w.gt[i].max(t);
+    }
+    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let Some(j) = w.nb(cx, cy, dx, dy) else { continue };
+        let mj = w.mat[j];
+        if mj == EMPTY || mj == mat::FIRE {
+            continue;
+        }
+        if let Some(b) = mat::get(mj).burn
+            && w.t[j] < b.ignite + 60.0
+            && o2 > 0.02
+        {
+            // Lit: brought up to where it burns of its own accord.
+            w.t[j] += (b.ignite + 60.0 - w.t[j]) * 0.3;
+        } else if mat::get(mj).device.is_none() && w.t[j] < t {
+            // Anything else just warms a little.
+            let c = w.cap(j);
+            w.t[j] += (t - w.t[j]).min(30.0 * dh * 0.001 / c.max(1e-6)).max(0.0);
+        }
+    }
+    // Lasts about a second with air, an instant without.
+    let life = if o2 > 0.02 { 1.0 } else { 0.05 };
+    if w.rng.chance((dh / w.settings.heat_speed.max(1.0) / life).min(1.0)) {
+        w.mat[i] = EMPTY;
+        w.aux[i] = 0;
+        if w.gas_active() {
+            w.gt[i] = w.gt[i].max(t);
+        }
+    }
+}
+
 pub fn step(w: &mut World, dt: f32) {
     let n = w.mat.len();
     let gas_on = w.gas_active();
     let cg = w.gas_capacity();
-    let o2_cell = O2_RHO * VOL * w.gas_factor(); // kg of O2 in a cell of pure oxygen
+    let o2_cell = O2_RHO * VOL * w.gas_factor();
+    let gas_mass = (w.settings.atmosphere.gas().rho * VOL * w.gas_factor()).max(1e-12); // kg of O2 in a cell of pure oxygen
     let amb_o2 = w.settings.atmosphere.gas().o2;
     let vacuum = w.settings.atmosphere.is_vacuum();
     for i in 0..n {
@@ -40,11 +89,17 @@ pub fn step(w: &mut World, dt: f32) {
         let (cx, cy) = (i % w.w, i / w.w);
 
         // ---- Burning ----
+        // ---- Fire: lights what it touches, fades, needs oxygen ----
+        if m == mat::FIRE {
+            fire_cell(w, i, cx, cy, dt);
+            continue;
+        }
+
         if let Some(b) = x.burn
-            && w.t[i] >= b.ignite
+            && (w.t[i] >= b.ignite || (w.t[i] >= b.flash && flame_near(w, cx, cy)))
             && !vacuum
         {
-            let f = ((w.t[i] - b.ignite) / 400.0).clamp(0.05, 1.0);
+            let f = ((w.t[i] - b.flash) / 400.0).clamp(0.05, 1.0);
             let mass = w.mass(i);
             let ci = w.cap(i);
             let mut burnt_total = 0.0;
@@ -60,6 +115,10 @@ pub fn step(w: &mut World, dt: f32) {
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let Some(j) = w.nb(cx, cy, dx, dy) else { continue };
                 match mat::get(w.mat[j]).kind {
+                    _ if w.mat[j] == mat::FIRE => {
+                        sources[ns] = (j, true);
+                        ns += 1;
+                    }
                     Kind::Empty => {
                         sources[ns] = (j, true);
                         ns += 1;
@@ -102,15 +161,19 @@ pub fn step(w: &mut World, dt: f32) {
                 let mut to_cell = heat;
                 if gas_on {
                     let gas_room = ((cap - w.gt[j]) * cgj).max(0.0);
-                    let g = (heat * TO_FLAME).max(heat - cell_room).min(gas_room);
+                    // A burning liquid gets back more of its flame's heat
+                    // (radiated down onto its surface): pool fires keep going.
+                    let share = if x.kind == Kind::Liquid { TO_FLAME * 0.55 } else { TO_FLAME };
+                    let g = (heat * share).max(heat - cell_room).min(gas_room);
                     w.gt[j] += g / cgj;
                     to_cell -= g;
                 }
                 w.t[i] += to_cell.min(cell_room) / ci;
                 if flame {
                     // Smoke: more when starved of oxygen.
-                    let starved = 1.0 + 3.0 * (1.0 - w.o2[j] / 0.21).clamp(0.0, 1.0);
-                    w.soot[j] = (w.soot[j] + burnt * b.soot * SOOT_PER_KG * starved).min(1.0);
+                    // The soot is spread through all the gas the cell stands for.
+                    let starved = 1.0 + 2.0 * (1.0 - w.o2[j] / amb_o2.max(0.21)).clamp(0.0, 1.0);
+                    w.soot[j] = (w.soot[j] + burnt * b.soot / gas_mass * SOOT_PER_FRACTION * starved).min(1.0);
                 }
             }
             if burnt_total > 0.0 {

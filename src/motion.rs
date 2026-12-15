@@ -89,6 +89,8 @@ pub fn step(w: &mut World) {
                 let wm = w.weight(i);
                 fall(w, i, cx, cy, dir_index(gx, gy, r), x.kind, wm, runny)
             }
+            // Fire clings to what it's burning: it drifts up slowly.
+            Kind::Gas if m == mat::FIRE && !w.rng.chance(0.2) => None,
             Kind::Gas => rise(w, i, cx, cy, gx, gy),
             _ => None,
         };
@@ -124,10 +126,30 @@ fn try_move(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind,
     }
 }
 
+/// Cells a falling grain or drop can drop in one step (free fall).
+const FALL: usize = 3;
+
 fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm: f32, runny: bool) -> Option<usize> {
-    // Straight down.
+    // Straight down, several cells while the way is clear.
     if let Ok(r) = try_move(w, i, cx, cy, d, kind, wm) {
-        return r;
+        let Some(mut at) = r else { return None };
+        for _ in 1..FALL {
+            let (ax, ay) = (at % w.w, at / w.w);
+            let (dx, dy) = DIRS[d];
+            match w.nb(ax, ay, dx, dy) {
+                Some(j) if w.mat[j] == mat::EMPTY => {
+                    swap(w, at, j);
+                    at = j;
+                }
+                None if w.settings.edges == Edges::Void => {
+                    w.clear_cell(at);
+                    w.lost += 1;
+                    return None;
+                }
+                _ => break,
+            }
+        }
+        return Some(at);
     }
     if !runny {
         return None;
@@ -142,7 +164,8 @@ fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm:
     if kind != Kind::Liquid {
         return None;
     }
-    // Liquids spread sideways, a few cells at a time.
+    // Liquids spread sideways, runny ones further.
+    let reach = (fluidity(w.mat[i], w.t[i]) * 10.0).round().clamp(1.0, 10.0) as usize;
     let s = if w.rng.coin() { 2 } else { 6 };
     for s in [s, 8 - s] {
         let dd = (d + s) % 8;
@@ -150,7 +173,7 @@ fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm:
         let mut at = i;
         let (mut ax, mut ay) = (cx, cy);
         let mut went = false;
-        for _ in 0..4 {
+        for _ in 0..reach {
             match w.nb(ax, ay, dx, dy) {
                 Some(j) if mat::get(w.mat[j]).kind == Kind::Empty => {
                     swap(w, at, j);

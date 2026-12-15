@@ -152,7 +152,7 @@ impl Canvas {
                                 c = [c[0] + (b[0] - c[0]) * a, c[1] + (b[1] - c[1]) * a, c[2] + (b[2] - c[2]) * a];
                             }
                         }
-                        let s = (w.soot[i] * 1.6).min(0.85);
+                        let s = (w.soot[i] * 1.2).min(0.8);
                         if s > 0.0 {
                             let smoke = [0.32, 0.31, 0.3];
                             c = [c[0] + (smoke[0] - c[0]) * s, c[1] + (smoke[1] - c[1]) * s, c[2] + (smoke[2] - c[2]) * s];
@@ -164,7 +164,12 @@ impl Canvas {
                         if let Some(d) = x.device {
                             c = device_look(w, i, d, c);
                         }
-                        if x.kind == Kind::Gas {
+                        if m == mat::FIRE {
+                            // A flame: bright, flickering.
+                            let b = blackbody(w.t[i].max(1300.0));
+                            let f = 0.75 + 0.5 * ((w.shade[i] as u32 * 7 + w.frame) % 13) as f32 / 13.0;
+                            c = [b[0] * f, b[1] * f * 0.8, b[2] * f * 0.5];
+                        } else if x.kind == Kind::Gas {
                             // Vapour: a translucent wisp over the background.
                             let a = 0.45;
                             c = [bg[0] + (c[0] - bg[0]) * a, bg[1] + (c[1] - bg[1]) * a, bg[2] + (c[2] - bg[2]) * a];

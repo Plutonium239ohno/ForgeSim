@@ -238,7 +238,8 @@ pub fn step(w: &mut World, dt: f32) {
         let mut no = std::mem::take(&mut w.scratch2);
         let mut ns = std::mem::take(&mut w.div);
         let wr: &World = w;
-        let decay = 1.0 - 0.03 * dt;
+        // Smoke thins out as it mixes into the air.
+        let decay = 1.0 - 0.12 * dt;
         nt.par_iter_mut().zip(no.par_iter_mut()).zip(ns.par_iter_mut()).enumerate().for_each(|(i, ((t, o), sm))| {
             let (u, v) = (wr.u[i], wr.v[i]);
             if !wr.open_mask[i] || still(u, v, dt) {

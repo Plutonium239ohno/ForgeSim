@@ -77,7 +77,8 @@ fn spawner_drain_and_pump() {
         let i = w.idx(5, y);
         w.set_aux(i, PUMP, 293.0, 3); // up
     }
-    fill(&mut w, 6, 0, 7, 12, STONE, 293.0); // a wall to hold what comes out
+    fill(&mut w, 6, 0, 7, 12, STONE, 293.0); // a basin to hold what comes out
+    fill(&mut w, 0, 11, 5, 12, STONE, 293.0);
     run(&mut w, 120);
     let above = (0..w.mat.len()).filter(|&i| w.mat[i] == WATER && i / w.w < 30).count();
     assert!(above > 20, "pumped up: {above}");
@@ -145,4 +146,31 @@ fn fill_and_rect() {
     w.fill(3, 3, &Brush::of(BRICK));
     assert_eq!(w.count(BRICK), 16);
     assert_eq!(w.count(STONE), 0);
+}
+
+#[test]
+fn fire_lights_wood_in_air_not_in_argon() {
+    let lit = |a: Atmosphere| {
+        let mut w = world(40, 40, |s| s.atmosphere = a);
+        fill(&mut w, 0, 35, 40, 40, STONE, 293.0);
+        fill(&mut w, 15, 25, 25, 35, WOOD, 293.0);
+        fill(&mut w, 14, 22, 26, 25, FIRE, 1400.0);
+        run(&mut w, 300);
+        (0..w.mat.len()).filter(|&i| w.mat[i] == WOOD && w.fuel[i] < 1.0).count() + w.count(CHARCOAL) + w.count(ASH)
+    };
+    let air = lit(Atmosphere::Air);
+    let argon = lit(Atmosphere::Argon);
+    assert!(air > 5, "lit in air: {air}");
+    assert_eq!(argon, 0, "not in argon");
+}
+
+#[test]
+fn gasoline_lights_from_a_flame_at_room_temperature() {
+    let mut w = world(40, 40, |_| {});
+    fill(&mut w, 0, 30, 40, 40, GASOLINE, 293.0);
+    run(&mut w, 30);
+    assert_eq!(w.count(GASOLINE), 400, "doesn't light by itself");
+    fill(&mut w, 18, 28, 22, 30, FIRE, 1400.0);
+    run(&mut w, 600);
+    assert!(w.count(GASOLINE) < 380, "burnt: {}", w.count(GASOLINE));
 }

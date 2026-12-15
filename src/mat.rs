@@ -57,8 +57,10 @@ pub struct Transition {
 /// Burning: needs oxygen from the gas next to it.
 #[derive(Clone, Copy, Debug)]
 pub struct Burn {
-    /// Below this nothing happens (K).
+    /// It catches by itself above this (autoignition, K)...
     pub ignite: f32,
+    /// ...or above this when a flame or fire touches it (flash point).
+    pub flash: f32,
     /// Heat released per kg of fuel burnt (J/kg).
     pub heat: f32,
     /// Oxygen used per kg of fuel (kg/kg).
@@ -160,11 +162,22 @@ const fn tr(t: f32, to: Mat, latent: f32) -> Option<Transition> {
 }
 
 const fn burn(ignite: f32, heat: f32, o2: f32, rate: f32, ash: Mat, soot: f32) -> Option<Burn> {
-    Some(Burn { ignite, heat, o2, rate, ash, ash_chance: 1.0, soot })
+    Some(Burn { ignite, flash: ignite, heat, o2, rate, ash, ash_chance: 1.0, soot })
+}
+
+/// The same with a flash point below the autoignition temperature.
+const fn flash(b: Option<Burn>, t: f32) -> Option<Burn> {
+    match b {
+        Some(mut b) => {
+            b.flash = t;
+            Some(b)
+        }
+        None => None,
+    }
 }
 
 const fn burn_ash(ignite: f32, heat: f32, o2: f32, rate: f32, ash_chance: f32, soot: f32) -> Option<Burn> {
-    Some(Burn { ignite, heat, o2, rate, ash: ASH, ash_chance, soot })
+    Some(Burn { ignite, flash: ignite * 0.85, heat, o2, rate, ash: ASH, ash_chance, soot })
 }
 
 // ---- Ids (the table below is built in this order; a test checks it) ----
@@ -204,6 +217,8 @@ pub const ALLOY: Mat = 32;
 pub const MOLTEN_ALLOY: Mat = 33;
 /// First metal: metal k is METAL0 + 2k (solid), + 1 (molten).
 pub const METAL0: Mat = 34;
+/// Fire: a short-lived flame you can paint to light things.
+pub const FIRE: Mat = METAL0 + 2 * NMETALS as Mat;
 
 /// A metal: name, solid and liquid properties, melting point.
 pub struct Metal {
@@ -367,7 +382,7 @@ fn build() -> Vec<Material> {
         cp: 2000.0,
         k: 0.15,
         up: tr(470.0, OIL_VAPOUR, 300e3),
-        burn: burn(520.0, 42e6, 3.4, 8e-6, EMPTY, 0.1),
+        burn: flash(burn(520.0, 42e6, 3.4, 8e-6, EMPTY, 0.1), 260.0),
         flow: Flow::Fluid(0.4),
         desc: "boiled, it gives oil vapour (which condenses into gasoline, kerosene or diesel by how cold it meets) and leaves tar",
         ..BASE
@@ -382,7 +397,7 @@ fn build() -> Vec<Material> {
         cp: 2200.0,
         k: 0.12,
         up: tr(400.0, OIL_VAPOUR, 350e3),
-        burn: burn(520.0, 46e6, 3.5, 2e-5, EMPTY, 0.03),
+        burn: flash(burn(520.0, 46e6, 3.5, 2e-5, EMPTY, 0.03), 230.0),
         desc: "light fuel: boils off easily, burns fast",
         ..BASE
     });
@@ -396,7 +411,7 @@ fn build() -> Vec<Material> {
         cp: 2010.0,
         k: 0.15,
         up: tr(500.0, OIL_VAPOUR, 300e3),
-        burn: burn(500.0, 43e6, 3.4, 1.2e-5, EMPTY, 0.04),
+        burn: flash(burn(500.0, 43e6, 3.4, 1.2e-5, EMPTY, 0.04), 320.0),
         desc: "lamp and jet fuel",
         ..BASE
     });
@@ -410,7 +425,7 @@ fn build() -> Vec<Material> {
         cp: 2050.0,
         k: 0.13,
         up: tr(600.0, OIL_VAPOUR, 250e3),
-        burn: burn(490.0, 45e6, 3.4, 1e-5, EMPTY, 0.05),
+        burn: flash(burn(490.0, 45e6, 3.4, 1e-5, EMPTY, 0.05), 330.0),
         flow: Flow::Fluid(0.7),
         desc: "heavier fuel: ignites from heat alone at ~210 °C",
         ..BASE
@@ -424,7 +439,7 @@ fn build() -> Vec<Material> {
         weight: 1100.0,
         cp: 1500.0,
         k: 0.2,
-        burn: burn(600.0, 40e6, 3.2, 5e-6, EMPTY, 0.15),
+        burn: flash(burn(600.0, 40e6, 3.2, 5e-6, EMPTY, 0.15), 470.0),
         flow: Flow::Fluid(0.02),
         desc: "the heavy residue of crude: cracks into lighter fuel above ~450 °C",
         ..BASE
@@ -439,7 +454,7 @@ fn build() -> Vec<Material> {
         cp: 2000.0,
         k: 0.02,
         eps: 0.1,
-        burn: burn(520.0, 45e6, 3.4, 3e-5, EMPTY, 0.03),
+        burn: flash(burn(520.0, 45e6, 3.4, 3e-5, EMPTY, 0.03), 200.0),
         desc: "condenses where it meets something cold: diesel (above ~250 °C), kerosene, or gasoline (below ~150 °C)",
         ..BASE
     });
@@ -453,7 +468,7 @@ fn build() -> Vec<Material> {
         cp: 14300.0,
         k: 0.18,
         eps: 0.05,
-        burn: burn(800.0, 120e6, 8.0, 5e-5, STEAM, 0.0),
+        burn: flash(burn(800.0, 120e6, 8.0, 5e-5, STEAM, 0.0), 20.0),
         desc: "lightest gas; burns to steam",
         ..BASE
     });
@@ -516,6 +531,19 @@ fn build() -> Vec<Material> {
             ..BASE
         });
     }
+    add(FIRE, Material {
+        name: "Fire",
+        kind: K::Gas,
+        group: G::Fuels,
+        color: [255, 150, 40],
+        rho: 100.0,
+        weight: 0.3,
+        cp: 1000.0,
+        k: 0.1,
+        eps: 0.0,
+        desc: "a flame: lights what it touches (if there is oxygen), then dies down",
+        ..BASE
+    });
     v
 }
 
@@ -590,6 +618,7 @@ pub fn paint_temperature(m: Mat, ambient: f32) -> f32 {
             MOLTEN_GLASS => 1700.0,
             _ => d.t + 60.0,
         },
+        (Kind::Gas, None, _) if m == FIRE => 1400.0,
         (Kind::Gas, None, _) => ambient,
         (_, _, Some(u)) if u.t < ambient => u.t - 10.0,
         _ => ambient,
@@ -606,6 +635,7 @@ mod tests {
         assert_eq!(get(MOLTEN_COPPER).name, "Molten copper");
         assert_eq!(get(MERCURY).name, "Mercury");
         assert_eq!(get(TURBINE).name, "Turbine");
+        assert_eq!(get(FIRE).name, "Fire");
         assert!(count() < 255);
     }
 }
