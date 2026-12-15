@@ -28,17 +28,8 @@ fn fluidity(m: mat::Mat, t: f32) -> f32 {
     }
 }
 
-/// Swap two cells' contents (material and the gas around it travel
-/// together, so a falling stone pushes the air up out of its way).
 fn swap(w: &mut World, a: usize, b: usize) {
-    w.mat.swap(a, b);
-    w.t.swap(a, b);
-    w.latent.swap(a, b);
-    w.fuel.swap(a, b);
-    w.shade.swap(a, b);
-    w.gt.swap(a, b);
-    w.o2.swap(a, b);
-    w.soot.swap(a, b);
+    w.swap_cells(a, b);
 }
 
 /// Can `m` (weight `wm`) move into cell j? Empty or vapour: yes; a lighter
@@ -50,7 +41,7 @@ fn can_enter(w: &mut World, m_kind: Kind, wm: f32, j: usize) -> bool {
         Kind::Empty => true,
         Kind::Gas => m_kind != Kind::Gas,
         Kind::Liquid if matches!(m_kind, Kind::Powder | Kind::Liquid) => {
-            let wj = mat::get(tj).weight;
+            let wj = w.weight(j);
             wm > wj * 1.02 && w.rng.chance(0.5)
         }
         _ => false,
@@ -95,7 +86,8 @@ pub fn step(w: &mut World) {
                 // A liquid falls freely; how runny it is only decides how
                 // readily it spreads once it lands.
                 let runny = x.kind != Kind::Liquid || w.rng.chance(fluidity(m, w.t[i]));
-                fall(w, i, cx, cy, dir_index(gx, gy, r), x.kind, x.weight, runny)
+                let wm = w.weight(i);
+                fall(w, i, cx, cy, dir_index(gx, gy, r), x.kind, wm, runny)
             }
             Kind::Gas => rise(w, i, cx, cy, gx, gy),
             _ => None,

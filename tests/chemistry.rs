@@ -1,0 +1,148 @@
+//! Alloys, oil, lithium, devices, undo.
+use forge_sim::mat::*;
+use forge_sim::world::{Atmosphere, Brush, Edges, Gravity, Settings, World};
+
+fn world(w: usize, h: usize, f: impl FnOnce(&mut Settings)) -> World {
+    let mut s = Settings::default();
+    s.edges = Edges::Solid;
+    f(&mut s);
+    World::new(w, h, s, 11)
+}
+
+fn run(w: &mut World, steps: usize) {
+    for _ in 0..steps {
+        w.step(1.0 / 60.0);
+    }
+}
+
+fn fill(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, t: f32) {
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = w.idx(x, y);
+            w.set(i, m, t);
+        }
+    }
+}
+
+#[test]
+fn molten_copper_and_tin_make_bronze() {
+    let mut w = world(40, 40, |s| {
+        s.atmosphere = Atmosphere::Argon;
+        s.radiation = false;
+    });
+    fill(&mut w, 0, 35, 40, 40, BRICK, 1500.0);
+    fill(&mut w, 10, 20, 30, 33, MOLTEN_COPPER, 1500.0);
+    fill(&mut w, 10, 33, 30, 35, MOLTEN_TIN, 1500.0);
+    run(&mut w, 120);
+    let alloys: Vec<usize> = (0..w.mat.len()).filter(|&i| w.mat[i] == MOLTEN_ALLOY || w.mat[i] == ALLOY).collect();
+    assert!(alloys.len() > 100, "mixed: {}", alloys.len());
+    let names: std::collections::HashSet<String> = alloys.iter().map(|&i| w.name(i)).collect();
+    assert!(names.iter().any(|n| n.contains("bronze")), "{names:?}");
+}
+
+#[test]
+fn heater_holds_its_temperature_and_warms_its_neighbours() {
+    let mut w = world(30, 30, |s| s.atmosphere = Atmosphere::Vacuum);
+    let i = w.idx(15, 15);
+    w.set_aux(i, HEATER, 1000.0, 1000);
+    let j = w.idx(16, 15);
+    w.set(j, IRON, 293.0);
+    run(&mut w, 120);
+    assert_eq!(w.t[i], 1000.0);
+    assert!(w.t[j] > 400.0, "{}", w.t[j]);
+}
+
+#[test]
+fn spawner_drain_and_pump() {
+    // Spawner copies the water touching it.
+    let mut w = world(30, 30, |s| s.gravity = Gravity::Off);
+    let s = w.idx(15, 15);
+    w.set(s, SPAWNER, 293.0);
+    let j = w.idx(16, 15);
+    w.set(j, WATER, 293.0);
+    run(&mut w, 30);
+    assert!(w.count(WATER) > 2);
+
+    // Drain eats what touches it.
+    let mut w = world(30, 30, |_| {});
+    fill(&mut w, 0, 29, 30, 30, DRAIN, 293.0);
+    fill(&mut w, 10, 10, 20, 20, SAND, 293.0);
+    run(&mut w, 200);
+    assert_eq!(w.count(SAND), 0);
+
+    // A pump line lifts water up out of a pool.
+    let mut w = world(30, 40, |_| {});
+    fill(&mut w, 0, 35, 30, 40, WATER, 293.0);
+    for y in 10..36 {
+        let i = w.idx(5, y);
+        w.set_aux(i, PUMP, 293.0, 3); // up
+    }
+    fill(&mut w, 6, 0, 7, 12, STONE, 293.0); // a wall to hold what comes out
+    run(&mut w, 120);
+    let above = (0..w.mat.len()).filter(|&i| w.mat[i] == WATER && i / w.w < 30).count();
+    assert!(above > 20, "pumped up: {above}");
+}
+
+#[test]
+fn crude_boils_to_fractions_and_leaves_tar() {
+    let mut w = world(30, 30, |s| {
+        s.atmosphere = Atmosphere::Nitrogen;
+        s.gravity = Gravity::Off;
+    });
+    fill(&mut w, 10, 10, 20, 20, CRUDE, 460.0);
+    for x in 8..22 {
+        for y in [9, 20] {
+            let i = w.idx(x, y);
+            w.set_aux(i, HEATER, 700.0, 700);
+        }
+    }
+    run(&mut w, 600);
+    assert!(w.count(OIL_VAPOUR) + w.count(GASOLINE) + w.count(KEROSENE) + w.count(DIESEL) > 10, "boiled");
+    assert!(w.count(TAR) > 2, "tar left");
+    let grades: std::collections::HashSet<u16> = (0..w.mat.len()).filter(|&i| w.mat[i] == OIL_VAPOUR).map(|i| w.aux[i]).collect();
+    assert!(!grades.is_empty(), "{grades:?}");
+}
+
+#[test]
+fn vapour_condenses_by_its_grade() {
+    let mut w = world(10, 10, |s| {
+        s.atmosphere = Atmosphere::Nitrogen;
+        s.gravity = Gravity::Off;
+    });
+    for (x, g) in [(2, 0u16), (5, 2)] {
+        let i = w.idx(x, 5);
+        w.set_aux(i, OIL_VAPOUR, 300.0, g);
+    }
+    run(&mut w, 200);
+    assert_eq!(w.count(GASOLINE), 1);
+    assert_eq!(w.count(DIESEL), 1);
+}
+
+#[test]
+fn lithium_fizzes_in_water() {
+    let mut w = world(30, 30, |s| s.atmosphere = Atmosphere::Nitrogen);
+    fill(&mut w, 0, 20, 30, 30, WATER, 293.0);
+    fill(&mut w, 12, 18, 16, 22, LITHIUM, 293.0);
+    run(&mut w, 300);
+    assert!(w.count(HYDROGEN) > 0 || w.count(STEAM) > 0, "made hydrogen");
+}
+
+#[test]
+fn undo_restores() {
+    let mut w = world(20, 20, |_| {});
+    let snap = w.snapshot();
+    w.paint(10.0, 10.0, 3.0, false, &Brush::of(STONE));
+    assert!(w.count(STONE) > 0);
+    assert!(w.restore(&snap));
+    assert_eq!(w.count(STONE), 0);
+}
+
+#[test]
+fn fill_and_rect() {
+    let mut w = world(20, 20, |_| {});
+    w.paint_rect((2.0, 2.0), (5.0, 5.0), &Brush::of(STONE));
+    assert_eq!(w.count(STONE), 16);
+    w.fill(3, 3, &Brush::of(BRICK));
+    assert_eq!(w.count(BRICK), 16);
+    assert_eq!(w.count(STONE), 0);
+}

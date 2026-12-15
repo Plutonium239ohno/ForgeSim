@@ -2,7 +2,7 @@
 //! the glow of hot things (from dull red to white), flames (hot gas),
 //! smoke, and the heat / oxygen / flow views.
 
-use forge_sim::mat::{self, Kind, EMPTY};
+use forge_sim::mat::{self, Device, Kind, EMPTY};
 use forge_sim::world::World;
 use macroquad::prelude::*;
 
@@ -18,10 +18,10 @@ impl View {
     pub const ALL: [View; 4] = [View::Normal, View::Heat, View::Oxygen, View::Flow];
     pub fn name(self) -> &'static str {
         match self {
-            View::Normal => "Normal",
+            View::Normal => "Plain",
             View::Heat => "Heat",
-            View::Oxygen => "Oxygen",
-            View::Flow => "Gas flow",
+            View::Oxygen => "O₂",
+            View::Flow => "Flow",
         }
     }
 }
@@ -68,6 +68,35 @@ fn heat_map(t: f32) -> [f32; 3] {
     [1.0, 1.0, 1.0]
 }
 
+/// Devices get a pattern: fans and pumps show their direction in
+/// stripes, turbines a hatch, spawners a hint of what they make.
+fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
+    let (x, y) = ((i % w.w) as i32, (i / w.w) as i32);
+    match d {
+        Device::Fan | Device::Pump => {
+            let (dx, dy) = forge_sim::devices::DIRS[(w.aux[i] & 3) as usize];
+            // Chevrons that point the way it pushes.
+            let along = x * dx + y * dy;
+            let across = (x * dy - y * dx).abs();
+            let k = (along - across).rem_euclid(4);
+            let f = if k < 2 { 1.15 } else { 0.7 };
+            c.map(|v| v * f)
+        }
+        Device::Turbine => {
+            let f = if (x + y).rem_euclid(3) == 0 { 0.65 } else { 1.0 };
+            c.map(|v| v * f)
+        }
+        Device::Spawner if w.aux[i] != 0 && (x + y).rem_euclid(2) == 0 => {
+            let k = mat::get(w.aux[i] as u8).color;
+            [0.5 * c[0] + 0.5 * k[0] as f32 / 255.0, 0.5 * c[1] + 0.5 * k[1] as f32 / 255.0, 0.5 * c[2] + 0.5 * k[2] as f32 / 255.0]
+        }
+        Device::Detector | Device::Heater | Device::Cooler | Device::Drain | Device::Spawner => {
+            let edge = (x + y).rem_euclid(2) == 0;
+            c.map(|v| v * if edge { 1.0 } else { 0.85 })
+        }
+    }
+}
+
 pub struct Canvas {
     pub image: Image,
     pub texture: Texture2D,
@@ -84,10 +113,12 @@ impl Canvas {
     pub fn paint(&mut self, w: &World, view: View) {
         let bg = [0.05, 0.05, 0.07];
         let gas_on = w.gas_active();
+        use rayon::prelude::*;
         let px = self.image.get_image_data_mut();
-        for i in 0..w.mat.len() {
+        px.par_iter_mut().enumerate().for_each(|(i, out)| {
             let m = w.mat[i];
             let x = mat::get(m);
+            let color = w.color(i);
             let c: [f32; 3] = match view {
                 View::Heat => heat_map(w.temp(i)),
                 View::Oxygen => {
@@ -96,18 +127,17 @@ impl Canvas {
                         [0.1 * o, 0.25 + 0.75 * (o / 0.21).min(1.0) * 0.6 + 0.15 * o, 0.3 + 0.6 * (o / 0.21).min(1.0)]
                             .map(|v| if w.settings.atmosphere.is_vacuum() { 0.0 } else { v.min(1.0) })
                     } else {
-                        let b = x.color.map(|v| v as f32 / 255.0);
-                        b.map(|v| v * 0.35)
+                        color.map(|v| v as f32 / 255.0 * 0.35)
                     }
                 }
                 View::Flow => {
-                    if x.kind == Kind::Empty || x.kind == Kind::Gas {
+                    if m == EMPTY || x.gas_open || x.kind == Kind::Gas {
                         let (u, v) = (w.u[i], w.v[i]);
                         let s = ((u * u + v * v).sqrt() / 30.0).min(1.0);
                         let a = v.atan2(u);
                         [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * (a + 2.1).cos(), 0.5 + 0.5 * (a + 4.2).cos()].map(|c| c * s + bg[0] * (1.0 - s))
                     } else {
-                        x.color.map(|v| v as f32 / 255.0 * 0.35)
+                        color.map(|v| v as f32 / 255.0 * 0.35)
                     }
                 }
                 View::Normal => {
@@ -130,13 +160,16 @@ impl Canvas {
                         c
                     } else {
                         let v = 0.9 + 0.2 * (w.shade[i] as f32 / 255.0);
-                        let mut c = x.color.map(|k| (k as f32 / 255.0 * v).min(1.0));
+                        let mut c = color.map(|k| (k as f32 / 255.0 * v).min(1.0));
+                        if let Some(d) = x.device {
+                            c = device_look(w, i, d, c);
+                        }
                         if x.kind == Kind::Gas {
                             // Vapour: a translucent wisp over the background.
                             let a = 0.45;
                             c = [bg[0] + (c[0] - bg[0]) * a, bg[1] + (c[1] - bg[1]) * a, bg[2] + (c[2] - bg[2]) * a];
                         }
-                        let g = glow(w.t[i]) * x.eps.max(0.4).sqrt();
+                        let g = glow(w.t[i]) * w.eps(i).max(0.4).sqrt();
                         if g > 0.0 {
                             let b = blackbody(w.t[i]);
                             // Hot things lose their own colour to the glow.
@@ -147,13 +180,13 @@ impl Canvas {
                     }
                 }
             };
-            px[i] = [
+            *out = [
                 (c[0].clamp(0.0, 1.0) * 255.0) as u8,
                 (c[1].clamp(0.0, 1.0) * 255.0) as u8,
                 (c[2].clamp(0.0, 1.0) * 255.0) as u8,
                 255,
             ];
-        }
+        });
         self.texture.update(&self.image);
     }
 

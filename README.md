@@ -1,43 +1,54 @@
 # Forge Sim
 
-A falling-sand sandbox with real heat. Every cell is 1 cm of material at
+A falling-sand sandbox with real heat. Every cell is 5 mm of material at
 its own temperature, or the gas of the world's atmosphere.
 
 ## What it simulates
 
-- **Heat conduction** between cells at each material's real conductivity
-  and heat capacity (iron, copper, firebrick, insulating brick, stone...).
-- **The atmosphere**: air, oxygen, nitrogen, argon, CO₂ or vacuum, each with
-  its own density, heat capacity and conductivity. The gas flows: hot gas
-  rises against gravity, so fires draw air in and chimneys draw.
-- **Burning that needs oxygen.** Fuel takes oxygen from the gas around it
-  and from the air in the gaps of a fuel bed. A fire can't get hotter than
-  its flame temperature (~1930 °C in air, much hotter in oxygen). In argon,
-  CO₂ or vacuum, coal only gets hot.
-- **Thermal radiation** across empty space (and vacuum): hot things glow and
-  heat what they face; a closed furnace keeps its heat.
-- **Melting, freezing, boiling, condensing** with latent heat: ice sits at
-  0 °C until it has taken 334 kJ/kg.
-- **Charring**: wood heated without air turns to charcoal.
+- **Heat conduction** between 5 mm cells at each material's real
+  conductivity and heat capacity. In powders, heat also crosses the gaps
+  as radiation (∝ T³), so a glowing coal bed passes heat on well.
+- **The atmosphere**: air, oxygen, nitrogen, argon, CO₂ or vacuum. The gas
+  flows: hot gas rises, chimneys draw, and air seeps through the gaps of
+  powders (Darcy flow), so a fire breathes through its bed.
+- **Burning that needs oxygen**, up to the flame temperature (~1770 °C in
+  air, far hotter in oxygen). Fuel leaves its real share of ash.
+- **Thermal radiation** across open space and vacuum.
+- **Melting, boiling, freezing, condensing** with latent heat.
+- **Alloys**: molten metals that touch stir together. Each cell keeps its
+  make-up (in 0.5 % steps); bronze, brass, solder, electrum... are named,
+  and melt lower and conduct worse than their metals.
+- **Oil**: crude boils off as gasoline, kerosene and diesel vapour (each
+  condensing at its own temperature) and leaves tar; heavy oil cracks into
+  lighter above ~450 °C, giving coke and hydrogen.
+- **Lithium** fizzes in water (hydrogen, heat); magnesium burns.
+- **Devices**: heaters and coolers (held at a set temperature), spawners,
+  drains, detectors (show the temperature), fans and pumps (with a
+  direction; a line of pumps is a pipe), turbines (power from gas flow).
 
-## Settings (World tab)
+## Drawing
 
-- **Gravity**: vertical, radial (towards the middle) or off (weightless: no
-  falling, and no convection).
-- **Edges**: void (what leaves is gone, fresh gas comes in), solid, or
-  wrap-around.
-- **Atmosphere** and **ambient temperature**; **ambient heat** (whether the
-  gas holds and moves heat); thermal radiation; heat speed.
+Brush, line (Shift: straight), box and fill; round or square brush; paint,
+erase, heat, cool. Right mouse erases with the same tool. Undo/redo
+(Ctrl+Z / Ctrl+Y). Metals can be painted molten.
+
+## Settings (World)
+
+- **Gravity**: down, radial (towards the middle) or off.
+- **Edges**: void, solid, or wrap-around.
+- **Atmosphere** and **ambient temperature**; whether the gas carries heat;
+  thermal radiation; heat speed.
 
 ## Keys
 
-Space pause · . step · Tab hide the panel · [ ] speed · scroll brush size ·
-G gravity · E edges · V view (normal, heat, oxygen, gas flow)
+Space pause · . step · [ ] speed · scroll brush size · B L R F tools ·
+G gravity · E edges · V view · Ctrl+Z / Ctrl+Y
 
 ## Plan
 
-1. Grid engine with heat, gas flow, burning, phases *(this)*.
-2. Bellows, fans, pipes; smoke and fire behaviour.
-3. Chemistry and metallurgy: ore, smelting, bloomeries, carbon in iron,
+1. Grid engine with heat, gas flow, burning, phases. *(done)*
+2. Materials, alloys, oil, devices, drawing tools. *(done)*
+3. Bellows and closed furnaces; axles and solid bodies (engines).
+4. Chemistry and metallurgy: ore, smelting, bloomeries, carbon in iron,
    forging and quenching.
-4. Glass and glassblowing; electricity.
+5. Glass and glassblowing; electricity.

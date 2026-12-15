@@ -1,11 +1,21 @@
 //! The material table: one entry per material, with real properties.
 //!
-//! Each cell is 1 cm across (1 cm³). `rho` is the mass behind a cell's
+//! Each cell is DX = 5 mm across. `rho` is the mass behind a cell's
 //! heat capacity; phases of one substance share it, so melting and boiling
 //! keep the mass (a "steam" cell is the vapour of one water cell). `weight`
 //! is the density that decides what sinks through what.
+//!
+//! Metals come in pairs (solid, molten) built from one table, and mix into
+//! alloys whose make-up each cell keeps (see alloy.rs).
+
+use std::sync::LazyLock;
 
 pub type Mat = u8;
+
+/// Cell size (m), and a cell's volume and face area.
+pub const DX: f32 = 0.005;
+pub const VOL: f32 = DX * DX * DX;
+pub const FACE: f32 = DX * DX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -17,8 +27,22 @@ pub enum Kind {
     Powder,
     /// Falls and spreads.
     Liquid,
-    /// A vapour carried by the gas (rises when hot gas rises).
+    /// A vapour or gas of its own (rises when light, burns if fuel).
     Gas,
+}
+
+/// Where a material sits in the palette.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Group {
+    Solids,
+    Metals,
+    Liquids,
+    Gases,
+    Fuels,
+    Devices,
+    /// Not in the palette (molten metals: paint the metal with Molten on;
+    /// alloys: made by mixing).
+    Hidden,
 }
 
 /// A change of phase at temperature `t` (K) into `to`, taking `latent`
@@ -41,8 +65,11 @@ pub struct Burn {
     pub o2: f32,
     /// Fastest burning, per exposed face (kg/s).
     pub rate: f32,
-    /// What is left when it has burnt (EMPTY: nothing).
+    /// What is left when it has burnt (EMPTY: nothing)...
     pub ash: Mat,
+    /// ...and the chance a burnt cell leaves it (most fuel is nearly all
+    /// carbon and leaves a little ash: the bed burns down).
+    pub ash_chance: f32,
     /// Soot made per kg burnt (more when short of oxygen).
     pub soot: f32,
 }
@@ -50,16 +77,37 @@ pub struct Burn {
 /// How a liquid flows.
 #[derive(Clone, Copy, Debug)]
 pub enum Flow {
-    /// Chance per step of moving.
+    /// Chance per step of spreading.
     Fluid(f32),
     /// Glass: very stiff just above its softening point, runnier as it heats.
     Glass,
+}
+
+/// Devices: cells that do something every step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Device {
+    /// Holds its own temperature (set when painted).
+    Heater,
+    Cooler,
+    /// Keeps making the first material that touches it.
+    Spawner,
+    /// Removes whatever touches it.
+    Drain,
+    /// Reads the temperature where it is (Readings).
+    Detector,
+    /// Blows gas one way (gas passes through).
+    Fan,
+    /// Moves liquids and powders one way.
+    Pump,
+    /// Turned by gas flowing through it (power out).
+    Turbine,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Material {
     pub name: &'static str,
     pub kind: Kind,
+    pub group: Group,
     pub color: [u8; 3],
     /// kg/m³ behind the heat capacity (shared by a substance's phases).
     pub rho: f32,
@@ -74,41 +122,22 @@ pub struct Material {
     pub up: Option<Transition>,
     pub down: Option<Transition>,
     pub burn: Option<Burn>,
-    /// Heated without air: charred into this above this temperature
-    /// (wood → charcoal).
+    /// Heated (with or without air): turns into this above this
+    /// temperature (wood → charcoal, diamond → coke).
     pub chars: Option<(f32, Mat)>,
     pub flow: Flow,
+    pub device: Option<Device>,
+    /// Gas can flow through it (fans, turbines).
+    pub gas_open: bool,
+    /// Index in METALS, for metals (solid or molten).
+    pub metal: Option<usize>,
     pub desc: &'static str,
-}
-
-pub const EMPTY: Mat = 0;
-pub const STONE: Mat = 1;
-pub const BRICK: Mat = 2;
-pub const IRON: Mat = 3;
-pub const COPPER: Mat = 4;
-pub const GLASS: Mat = 5;
-pub const WOOD: Mat = 6;
-pub const ICE: Mat = 7;
-pub const SAND: Mat = 8;
-pub const COAL: Mat = 9;
-pub const CHARCOAL: Mat = 10;
-pub const ASH: Mat = 11;
-pub const WATER: Mat = 12;
-pub const OIL: Mat = 13;
-pub const MOLTEN_IRON: Mat = 14;
-pub const MOLTEN_COPPER: Mat = 15;
-pub const MOLTEN_GLASS: Mat = 16;
-pub const LAVA: Mat = 17;
-pub const STEAM: Mat = 18;
-pub const INSULATION: Mat = 19;
-
-const fn tr(t: f32, to: Mat, latent: f32) -> Option<Transition> {
-    Some(Transition { t, to, latent })
 }
 
 const BASE: Material = Material {
     name: "",
     kind: Kind::Solid,
+    group: Group::Solids,
     color: [128, 128, 128],
     rho: 1000.0,
     weight: 1000.0,
@@ -120,142 +149,172 @@ const BASE: Material = Material {
     burn: None,
     chars: None,
     flow: Flow::Fluid(1.0),
+    device: None,
+    gas_open: false,
+    metal: None,
     desc: "",
 };
 
-pub static MATERIALS: [Material; 20] = [
-    Material { name: "Empty", kind: Kind::Empty, color: [0, 0, 0], rho: 0.0, weight: 0.0, k: 0.0, eps: 0.0, ..BASE },
-    Material {
-        name: "Stone",
-        color: [112, 112, 118],
-        rho: 2700.0,
-        weight: 2700.0,
-        cp: 790.0,
-        k: 2.8,
-        up: tr(1500.0, LAVA, 400e3),
-        desc: "granite: melts to lava at about 1230 °C",
+const fn tr(t: f32, to: Mat, latent: f32) -> Option<Transition> {
+    Some(Transition { t, to, latent })
+}
+
+const fn burn(ignite: f32, heat: f32, o2: f32, rate: f32, ash: Mat, soot: f32) -> Option<Burn> {
+    Some(Burn { ignite, heat, o2, rate, ash, ash_chance: 1.0, soot })
+}
+
+const fn burn_ash(ignite: f32, heat: f32, o2: f32, rate: f32, ash_chance: f32, soot: f32) -> Option<Burn> {
+    Some(Burn { ignite, heat, o2, rate, ash: ASH, ash_chance, soot })
+}
+
+// ---- Ids (the table below is built in this order; a test checks it) ----
+pub const EMPTY: Mat = 0;
+pub const STONE: Mat = 1;
+pub const BRICK: Mat = 2;
+pub const INSULATION: Mat = 3;
+pub const GLASS: Mat = 4;
+pub const ICE: Mat = 5;
+pub const DIAMOND: Mat = 6;
+pub const SAND: Mat = 7;
+pub const ASH: Mat = 8;
+pub const COKE: Mat = 9;
+pub const WATER: Mat = 10;
+pub const LAVA: Mat = 11;
+pub const MOLTEN_GLASS: Mat = 12;
+pub const STEAM: Mat = 13;
+pub const WOOD: Mat = 14;
+pub const COAL: Mat = 15;
+pub const CHARCOAL: Mat = 16;
+pub const CRUDE: Mat = 17;
+pub const GASOLINE: Mat = 18;
+pub const KEROSENE: Mat = 19;
+pub const DIESEL: Mat = 20;
+pub const TAR: Mat = 21;
+pub const OIL_VAPOUR: Mat = 22;
+pub const HYDROGEN: Mat = 23;
+pub const HEATER: Mat = 24;
+pub const COOLER: Mat = 25;
+pub const SPAWNER: Mat = 26;
+pub const DRAIN: Mat = 27;
+pub const DETECTOR: Mat = 28;
+pub const FAN: Mat = 29;
+pub const PUMP: Mat = 30;
+pub const TURBINE: Mat = 31;
+pub const ALLOY: Mat = 32;
+pub const MOLTEN_ALLOY: Mat = 33;
+/// First metal: metal k is METAL0 + 2k (solid), + 1 (molten).
+pub const METAL0: Mat = 34;
+
+/// A metal: name, solid and liquid properties, melting point.
+pub struct Metal {
+    pub name: &'static str,
+    pub molten: &'static str,
+    pub symbol: &'static str,
+    pub color: [u8; 3],
+    pub rho: f32,
+    pub cp: f32,
+    pub k: f32,
+    /// Liquid: specific heat, conductivity, density.
+    pub cp_l: f32,
+    pub k_l: f32,
+    pub rho_l: f32,
+    /// Melting point (K) and latent heat (J/kg).
+    pub melt: f32,
+    pub latent: f32,
+    pub eps: f32,
+    pub burn: Option<Burn>,
+    pub desc: &'static str,
+}
+
+pub const NMETALS: usize = 14;
+
+pub static METALS: [Metal; NMETALS] = [
+    Metal { name: "Iron", molten: "Molten iron", symbol: "Fe", color: [92, 94, 100], rho: 7870.0, cp: 450.0, k: 80.0, cp_l: 820.0, k_l: 35.0, rho_l: 7000.0, melt: 1811.0, latent: 247e3, eps: 0.7, burn: None, desc: "glows red from ~525 °C, melts at 1538 °C" },
+    Metal { name: "Copper", molten: "Molten copper", symbol: "Cu", color: [184, 115, 60], rho: 8960.0, cp: 385.0, k: 400.0, cp_l: 530.0, k_l: 165.0, rho_l: 8000.0, melt: 1358.0, latent: 205e3, eps: 0.5, burn: None, desc: "conducts heat superbly; melts at 1085 °C" },
+    Metal { name: "Aluminium", molten: "Molten aluminium", symbol: "Al", color: [192, 197, 207], rho: 2700.0, cp: 900.0, k: 237.0, cp_l: 1180.0, k_l: 90.0, rho_l: 2375.0, melt: 933.0, latent: 397e3, eps: 0.2, burn: None, desc: "light; melts at 660 °C without glowing" },
+    Metal { name: "Lithium", molten: "Molten lithium", symbol: "Li", color: [206, 206, 214], rho: 534.0, cp: 3580.0, k: 85.0, cp_l: 4380.0, k_l: 45.0, rho_l: 512.0, melt: 454.0, latent: 432e3, eps: 0.3, burn: burn(460.0, 43e6, 1.15, 4e-6, ASH, 0.01), desc: "floats on water and fizzes in it (hydrogen); burns once molten" },
+    Metal { name: "Magnesium", molten: "Molten magnesium", symbol: "Mg", color: [200, 200, 206], rho: 1740.0, cp: 1020.0, k: 156.0, cp_l: 1360.0, k_l: 80.0, rho_l: 1580.0, melt: 923.0, latent: 368e3, eps: 0.3, burn: burn(900.0, 24.7e6, 0.66, 1e-5, ASH, 0.0), desc: "burns blinding white from ~630 °C" },
+    Metal { name: "Tin", molten: "Molten tin", symbol: "Sn", color: [200, 200, 190], rho: 7310.0, cp: 228.0, k: 67.0, cp_l: 270.0, k_l: 30.0, rho_l: 6990.0, melt: 505.0, latent: 59e3, eps: 0.3, burn: None, desc: "melts at 232 °C; with copper: bronze" },
+    Metal { name: "Lead", molten: "Molten lead", symbol: "Pb", color: [100, 105, 116], rho: 11340.0, cp: 129.0, k: 35.0, cp_l: 150.0, k_l: 16.0, rho_l: 10660.0, melt: 601.0, latent: 23e3, eps: 0.3, burn: None, desc: "very heavy; melts at 327 °C" },
+    Metal { name: "Zinc", molten: "Molten zinc", symbol: "Zn", color: [172, 177, 182], rho: 7140.0, cp: 388.0, k: 116.0, cp_l: 480.0, k_l: 50.0, rho_l: 6570.0, melt: 693.0, latent: 113e3, eps: 0.3, burn: None, desc: "melts at 420 °C; with copper: brass" },
+    Metal { name: "Gold", molten: "Molten gold", symbol: "Au", color: [232, 190, 64], rho: 19300.0, cp: 129.0, k: 318.0, cp_l: 160.0, k_l: 105.0, rho_l: 17310.0, melt: 1337.0, latent: 64e3, eps: 0.1, burn: None, desc: "melts at 1064 °C" },
+    Metal { name: "Silver", molten: "Molten silver", symbol: "Ag", color: [216, 216, 222], rho: 10490.0, cp: 235.0, k: 429.0, cp_l: 310.0, k_l: 175.0, rho_l: 9320.0, melt: 1235.0, latent: 105e3, eps: 0.1, burn: None, desc: "the best conductor of heat among metals; melts at 962 °C" },
+    Metal { name: "Nickel", molten: "Molten nickel", symbol: "Ni", color: [160, 160, 148], rho: 8900.0, cp: 444.0, k: 91.0, cp_l: 730.0, k_l: 60.0, rho_l: 7810.0, melt: 1728.0, latent: 298e3, eps: 0.4, burn: None, desc: "melts at 1455 °C" },
+    Metal { name: "Titanium", molten: "Molten titanium", symbol: "Ti", color: [150, 150, 162], rho: 4500.0, cp: 523.0, k: 22.0, cp_l: 1000.0, k_l: 30.0, rho_l: 4110.0, melt: 1941.0, latent: 295e3, eps: 0.5, burn: None, desc: "light, strong, conducts poorly; melts at 1668 °C" },
+    Metal { name: "Tungsten", molten: "Molten tungsten", symbol: "W", color: [122, 122, 128], rho: 19300.0, cp: 132.0, k: 173.0, cp_l: 260.0, k_l: 70.0, rho_l: 17600.0, melt: 3695.0, latent: 285e3, eps: 0.4, burn: None, desc: "the highest melting point of any metal: 3422 °C" },
+    Metal { name: "Mercury", molten: "Mercury", symbol: "Hg", color: [180, 184, 192], rho: 13530.0, cp: 140.0, k: 8.3, cp_l: 140.0, k_l: 8.3, rho_l: 13530.0, melt: 234.0, latent: 11e3, eps: 0.1, burn: None, desc: "liquid at room temperature; freezes at −39 °C" },
+];
+
+pub const fn metal_solid(k: usize) -> Mat {
+    METAL0 + 2 * k as Mat
+}
+
+pub const fn metal_molten(k: usize) -> Mat {
+    METAL0 + 2 * k as Mat + 1
+}
+
+pub const IRON: Mat = metal_solid(0);
+pub const MOLTEN_IRON: Mat = metal_molten(0);
+pub const COPPER: Mat = metal_solid(1);
+pub const MOLTEN_COPPER: Mat = metal_molten(1);
+pub const ALUMINIUM: Mat = metal_solid(2);
+pub const LITHIUM: Mat = metal_solid(3);
+pub const MAGNESIUM: Mat = metal_solid(4);
+pub const TIN: Mat = metal_solid(5);
+pub const MOLTEN_TIN: Mat = metal_molten(5);
+pub const LEAD: Mat = metal_solid(6);
+pub const ZINC: Mat = metal_solid(7);
+pub const GOLD: Mat = metal_solid(8);
+pub const SILVER: Mat = metal_solid(9);
+pub const MERCURY: Mat = metal_molten(13);
+
+pub static MATERIALS: LazyLock<Vec<Material>> = LazyLock::new(build);
+
+fn build() -> Vec<Material> {
+    use Group as G;
+    use Kind as K;
+    let mut v: Vec<Material> = Vec::new();
+    let mut add = |id: Mat, m: Material| {
+        assert_eq!(v.len(), id as usize, "material {} out of order", m.name);
+        v.push(m);
+    };
+    add(EMPTY, Material { name: "Empty", kind: K::Empty, group: G::Hidden, color: [0, 0, 0], rho: 0.0, weight: 0.0, k: 0.0, eps: 0.0, ..BASE });
+    add(STONE, Material { name: "Stone", color: [112, 112, 118], rho: 2700.0, weight: 2700.0, cp: 790.0, k: 2.8, up: tr(1500.0, LAVA, 400e3), desc: "granite: melts to lava at ~1230 °C", ..BASE });
+    add(BRICK, Material { name: "Firebrick", color: [158, 72, 52], rho: 2000.0, weight: 2000.0, cp: 900.0, k: 1.0, up: tr(2050.0, LAVA, 400e3), desc: "high-duty fireclay: takes furnace heat (melts ~1780 °C), conducts it slowly", ..BASE });
+    add(INSULATION, Material { name: "Insulation", color: [214, 206, 180], rho: 300.0, weight: 300.0, cp: 1000.0, k: 0.08, up: tr(1700.0, LAVA, 300e3), desc: "insulating firebrick: holds heat in", ..BASE });
+    add(GLASS, Material { name: "Glass", color: [170, 205, 215], rho: 2500.0, weight: 2500.0, cp: 840.0, k: 1.0, up: tr(1000.0, MOLTEN_GLASS, 1e3), desc: "softens above ~730 °C", ..BASE });
+    add(ICE, Material { name: "Ice", color: [190, 225, 245], rho: 1000.0, weight: 917.0, cp: 2100.0, k: 2.2, up: tr(273.15, WATER, 334e3), desc: "melts at 0 °C", ..BASE });
+    add(DIAMOND, Material {
+        name: "Diamond",
+        color: [200, 236, 245],
+        rho: 3510.0,
+        weight: 3510.0,
+        cp: 509.0,
+        k: 2000.0,
+        burn: burn(1000.0, 32.8e6, 2.67, 1e-6, EMPTY, 0.0),
+        chars: Some((1900.0, COKE)),
+        desc: "conducts heat best of all; burns in air above ~730 °C; turns to graphite (coke) above ~1630 °C",
         ..BASE
-    },
-    Material {
-        name: "Firebrick",
-        color: [158, 72, 52],
-        rho: 2000.0,
-        weight: 2000.0,
-        cp: 900.0,
-        k: 1.0,
-        up: tr(1900.0, LAVA, 400e3),
-        desc: "fireclay brick: takes furnace heat (melts near 1630 °C), conducts it slowly",
-        ..BASE
-    },
-    Material {
-        name: "Iron",
-        color: [92, 94, 100],
-        rho: 7870.0,
-        weight: 7870.0,
-        cp: 450.0,
-        k: 80.0,
-        eps: 0.7,
-        up: tr(1811.0, MOLTEN_IRON, 247e3),
-        desc: "conducts heat well; glows red from ~525 °C, melts at 1538 °C",
-        ..BASE
-    },
-    Material {
-        name: "Copper",
-        color: [184, 115, 60],
-        rho: 8960.0,
-        weight: 8960.0,
-        cp: 385.0,
-        k: 400.0,
-        eps: 0.5,
-        up: tr(1358.0, MOLTEN_COPPER, 205e3),
-        desc: "conducts heat five times better than iron; melts at 1085 °C",
-        ..BASE
-    },
-    Material {
-        name: "Glass",
-        color: [170, 205, 215],
-        rho: 2500.0,
-        weight: 2500.0,
-        cp: 840.0,
-        k: 1.0,
-        up: tr(1000.0, MOLTEN_GLASS, 1e3),
-        desc: "soda-lime glass: softens above ~730 °C, runs when much hotter",
-        ..BASE
-    },
-    Material {
-        name: "Wood",
-        color: [122, 82, 46],
-        rho: 600.0,
-        weight: 600.0,
-        cp: 1700.0,
-        k: 0.15,
-        burn: Some(Burn { ignite: 570.0, heat: 16e6, o2: 1.4, rate: 6.0e-6, ash: ASH, soot: 0.04 }),
-        chars: Some((560.0, CHARCOAL)),
-        desc: "burns in air from ~300 °C; heated without air it chars into charcoal",
-        ..BASE
-    },
-    Material {
-        name: "Ice",
-        color: [190, 225, 245],
-        rho: 1000.0,
-        weight: 917.0,
-        cp: 2100.0,
-        k: 2.2,
-        up: tr(273.15, WATER, 334e3),
-        desc: "melts at 0 °C (takes 334 kJ/kg)",
-        ..BASE
-    },
-    Material {
-        name: "Sand",
-        kind: Kind::Powder,
-        color: [218, 192, 128],
-        rho: 1600.0,
-        weight: 1600.0,
-        cp: 830.0,
-        k: 0.3,
-        up: tr(1986.0, MOLTEN_GLASS, 156e3),
-        desc: "silica: melts into glass at ~1710 °C",
-        ..BASE
-    },
-    Material {
-        name: "Coal",
-        kind: Kind::Powder,
-        color: [36, 36, 40],
-        rho: 1350.0,
-        weight: 1350.0,
-        cp: 1300.0,
-        k: 0.25,
-        burn: Some(Burn { ignite: 700.0, heat: 29e6, o2: 2.4, rate: 7.0e-6, ash: ASH, soot: 0.03 }),
-        desc: "burns in air from ~430 °C (needs oxygen: in argon or vacuum it only gets hot)",
-        ..BASE
-    },
-    Material {
-        name: "Charcoal",
-        kind: Kind::Powder,
-        color: [52, 46, 46],
-        rho: 400.0,
-        weight: 400.0,
-        cp: 1000.0,
-        k: 0.1,
-        burn: Some(Burn { ignite: 620.0, heat: 30e6, o2: 2.67, rate: 6.0e-6, ash: ASH, soot: 0.005 }),
-        desc: "nearly pure carbon: burns hot and clean",
-        ..BASE
-    },
-    Material {
-        name: "Ash",
-        kind: Kind::Powder,
-        color: [168, 164, 158],
-        rho: 600.0,
-        weight: 600.0,
+    });
+    add(SAND, Material { name: "Sand", kind: K::Powder, group: G::Solids, color: [218, 192, 128], rho: 1600.0, weight: 1600.0, cp: 830.0, k: 0.3, up: tr(1986.0, MOLTEN_GLASS, 156e3), desc: "silica: melts into glass at ~1710 °C", ..BASE });
+    add(ASH, Material { name: "Ash", kind: K::Powder, group: G::Solids, color: [168, 164, 158], rho: 600.0, weight: 600.0, cp: 800.0, k: 0.1, up: tr(1700.0, LAVA, 300e3), desc: "fuses into slag at ~1430 °C", ..BASE });
+    add(COKE, Material {
+        name: "Coke",
+        kind: K::Powder,
+        group: G::Fuels,
+        color: [60, 60, 66],
+        rho: 500.0,
+        weight: 500.0,
         cp: 800.0,
-        k: 0.1,
-        up: tr(1500.0, LAVA, 300e3),
-        desc: "what burning leaves; fuses into slag at ~1230 °C",
+        k: 0.2,
+        burn: burn_ash(700.0, 31e6, 2.67, 6e-6, 0.1, 0.005),
+        desc: "carbon left by cracking oil: burns hot",
         ..BASE
-    },
-    Material {
+    });
+    add(WATER, Material {
         name: "Water",
-        kind: Kind::Liquid,
+        kind: K::Liquid,
+        group: G::Liquids,
         color: [40, 92, 200],
         rho: 1000.0,
         weight: 1000.0,
@@ -264,53 +323,14 @@ pub static MATERIALS: [Material; 20] = [
         eps: 0.95,
         up: tr(373.15, STEAM, 2257e3),
         down: tr(273.15, ICE, 334e3),
-        desc: "boils at 100 °C (2257 kJ/kg), freezes at 0 °C",
+        desc: "boils at 100 °C, freezes at 0 °C",
         ..BASE
-    },
-    Material {
-        name: "Oil",
-        kind: Kind::Liquid,
-        color: [86, 64, 24],
-        rho: 900.0,
-        weight: 900.0,
-        cp: 2000.0,
-        k: 0.15,
-        burn: Some(Burn { ignite: 530.0, heat: 44e6, o2: 3.4, rate: 1.5e-5, ash: EMPTY, soot: 0.08 }),
-        flow: Flow::Fluid(0.6),
-        desc: "floats on water; burns from ~260 °C, sooty",
-        ..BASE
-    },
-    Material {
-        name: "Molten iron",
-        kind: Kind::Liquid,
-        color: [120, 60, 30],
-        rho: 7870.0,
-        weight: 7000.0,
-        cp: 820.0,
-        k: 35.0,
-        eps: 0.4,
-        down: tr(1811.0, IRON, 247e3),
-        flow: Flow::Fluid(0.8),
-        desc: "freezes at 1538 °C",
-        ..BASE
-    },
-    Material {
-        name: "Molten copper",
-        kind: Kind::Liquid,
-        color: [130, 70, 35],
-        rho: 8960.0,
-        weight: 8000.0,
-        cp: 530.0,
-        k: 165.0,
-        eps: 0.3,
-        down: tr(1358.0, COPPER, 205e3),
-        flow: Flow::Fluid(0.9),
-        desc: "freezes at 1085 °C",
-        ..BASE
-    },
-    Material {
+    });
+    add(LAVA, Material { name: "Lava", kind: K::Liquid, group: G::Liquids, color: [110, 40, 20], rho: 2700.0, weight: 2600.0, cp: 1000.0, k: 1.5, down: tr(1450.0, STONE, 400e3), flow: Flow::Fluid(0.15), desc: "molten rock: sets below ~1180 °C", ..BASE });
+    add(MOLTEN_GLASS, Material {
         name: "Molten glass",
-        kind: Kind::Liquid,
+        kind: K::Liquid,
+        group: G::Liquids,
         color: [190, 120, 60],
         rho: 2500.0,
         weight: 2400.0,
@@ -318,87 +338,274 @@ pub static MATERIALS: [Material; 20] = [
         k: 1.5,
         down: tr(1000.0, GLASS, 1e3),
         flow: Flow::Glass,
-        desc: "stiff as toffee just above 730 °C, runny near 1500 °C",
+        desc: "stiff just above 730 °C, runny near 1500 °C",
         ..BASE
-    },
-    Material {
-        name: "Lava",
-        kind: Kind::Liquid,
-        color: [110, 40, 20],
-        rho: 2700.0,
-        weight: 2600.0,
-        cp: 1000.0,
-        k: 1.5,
-        down: tr(1450.0, STONE, 400e3),
-        flow: Flow::Fluid(0.15),
-        desc: "molten rock: sets into stone below ~1180 °C",
+    });
+    add(STEAM, Material { name: "Steam", kind: K::Gas, group: G::Gases, color: [200, 202, 212], rho: 1000.0, weight: 0.6, cp: 2010.0, k: 0.03, eps: 0.1, down: tr(373.15, WATER, 2257e3), desc: "condenses below 100 °C", ..BASE });
+    add(WOOD, Material {
+        name: "Wood",
+        group: G::Fuels,
+        color: [122, 82, 46],
+        rho: 600.0,
+        weight: 600.0,
+        cp: 1700.0,
+        k: 0.15,
+        burn: burn_ash(570.0, 16e6, 1.4, 6e-6, 0.08, 0.04),
+        chars: Some((560.0, CHARCOAL)),
+        desc: "burns from ~300 °C; heated without air it chars into charcoal",
         ..BASE
-    },
-    Material {
-        name: "Steam",
-        kind: Kind::Gas,
-        color: [200, 202, 212],
-        rho: 1000.0,
-        weight: 0.6,
+    });
+    add(COAL, Material { name: "Coal", kind: K::Powder, group: G::Fuels, color: [36, 36, 40], rho: 1350.0, weight: 1350.0, cp: 1300.0, k: 0.25, burn: burn_ash(700.0, 29e6, 2.4, 7e-6, 0.25, 0.03), desc: "burns from ~430 °C, smoky", ..BASE });
+    add(CHARCOAL, Material { name: "Charcoal", kind: K::Powder, group: G::Fuels, color: [52, 46, 46], rho: 400.0, weight: 400.0, cp: 1000.0, k: 0.1, burn: burn_ash(620.0, 30e6, 2.67, 6e-6, 0.06, 0.005), desc: "nearly pure carbon: burns hot and clean", ..BASE });
+    add(CRUDE, Material {
+        name: "Crude oil",
+        kind: K::Liquid,
+        group: G::Fuels,
+        color: [40, 30, 18],
+        rho: 870.0,
+        weight: 870.0,
+        cp: 2000.0,
+        k: 0.15,
+        up: tr(470.0, OIL_VAPOUR, 300e3),
+        burn: burn(520.0, 42e6, 3.4, 8e-6, EMPTY, 0.1),
+        flow: Flow::Fluid(0.4),
+        desc: "boiled, it gives oil vapour (which condenses into gasoline, kerosene or diesel by how cold it meets) and leaves tar",
+        ..BASE
+    });
+    add(GASOLINE, Material {
+        name: "Gasoline",
+        kind: K::Liquid,
+        group: G::Fuels,
+        color: [210, 190, 90],
+        rho: 740.0,
+        weight: 740.0,
+        cp: 2200.0,
+        k: 0.12,
+        up: tr(400.0, OIL_VAPOUR, 350e3),
+        burn: burn(520.0, 46e6, 3.5, 2e-5, EMPTY, 0.03),
+        desc: "light fuel: boils off easily, burns fast",
+        ..BASE
+    });
+    add(KEROSENE, Material {
+        name: "Kerosene",
+        kind: K::Liquid,
+        group: G::Fuels,
+        color: [180, 200, 220],
+        rho: 800.0,
+        weight: 800.0,
         cp: 2010.0,
-        k: 0.03,
+        k: 0.15,
+        up: tr(500.0, OIL_VAPOUR, 300e3),
+        burn: burn(500.0, 43e6, 3.4, 1.2e-5, EMPTY, 0.04),
+        desc: "lamp and jet fuel",
+        ..BASE
+    });
+    add(DIESEL, Material {
+        name: "Diesel",
+        kind: K::Liquid,
+        group: G::Fuels,
+        color: [200, 150, 60],
+        rho: 840.0,
+        weight: 840.0,
+        cp: 2050.0,
+        k: 0.13,
+        up: tr(600.0, OIL_VAPOUR, 250e3),
+        burn: burn(490.0, 45e6, 3.4, 1e-5, EMPTY, 0.05),
+        flow: Flow::Fluid(0.7),
+        desc: "heavier fuel: ignites from heat alone at ~210 °C",
+        ..BASE
+    });
+    add(TAR, Material {
+        name: "Tar",
+        kind: K::Liquid,
+        group: G::Fuels,
+        color: [22, 18, 16],
+        rho: 1100.0,
+        weight: 1100.0,
+        cp: 1500.0,
+        k: 0.2,
+        burn: burn(600.0, 40e6, 3.2, 5e-6, EMPTY, 0.15),
+        flow: Flow::Fluid(0.02),
+        desc: "the heavy residue of crude: cracks into lighter fuel above ~450 °C",
+        ..BASE
+    });
+    add(OIL_VAPOUR, Material {
+        name: "Oil vapour",
+        kind: K::Gas,
+        group: G::Gases,
+        color: [170, 150, 110],
+        rho: 800.0,
+        weight: 3.0,
+        cp: 2000.0,
+        k: 0.02,
         eps: 0.1,
-        down: tr(373.15, WATER, 2257e3),
-        desc: "water vapour: condenses below 100 °C",
+        burn: burn(520.0, 45e6, 3.4, 3e-5, EMPTY, 0.03),
+        desc: "condenses where it meets something cold: diesel (above ~250 °C), kerosene, or gasoline (below ~150 °C)",
         ..BASE
-    },
-    Material {
-        name: "Insulation",
-        color: [214, 206, 180],
-        rho: 300.0,
-        weight: 300.0,
-        cp: 1000.0,
-        k: 0.08,
-        up: tr(1700.0, LAVA, 300e3),
-        desc: "insulating firebrick: light, holds heat in (melts near 1430 °C)",
+    });
+    add(HYDROGEN, Material {
+        name: "Hydrogen",
+        kind: K::Gas,
+        group: G::Gases,
+        color: [210, 190, 230],
+        rho: 100.0,
+        weight: 0.09,
+        cp: 14300.0,
+        k: 0.18,
+        eps: 0.05,
+        burn: burn(800.0, 120e6, 8.0, 5e-5, STEAM, 0.0),
+        desc: "lightest gas; burns to steam",
         ..BASE
-    },
-];
+    });
+    let dev = |name: &'static str, color: [u8; 3], d: Device, k: f32, open: bool, desc: &'static str| Material {
+        name,
+        group: G::Devices,
+        color,
+        rho: 3000.0,
+        weight: 3000.0,
+        cp: 500.0,
+        k,
+        device: Some(d),
+        gas_open: open,
+        desc,
+        ..BASE
+    };
+    add(HEATER, dev("Heater", [214, 84, 44], Device::Heater, 50.0, false, "stays at its set temperature"));
+    add(COOLER, dev("Cooler", [70, 150, 226], Device::Cooler, 50.0, false, "stays at its set temperature"));
+    add(SPAWNER, dev("Spawner", [60, 196, 120], Device::Spawner, 1.0, false, "keeps making whatever first touches it"));
+    add(DRAIN, dev("Drain", [96, 48, 128], Device::Drain, 1.0, false, "removes what touches it"));
+    add(DETECTOR, dev("Detector", [226, 206, 80], Device::Detector, 50.0, false, "reads the temperature where it is"));
+    add(FAN, dev("Fan", [150, 170, 192], Device::Fan, 1.0, true, "blows gas the way it was drawn"));
+    add(PUMP, dev("Pump", [86, 116, 200], Device::Pump, 1.0, false, "moves liquids and powders the way it was drawn"));
+    add(TURBINE, dev("Turbine", [182, 178, 120], Device::Turbine, 1.0, true, "turned by gas flowing through: power"));
+    add(ALLOY, Material { name: "Alloy", group: G::Hidden, color: [150, 140, 120], rho: 8000.0, weight: 8000.0, cp: 400.0, k: 50.0, eps: 0.5, desc: "metals mixed while molten", ..BASE });
+    add(MOLTEN_ALLOY, Material { name: "Molten alloy", kind: K::Liquid, group: G::Hidden, color: [140, 90, 50], rho: 8000.0, weight: 7500.0, cp: 500.0, k: 30.0, eps: 0.4, flow: Flow::Fluid(0.8), desc: "metals mixed while molten", ..BASE });
+    for (k, m) in METALS.iter().enumerate() {
+        let liquid_at_room = m.melt < 280.0;
+        add(metal_solid(k), Material {
+            name: m.name,
+            group: if liquid_at_room { G::Hidden } else { G::Metals },
+            color: m.color,
+            rho: m.rho,
+            weight: m.rho,
+            cp: m.cp,
+            k: m.k,
+            eps: m.eps,
+            up: tr(m.melt, metal_molten(k), m.latent),
+            burn: m.burn,
+            metal: Some(k),
+            desc: m.desc,
+            ..BASE
+        });
+        let dim = |c: u8| (c as f32 * if liquid_at_room { 1.0 } else { 0.7 }) as u8;
+        add(metal_molten(k), Material {
+            name: m.molten,
+            kind: K::Liquid,
+            group: if liquid_at_room { G::Metals } else { G::Hidden },
+            color: m.color.map(dim),
+            rho: m.rho,
+            weight: m.rho_l,
+            cp: m.cp_l,
+            k: m.k_l,
+            eps: m.eps * 0.8,
+            down: tr(m.melt, metal_solid(k), m.latent),
+            burn: m.burn,
+            flow: Flow::Fluid(0.85),
+            metal: Some(k),
+            desc: m.desc,
+            ..BASE
+        });
+    }
+    v
+}
 
 #[inline]
 pub fn get(m: Mat) -> &'static Material {
     &MATERIALS[m as usize]
 }
 
-/// Mass of one cell (kg).
-#[inline]
-pub fn mass(m: Mat) -> f32 {
-    get(m).rho * 1e-6
+pub fn count() -> usize {
+    MATERIALS.len()
 }
 
-/// Heat capacity of one cell (J/K).
+/// Mass of one cell of a plain material (kg).
+#[inline]
+pub fn mass(m: Mat) -> f32 {
+    get(m).rho * VOL
+}
+
+/// Heat capacity of one cell of a plain material (J/K).
 #[inline]
 pub fn capacity(m: Mat) -> f32 {
     let x = get(m);
-    x.rho * 1e-6 * x.cp
+    x.rho * VOL * x.cp
 }
 
-/// The palette, by group.
-pub const GROUPS: [(&str, &[Mat]); 4] = [
-    ("Solids", &[STONE, BRICK, INSULATION, IRON, COPPER, GLASS, WOOD, ICE]),
-    ("Powders", &[SAND, COAL, CHARCOAL, ASH]),
-    ("Liquids", &[WATER, OIL, LAVA, MOLTEN_IRON, MOLTEN_COPPER, MOLTEN_GLASS]),
-    ("Gases", &[STEAM]),
+/// Gas can be in (and flow through) a cell of this material: open space,
+/// vapours, fans and turbines, and the gaps between the grains of a
+/// powder (a coal bed breathes).
+#[inline]
+pub fn gas_open(m: Mat) -> bool {
+    let x = get(m);
+    x.gas_open || matches!(x.kind, Kind::Empty | Kind::Gas | Kind::Powder)
+}
+
+pub fn is_alloy(m: Mat) -> bool {
+    m == ALLOY || m == MOLTEN_ALLOY
+}
+
+/// A molten metal or alloy (they mix).
+pub fn is_molten_metal(m: Mat) -> bool {
+    m == MOLTEN_ALLOY || (m >= METAL0 && (m - METAL0) % 2 == 1)
+}
+
+/// The molten form of a metal (or the material itself).
+pub fn molten_of(m: Mat) -> Mat {
+    match get(m).metal {
+        Some(k) => metal_molten(k),
+        None => m,
+    }
+}
+
+/// The palette groups, in order.
+pub const GROUPS: [(Group, &str); 6] = [
+    (Group::Solids, "Solids"),
+    (Group::Metals, "Metals"),
+    (Group::Liquids, "Liquids"),
+    (Group::Gases, "Gases"),
+    (Group::Fuels, "Fuels"),
+    (Group::Devices, "Devices"),
 ];
+
+pub fn in_group(g: Group) -> Vec<Mat> {
+    (0..count() as Mat).filter(|&m| get(m).group == g).collect()
+}
 
 /// The temperature a material is painted at (molten things come out
 /// molten, ice cold), given the surroundings' temperature.
 pub fn paint_temperature(m: Mat, ambient: f32) -> f32 {
     let x = get(m);
     match (x.kind, x.down, x.up) {
-        // Liquids and vapours that only exist hot come out just above the
-        // point where they would set.
         (Kind::Liquid | Kind::Gas, Some(d), _) if d.t > ambient => match m {
             MOLTEN_GLASS => 1700.0,
             _ => d.t + 60.0,
         },
-        // Solids that only exist cold come out just below their melting point.
+        (Kind::Gas, None, _) => ambient,
         (_, _, Some(u)) if u.t < ambient => u.t - 10.0,
         _ => ambient,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_in_order() {
+        assert_eq!(get(IRON).name, "Iron");
+        assert_eq!(get(MOLTEN_COPPER).name, "Molten copper");
+        assert_eq!(get(MERCURY).name, "Mercury");
+        assert_eq!(get(TURBINE).name, "Turbine");
+        assert!(count() < 255);
     }
 }

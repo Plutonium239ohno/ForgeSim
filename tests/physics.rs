@@ -120,7 +120,7 @@ fn ice_melts_and_water_boils_taking_latent_heat() {
     // A hot iron block next to it.
     fill(&mut w, 20, 10, 25, 20, IRON, 1500.0);
     run(&mut w, 300);
-    assert!(w.count(WATER) > 0, "some ice melted");
+    assert!(w.count(ICE) < 100, "some ice melted");
     // Water sits at 0 °C while ice is left.
     if w.count(ICE) > 0 {
         let i = w.mat.iter().position(|&m| m == ICE).unwrap();
@@ -135,13 +135,13 @@ fn ice_melts_and_water_boils_taking_latent_heat() {
     });
     fill(&mut w, 10, 10, 20, 12, WATER, 360.0);
     for _ in 0..600 {
-        w.heat_brush(15.0, 11.0, 8.0, 200.0, 1.0 / 60.0);
+        w.heat_brush(15.0, 11.0, 8.0, false, 200.0, 1.0 / 60.0);
         w.step(1.0 / 60.0);
     }
     assert!(w.count(STEAM) > 0, "boiled");
 }
 
-fn coal_in(a: Atmosphere) -> (usize, f32) {
+fn coal_in(a: Atmosphere) -> (usize, f32, usize) {
     let mut w = world(60, 60, |s| {
         s.atmosphere = a;
         s.edges = Edges::Void;
@@ -150,21 +150,22 @@ fn coal_in(a: Atmosphere) -> (usize, f32) {
     fill(&mut w, 25, 45, 35, 55, COAL, 1000.0);
     run(&mut w, 900);
     let hottest = (0..w.mat.len()).filter(|&i| w.mat[i] == COAL || w.mat[i] == ASH).map(|i| w.t[i]).fold(0.0, f32::max);
-    (w.count(ASH), hottest)
+    (w.count(ASH), hottest, w.count(COAL))
 }
 
 #[test]
 fn coal_burns_only_with_oxygen() {
-    let (ash_air, t_air) = coal_in(Atmosphere::Air);
-    let (ash_ar, t_ar) = coal_in(Atmosphere::Argon);
-    let (ash_vac, t_vac) = coal_in(Atmosphere::Vacuum);
-    let (ash_o2, t_o2) = coal_in(Atmosphere::Oxygen);
-    eprintln!("air {ash_air} ash {t_air} K; argon {ash_ar} {t_ar}; vacuum {ash_vac} {t_vac}; oxygen {ash_o2} {t_o2}");
-    assert!(ash_air > 0 || t_air > 1000.0, "burns in air");
+    let (ash_air, t_air, coal_air) = coal_in(Atmosphere::Air);
+    let (ash_ar, t_ar, coal_ar) = coal_in(Atmosphere::Argon);
+    let (ash_vac, t_vac, _) = coal_in(Atmosphere::Vacuum);
+    let (_, _, coal_o2) = coal_in(Atmosphere::Oxygen);
+    eprintln!("air {ash_air} ash {t_air} K {coal_air} coal; argon {ash_ar} {t_ar} {coal_ar}; vacuum {ash_vac} {t_vac}; oxygen {coal_o2} coal left");
+    assert!(coal_air < 100 && t_air > 1000.0, "burns in air");
+    assert_eq!(coal_ar, 100, "nothing burns in argon");
     assert_eq!(ash_ar, 0);
     assert_eq!(ash_vac, 0);
     assert!(t_ar < 1000.0 && t_vac < 1000.0, "no oxygen: it only cools");
-    assert!(t_o2 > t_air, "hotter in pure oxygen");
+    assert!(coal_o2 < coal_air, "faster in pure oxygen");
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! The world: a grid of cells, its settings (gravity, edges, atmosphere,
 //! ambient temperature) and the step that runs everything.
 
-use crate::mat::{self, Kind, Mat, EMPTY};
+use crate::alloy::Alloys;
+use crate::mat::{self, Kind, Mat, Transition, EMPTY, VOL};
 use crate::rng::Rng;
 
 /// Which way things fall.
@@ -164,11 +165,16 @@ pub struct World {
     pub latent: Vec<f32>,
     /// Fuel left (1 = untouched), for burning things.
     pub fuel: Vec<f32>,
+    /// Per-material extra: alloy id, oil vapour grade, what a spawner
+    /// makes, a fan's or pump's direction, a heater's set temperature (K).
+    pub aux: Vec<u16>,
     /// Per-cell colour variation.
     pub shade: Vec<u8>,
     /// Frame a cell last moved (so it moves once per frame).
     pub moved: Vec<u32>,
-    // ---- The gas (in every cell; used where the cell is empty) ----
+    /// Power taken out by each turbine cell (W).
+    pub power: Vec<f32>,
+    // ---- The gas (in every cell; used where the cell is open) ----
     /// Gas temperature (K).
     pub gt: Vec<f32>,
     /// Oxygen, by volume.
@@ -185,7 +191,8 @@ pub struct World {
     pub(crate) div: Vec<f32>,
     pub(crate) de: Vec<f32>,
     pub(crate) open_mask: Vec<bool>,
-    pub(crate) nb_buf: Vec<[u32; 4]>,
+    pub(crate) nb_buf: Vec<u8>,
+    pub alloys: Alloys,
     pub settings: Settings,
     pub rng: Rng,
     pub frame: u32,
@@ -195,6 +202,48 @@ pub struct World {
     pub lost: u64,
     /// Energy that left the world (J): radiation out, gas out of open edges.
     pub energy_out: f64,
+}
+
+/// What a paint stroke puts down.
+#[derive(Clone, Copy, Debug)]
+pub struct Brush {
+    pub mat: Mat,
+    pub aux: u16,
+    /// Paint over what's there (otherwise only into open space).
+    pub replace: bool,
+    /// Powders and liquids go in patchy, as if poured.
+    pub patchy: bool,
+    /// Temperature to paint at (None: the material's usual).
+    pub temp: Option<f32>,
+}
+
+impl Brush {
+    pub fn of(m: Mat) -> Brush {
+        Brush { mat: m, aux: 0, replace: false, patchy: false, temp: None }
+    }
+    pub fn erase() -> Brush {
+        Brush { mat: EMPTY, aux: 0, replace: true, patchy: false, temp: None }
+    }
+}
+
+/// A saved state, for undo.
+pub struct Snapshot {
+    w: usize,
+    h: usize,
+    mat: Vec<Mat>,
+    t: Vec<f32>,
+    aux: Vec<u16>,
+    gt: Vec<f32>,
+    o2: Vec<f32>,
+    /// Sparse: only cells away from the usual value.
+    latent: Vec<(u32, f32)>,
+    fuel: Vec<(u32, f32)>,
+    soot: Vec<(u32, f32)>,
+    time: f64,
+}
+
+fn sparse(v: &[f32], usual: f32) -> Vec<(u32, f32)> {
+    v.iter().enumerate().filter(|(_, x)| **x != usual).map(|(i, &x)| (i as u32, x)).collect()
 }
 
 impl World {
@@ -210,8 +259,10 @@ impl World {
             t: vec![settings.ambient; n],
             latent: vec![0.0; n],
             fuel: vec![1.0; n],
+            aux: vec![0; n],
             shade,
             moved: vec![0; n],
+            power: vec![0.0; n],
             gt: vec![settings.ambient; n],
             o2: vec![gas.o2; n],
             soot: vec![0.0; n],
@@ -225,6 +276,7 @@ impl World {
             de: vec![0.0; n],
             open_mask: vec![true; n],
             nb_buf: Vec::new(),
+            alloys: Alloys::default(),
             settings,
             rng,
             frame: 1,
@@ -232,6 +284,77 @@ impl World {
             lost: 0,
             energy_out: 0.0,
         }
+    }
+
+    /// A copy at a new size: the contents stay put against the bottom-left
+    /// (the ground), cut off or with new open space at the top and right.
+    pub fn resized(&self, nw: usize, nh: usize) -> World {
+        let mut out = World::new(nw, nh, self.settings.clone(), self.rng.clone().next_u64());
+        out.alloys = self.alloys.clone();
+        out.time = self.time;
+        let (cw, ch) = (self.w.min(nw), self.h.min(nh));
+        for y in 0..ch {
+            for x in 0..cw {
+                let a = (self.h - 1 - y) * self.w + x;
+                let b = (nh - 1 - y) * nw + x;
+                out.mat[b] = self.mat[a];
+                out.t[b] = self.t[a];
+                out.latent[b] = self.latent[a];
+                out.fuel[b] = self.fuel[a];
+                out.aux[b] = self.aux[a];
+                out.gt[b] = self.gt[a];
+                out.o2[b] = self.o2[a];
+                out.soot[b] = self.soot[a];
+                out.u[b] = self.u[a];
+                out.v[b] = self.v[a];
+            }
+        }
+        out
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            w: self.w,
+            h: self.h,
+            mat: self.mat.clone(),
+            t: self.t.clone(),
+            aux: self.aux.clone(),
+            gt: self.gt.clone(),
+            o2: self.o2.clone(),
+            latent: sparse(&self.latent, 0.0),
+            fuel: sparse(&self.fuel, 1.0),
+            soot: sparse(&self.soot, 0.0),
+            time: self.time,
+        }
+    }
+
+    /// Go back to a snapshot (false if it was taken at another size).
+    pub fn restore(&mut self, s: &Snapshot) -> bool {
+        if s.w != self.w || s.h != self.h {
+            return false;
+        }
+        self.mat.copy_from_slice(&s.mat);
+        self.t.copy_from_slice(&s.t);
+        self.aux.copy_from_slice(&s.aux);
+        self.gt.copy_from_slice(&s.gt);
+        self.o2.copy_from_slice(&s.o2);
+        self.latent.fill(0.0);
+        self.fuel.fill(1.0);
+        self.soot.fill(0.0);
+        for &(i, x) in &s.latent {
+            self.latent[i as usize] = x;
+        }
+        for &(i, x) in &s.fuel {
+            self.fuel[i as usize] = x;
+        }
+        for &(i, x) in &s.soot {
+            self.soot[i as usize] = x;
+        }
+        self.u.fill(0.0);
+        self.v.fill(0.0);
+        self.p.fill(0.0);
+        self.time = s.time;
+        true
     }
 
     #[inline]
@@ -260,10 +383,16 @@ impl World {
         mat::get(self.mat[i]).kind
     }
 
-    /// Air (or whatever gas) can pass through this cell.
+    /// Gas can be in this cell (open space, a vapour, a fan or turbine).
     #[inline]
     pub fn open(&self, i: usize) -> bool {
-        matches!(self.kind(i), Kind::Empty | Kind::Gas)
+        mat::gas_open(self.mat[i])
+    }
+
+    /// The cell is just gas (no material in it).
+    #[inline]
+    pub fn holds_gas_only(&self, i: usize) -> bool {
+        self.mat[i] == EMPTY
     }
 
     /// Temperature at a cell: the material's, or the gas's where empty.
@@ -272,11 +401,111 @@ impl World {
         if self.mat[i] == EMPTY { self.gt[i] } else { self.t[i] }
     }
 
+    // ---- Per-cell properties (alloys have their own) ----
+
+    /// Heat capacity of the material in a cell (J/K).
+    #[inline]
+    pub fn cap(&self, i: usize) -> f32 {
+        let m = self.mat[i];
+        if mat::is_alloy(m) {
+            let a = self.alloys.get(self.aux[i]);
+            a.rho * VOL * a.cp
+        } else {
+            mat::capacity(m)
+        }
+    }
+
+    #[inline]
+    pub fn mass(&self, i: usize) -> f32 {
+        let m = self.mat[i];
+        if mat::is_alloy(m) { self.alloys.get(self.aux[i]).rho * VOL } else { mat::mass(m) }
+    }
+
+    /// Thermal conductivity (W/m K). In a powder, heat also crosses the
+    /// gaps between grains as radiation, which grows as T³: a glowing coal
+    /// bed passes heat on far better than a cold one.
+    #[inline]
+    pub fn cond(&self, i: usize) -> f32 {
+        let m = self.mat[i];
+        if mat::is_alloy(m) {
+            let a = self.alloys.get(self.aux[i]);
+            if m == mat::MOLTEN_ALLOY { a.k * 0.5 } else { a.k }
+        } else {
+            let x = mat::get(m);
+            if x.kind == Kind::Powder {
+                let t = self.t[i];
+                x.k + 4.0 * 5.67e-8 * x.eps * mat::DX * t * t * t
+            } else {
+                x.k
+            }
+        }
+    }
+
+    #[inline]
+    pub fn eps(&self, i: usize) -> f32 {
+        let m = self.mat[i];
+        if mat::is_alloy(m) { self.alloys.get(self.aux[i]).eps } else { mat::get(m).eps }
+    }
+
+    /// Density for sinking and floating.
+    #[inline]
+    pub fn weight(&self, i: usize) -> f32 {
+        let m = self.mat[i];
+        match m {
+            mat::ALLOY => self.alloys.get(self.aux[i]).rho,
+            mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).weight_l,
+            _ => mat::get(m).weight,
+        }
+    }
+
+    /// Colour of a cell's material.
+    pub fn color(&self, i: usize) -> [u8; 3] {
+        let m = self.mat[i];
+        match m {
+            mat::ALLOY => self.alloys.get(self.aux[i]).color,
+            mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).color.map(|c| (c as f32 * 0.7) as u8),
+            _ => mat::get(m).color,
+        }
+    }
+
+    /// The material's name (an alloy's own name).
+    pub fn name(&self, i: usize) -> String {
+        let m = self.mat[i];
+        match m {
+            mat::ALLOY => self.alloys.get(self.aux[i]).name.clone(),
+            mat::MOLTEN_ALLOY => format!("Molten {}", self.alloys.get(self.aux[i]).name.to_lowercase()),
+            mat::OIL_VAPOUR => ["Gasoline vapour", "Kerosene vapour", "Diesel vapour"][(self.aux[i] as usize).min(2)].to_string(),
+            _ => mat::get(m).name.to_string(),
+        }
+    }
+
+    /// Melting/boiling (up) and freezing/condensing (down) for this cell.
+    pub fn transitions(&self, i: usize) -> (Option<Transition>, Option<Transition>) {
+        let m = self.mat[i];
+        let x = mat::get(m);
+        match m {
+            mat::ALLOY => {
+                let a = self.alloys.get(self.aux[i]);
+                (Some(Transition { t: a.melt, to: mat::MOLTEN_ALLOY, latent: a.latent }), None)
+            }
+            mat::MOLTEN_ALLOY => {
+                let a = self.alloys.get(self.aux[i]);
+                (None, Some(Transition { t: a.melt, to: mat::ALLOY, latent: a.latent }))
+            }
+            mat::OIL_VAPOUR => {
+                let g = (self.aux[i] as usize).min(2);
+                let (t, to) = [(400.0, mat::GASOLINE), (500.0, mat::KEROSENE), (600.0, mat::DIESEL)][g];
+                (None, Some(Transition { t, to, latent: 300e3 }))
+            }
+            _ => (x.up, x.down),
+        }
+    }
+
     /// Heat capacity of the gas in one cell (J/K); 0 in vacuum.
     #[inline]
     pub fn gas_capacity(&self) -> f32 {
         let g = self.settings.atmosphere.gas();
-        g.rho * 1e-6 * g.cp * self.gas_factor()
+        g.rho * VOL * g.cp * self.gas_factor()
     }
 
     /// Cells' worth of real gas one shown gas cell stands for.
@@ -304,15 +533,35 @@ impl World {
         }
     }
 
+    /// Swap two cells' contents (material and the gas around it travel
+    /// together, so a falling stone pushes the air up out of its way).
+    #[inline]
+    pub fn swap_cells(&mut self, a: usize, b: usize) {
+        self.mat.swap(a, b);
+        self.t.swap(a, b);
+        self.latent.swap(a, b);
+        self.fuel.swap(a, b);
+        self.aux.swap(a, b);
+        self.shade.swap(a, b);
+        self.gt.swap(a, b);
+        self.o2.swap(a, b);
+        self.soot.swap(a, b);
+    }
+
     /// Put material `m` at cell i at temperature `temp`.
     pub fn set(&mut self, i: usize, m: Mat, temp: f32) {
+        self.set_aux(i, m, temp, 0);
+    }
+
+    pub fn set_aux(&mut self, i: usize, m: Mat, temp: f32, aux: u16) {
         self.mat[i] = m;
         self.t[i] = temp;
         self.latent[i] = 0.0;
         self.fuel[i] = 1.0;
+        self.aux[i] = aux;
         if m == EMPTY {
             self.gt[i] = if self.gas_active() { temp } else { self.settings.ambient };
-        } else if !mat::get(m).kind.eq(&Kind::Gas) {
+        } else if !mat::gas_open(m) {
             self.u[i] = 0.0;
             self.v[i] = 0.0;
         }
@@ -320,64 +569,124 @@ impl World {
 
     /// Empty a cell (the gas around flows in).
     pub fn clear_cell(&mut self, i: usize) {
-        let around = self.settings.ambient;
         self.mat[i] = EMPTY;
         self.latent[i] = 0.0;
         self.fuel[i] = 1.0;
-        let _ = around;
+        self.aux[i] = 0;
     }
 
-    /// Paint a disc of material (only into empty cells unless `replace`).
-    pub fn paint(&mut self, cx: f32, cy: f32, r: f32, m: Mat, replace: bool) {
-        let temp = mat::paint_temperature(m, self.settings.ambient);
+    /// Paint one cell.
+    pub fn paint_cell(&mut self, i: usize, b: &Brush) {
+        let m = b.mat;
+        if m == EMPTY {
+            if self.mat[i] != EMPTY {
+                self.clear_cell(i);
+            }
+            return;
+        }
+        if self.mat[i] == m && self.aux[i] == b.aux {
+            return;
+        }
+        if !(self.mat[i] == EMPTY || b.replace) {
+            return;
+        }
+        if b.patchy && matches!(mat::get(m).kind, Kind::Powder | Kind::Liquid | Kind::Gas) && self.rng.chance(0.25) {
+            return;
+        }
+        let temp = b.temp.unwrap_or_else(|| mat::paint_temperature(m, self.settings.ambient));
+        self.set_aux(i, m, temp, b.aux);
+    }
+
+    /// Cells covered by a brush (disc or square of radius r) at (cx, cy).
+    fn stamp(&self, cx: f32, cy: f32, r: f32, square: bool, mut f: impl FnMut(usize, f32)) {
+        let r = r.max(0.5);
         let r2 = r * r;
-        let (x0, x1) = ((cx - r).floor().max(0.0) as usize, ((cx + r).ceil() as usize).min(self.w));
-        let (y0, y1) = ((cy - r).floor().max(0.0) as usize, ((cy + r).ceil() as usize).min(self.h));
+        let (x0, x1) = ((cx - r).floor().max(0.0) as usize, ((cx + r).ceil().max(0.0) as usize).min(self.w));
+        let (y0, y1) = ((cy - r).floor().max(0.0) as usize, ((cy + r).ceil().max(0.0) as usize).min(self.h));
         for y in y0..y1 {
             for x in x0..x1 {
                 let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                if dx * dx + dy * dy > r2 {
-                    continue;
-                }
-                let i = self.idx(x, y);
-                if m == EMPTY {
-                    if self.mat[i] != EMPTY {
-                        self.clear_cell(i);
-                    }
-                } else if self.mat[i] == EMPTY || (replace && self.mat[i] != m) {
-                    // Powders and liquids go in a little patchy, like poured.
-                    let k = mat::get(m).kind;
-                    if matches!(k, Kind::Powder | Kind::Liquid | Kind::Gas) && !replace && self.rng.chance(0.25) {
-                        continue;
-                    }
-                    self.set(i, m, temp);
+                let d2 = if square { dx.abs().max(dy.abs()).powi(2) } else { dx * dx + dy * dy };
+                if d2 <= r2 {
+                    f(y * self.w + x, 1.0 - d2 / r2);
                 }
             }
         }
     }
 
-    /// Heat (dt > 0) or cool a disc, by `rate` K/s at its centre.
-    pub fn heat_brush(&mut self, cx: f32, cy: f32, r: f32, rate: f32, dt: f32) {
-        let r2 = r * r;
-        let (x0, x1) = ((cx - r).floor().max(0.0) as usize, ((cx + r).ceil() as usize).min(self.w));
-        let (y0, y1) = ((cy - r).floor().max(0.0) as usize, ((cy + r).ceil() as usize).min(self.h));
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                let d2 = dx * dx + dy * dy;
-                if d2 > r2 {
-                    continue;
-                }
-                let f = 1.0 - d2 / r2;
+    pub fn paint(&mut self, cx: f32, cy: f32, r: f32, square: bool, b: &Brush) {
+        let mut cells = Vec::new();
+        self.stamp(cx, cy, r, square, |i, _| cells.push(i));
+        for i in cells {
+            self.paint_cell(i, b);
+        }
+    }
+
+    /// Paint along a line (a brush dragged from a to b).
+    pub fn paint_line(&mut self, a: (f32, f32), b: (f32, f32), r: f32, square: bool, brush: &Brush) {
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let n = (len / (r * 0.5).max(0.5)).ceil().max(1.0) as usize;
+        for s in 0..=n {
+            let f = s as f32 / n as f32;
+            self.paint(a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, r, square, brush);
+        }
+    }
+
+    /// Fill a rectangle between two corners (cells, inclusive).
+    pub fn paint_rect(&mut self, a: (f32, f32), b: (f32, f32), brush: &Brush) {
+        let (x0, x1) = (a.0.min(b.0).max(0.0) as usize, (a.0.max(b.0).max(0.0) as usize).min(self.w - 1));
+        let (y0, y1) = (a.1.min(b.1).max(0.0) as usize, (a.1.max(b.1).max(0.0) as usize).min(self.h - 1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
                 let i = self.idx(x, y);
-                let dt_k = rate * f * dt;
-                if self.mat[i] == EMPTY {
-                    if self.gas_active() {
-                        self.gt[i] = (self.gt[i] + dt_k).clamp(1.0, 6000.0);
-                    }
-                } else {
-                    self.t[i] = (self.t[i] + dt_k).clamp(1.0, 6000.0);
+                self.paint_cell(i, brush);
+            }
+        }
+    }
+
+    /// Flood fill: the connected region of whatever is at (x, y) becomes
+    /// the brush's material.
+    pub fn fill(&mut self, x: usize, y: usize, brush: &Brush) {
+        if x >= self.w || y >= self.h {
+            return;
+        }
+        let start = self.idx(x, y);
+        let target = self.mat[start];
+        if target == brush.mat {
+            return;
+        }
+        let b = Brush { replace: true, patchy: false, ..*brush };
+        let mut seen = vec![false; self.mat.len()];
+        let mut stack = vec![start];
+        seen[start] = true;
+        while let Some(i) = stack.pop() {
+            self.paint_cell(i, &b);
+            let (cx, cy) = (i % self.w, i / self.w);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if let Some(j) = self.nb(cx, cy, dx, dy)
+                    && !seen[j]
+                    && self.mat[j] == target
+                {
+                    seen[j] = true;
+                    stack.push(j);
                 }
+            }
+        }
+    }
+
+    /// Heat (rate > 0) or cool a brush area, by `rate` K/s at its centre.
+    pub fn heat_brush(&mut self, cx: f32, cy: f32, r: f32, square: bool, rate: f32, dt: f32) {
+        let mut cells = Vec::new();
+        self.stamp(cx, cy, r, square, |i, f| cells.push((i, f)));
+        let gas = self.gas_active();
+        for (i, f) in cells {
+            let dk = rate * if square { 1.0 } else { f } * dt;
+            if self.mat[i] == EMPTY {
+                if gas {
+                    self.gt[i] = (self.gt[i] + dk).clamp(1.0, 6000.0);
+                }
+            } else if mat::get(self.mat[i]).device.is_none() {
+                self.t[i] = (self.t[i] + dk).clamp(1.0, 6000.0);
             }
         }
     }
@@ -386,18 +695,18 @@ impl World {
     pub fn clear(&mut self) {
         let gas = self.settings.atmosphere.gas();
         let amb = self.settings.ambient;
-        for i in 0..self.mat.len() {
-            self.mat[i] = EMPTY;
-            self.t[i] = amb;
-            self.latent[i] = 0.0;
-            self.fuel[i] = 1.0;
-            self.gt[i] = amb;
-            self.o2[i] = gas.o2;
-            self.soot[i] = 0.0;
-            self.u[i] = 0.0;
-            self.v[i] = 0.0;
-            self.p[i] = 0.0;
-        }
+        self.mat.fill(EMPTY);
+        self.t.fill(amb);
+        self.latent.fill(0.0);
+        self.fuel.fill(1.0);
+        self.aux.fill(0);
+        self.power.fill(0.0);
+        self.gt.fill(amb);
+        self.o2.fill(gas.o2);
+        self.soot.fill(0.0);
+        self.u.fill(0.0);
+        self.v.fill(0.0);
+        self.p.fill(0.0);
         self.time = 0.0;
         self.lost = 0;
         self.energy_out = 0.0;
@@ -408,13 +717,11 @@ impl World {
     pub fn set_atmosphere(&mut self, a: Atmosphere) {
         self.settings.atmosphere = a;
         let gas = a.gas();
-        for i in 0..self.mat.len() {
-            self.o2[i] = gas.o2;
-            self.gt[i] = self.settings.ambient;
-            self.soot[i] = 0.0;
-            self.u[i] = 0.0;
-            self.v[i] = 0.0;
-        }
+        self.o2.fill(gas.o2);
+        self.gt.fill(self.settings.ambient);
+        self.soot.fill(0.0);
+        self.u.fill(0.0);
+        self.v.fill(0.0);
     }
 
     /// Heat held by the materials (J, from 0 K, plus stored latent heat).
@@ -422,7 +729,7 @@ impl World {
         let mut e = 0.0f64;
         for i in 0..self.mat.len() {
             if self.mat[i] != EMPTY {
-                e += (mat::capacity(self.mat[i]) * self.t[i]) as f64 + self.latent[i] as f64;
+                e += (self.cap(i) * self.t[i]) as f64 + self.latent[i] as f64;
             }
         }
         e
@@ -446,7 +753,8 @@ impl World {
         self.frame = self.frame.wrapping_add(1).max(1);
         crate::motion::step(self);
         let dh = dt * self.settings.heat_speed;
-        if self.gas_active() || !self.settings.atmosphere.is_vacuum() {
+        crate::devices::step(self, dt, dh);
+        if !self.settings.atmosphere.is_vacuum() {
             crate::air::step(self, dt);
         }
         crate::heat::conduct(self, dh);
@@ -454,7 +762,9 @@ impl World {
             crate::heat::radiate(self, dh);
         }
         crate::fire::step(self, dh);
+        crate::chem::step(self, dh);
         crate::heat::phases(self);
+        crate::devices::hold(self);
         self.time += dh as f64;
     }
 }

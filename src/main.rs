@@ -3,17 +3,20 @@
 mod render;
 mod ui;
 
+use forge_sim::alloy;
 use forge_sim::mat::{self, EMPTY};
 use forge_sim::scenes;
-use forge_sim::world::{Atmosphere, Edges, Gravity, Settings, World};
+use forge_sim::world::{Atmosphere, Brush, Edges, Gravity, Settings, Snapshot, World};
 use macroquad::prelude::*;
 use render::{Canvas, View};
-use sim_core::gui::Gui;
+use sim_core::gui::{Gui, col};
 use std::time::Instant;
-use ui::{App, Tool};
+use ui::{App, Mode, Shape};
 
-/// Screen pixels per cell when the window opens.
-const CELL_PX: f32 = 4.0;
+/// Screen pixels per cell.
+const CELL_PX: f32 = 2.0;
+/// Undo steps kept.
+const UNDO_MAX: usize = 40;
 
 fn conf() -> Conf {
     Conf {
@@ -35,28 +38,101 @@ fn conf() -> Conf {
     }
 }
 
-/// Where the world is drawn: right of the panel, as big as fits.
-fn world_rect(w: &World) -> (Rect, f32) {
-    let (sw, sh) = (screen_width(), screen_height());
-    let avail = Rect::new(ui::PANEL_W, 0.0, (sw - ui::PANEL_W).max(100.0), sh);
-    let s = (avail.w / w.w as f32).min(avail.h / w.h as f32);
-    let (dw, dh) = (w.w as f32 * s, w.h as f32 * s);
-    (Rect::new(avail.x + (avail.w - dw) * 0.5, avail.y + (avail.h - dh) * 0.5, dw, dh), s)
+/// The world's size in cells for the current window.
+fn world_size() -> (usize, usize) {
+    (((screen_width() - ui::PANEL_W) / CELL_PX).max(40.0) as usize, (screen_height() / CELL_PX).max(40.0) as usize)
 }
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// Undo / redo stacks.
+#[derive(Default)]
+struct History {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+}
+
+impl History {
+    fn save(&mut self, w: &World) {
+        self.undo.push(w.snapshot());
+        if self.undo.len() > UNDO_MAX {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    fn undo(&mut self, w: &mut World) -> bool {
+        let Some(s) = self.undo.pop() else { return false };
+        self.redo.push(w.snapshot());
+        w.restore(&s)
+    }
+    fn redo(&mut self, w: &mut World) -> bool {
+        let Some(s) = self.redo.pop() else { return false };
+        self.undo.push(w.snapshot());
+        w.restore(&s)
+    }
+}
+
+/// A readout on the world: detector temperatures, turbine power.
+struct Label {
+    at: Vec2,
+    text: String,
+}
+
+/// Group touching detector (and turbine) cells and read them.
+fn readouts(w: &World, app: &App) -> Vec<Label> {
+    let mut out = Vec::new();
+    let mut seen = vec![false; w.mat.len()];
+    for s in 0..w.mat.len() {
+        let m = w.mat[s];
+        if seen[s] || !(m == mat::DETECTOR || m == mat::TURBINE) {
+            continue;
+        }
+        let mut stack = vec![s];
+        seen[s] = true;
+        let (mut n, mut sum, mut sx, mut miny) = (0.0f32, 0.0f32, 0.0f32, f32::MAX);
+        while let Some(i) = stack.pop() {
+            n += 1.0;
+            sum += if m == mat::DETECTOR { w.t[i] } else { w.power[i] };
+            let (x, y) = (i % w.w, i / w.w);
+            sx += x as f32;
+            miny = miny.min(y as f32);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if let Some(j) = w.nb(x, y, dx, dy)
+                    && !seen[j]
+                    && w.mat[j] == m
+                {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        let text = if m == mat::DETECTOR { app.fmt_t(sum / n) } else { fmt_power(sum) };
+        out.push(Label { at: vec2(sx / n + 0.5, miny) * CELL_PX, text });
+    }
+    out
+}
+
+fn fmt_power(p: f32) -> String {
+    if p >= 1.0 {
+        format!("{p:.2} W")
+    } else if p >= 1e-3 {
+        format!("{:.1} mW", p * 1e3)
+    } else {
+        format!("{:.0} µW", p * 1e6)
+    }
+}
+
 #[macroquad::main(conf)]
 async fn main() {
     let seed = env("FORGE_SEED").and_then(|s| s.parse().ok()).unwrap_or_else(|| miniquad::date::now().to_bits());
-    let (cw, ch) = (((screen_width() - ui::PANEL_W) / CELL_PX) as usize, (screen_height() / CELL_PX) as usize);
     let mut settings = Settings::default();
     // Dev automation: FORGE_ATMO=air|oxygen|nitrogen|argon|co2|vacuum,
     // FORGE_GRAVITY=vertical|radial|off, FORGE_EDGES=void|solid|wrap,
-    // FORGE_SCENE=<k>, FORGE_TAB=world|view, FORGE_VIEW=heat|oxygen|flow,
-    // FORGE_SHOT=<png> saves frame FORGE_FRAMES (240) and exits.
+    // FORGE_SCENE=<k>, FORGE_OPEN=world|scenes, FORGE_VIEW=heat|oxygen|flow,
+    // FORGE_GROUP=<k>, FORGE_MAT=<id>, FORGE_SHOT=<png> saves frame
+    // FORGE_FRAMES (240) and exits.
     if let Some(a) = env("FORGE_ATMO") {
         settings.atmosphere = match a.as_str() {
             "oxygen" => Atmosphere::Oxygen,
@@ -81,15 +157,23 @@ async fn main() {
             _ => Edges::Void,
         };
     }
-    let mut w = World::new(cw.max(40), ch.max(40), settings, seed);
+    let (cw, ch) = world_size();
+    let mut w = World::new(cw, ch, settings, seed);
     scenes::load(&mut w, env("FORGE_SCENE").and_then(|s| s.parse().ok()).unwrap_or(1));
     let mut canvas = Canvas::new(w.w, w.h);
-    let mut ui = Gui::new();
+    let mut gui = Gui::new();
+    gui.size = 13.0;
     let mut app = App::new();
-    match env("FORGE_TAB").as_deref() {
-        Some("world") => app.tab = ui::Tab::World,
-        Some("view") => app.tab = ui::Tab::View,
+    match env("FORGE_OPEN").as_deref() {
+        Some("world") => app.world_open = true,
+        Some("scenes") => app.scenes_open = true,
         _ => {}
+    }
+    if let Some(g) = env("FORGE_GROUP").and_then(|s| s.parse().ok()) {
+        app.group = g;
+    }
+    if let Some(m) = env("FORGE_MAT").and_then(|s| s.parse().ok()) {
+        app.material = m;
     }
     match env("FORGE_VIEW").as_deref() {
         Some("heat") => app.view = View::Heat,
@@ -100,47 +184,110 @@ async fn main() {
     let auto_shot = env("FORGE_SHOT");
     let shot_frame: u64 = env("FORGE_FRAMES").and_then(|s| s.parse().ok()).unwrap_or(240);
     let mut frame: u64 = 0;
+    let mut history = History::default();
     let mut last_cell: Option<Vec2> = None;
+    let mut drag_from: Option<(Vec2, bool)> = None; // line/box start, right button
     let mut step_debt = 0.0f32;
+    let mut pending_size: Option<((usize, usize), u32)> = None;
+    let mut labels: Vec<Label> = Vec::new();
+    let mut fps = 60.0f32;
 
     loop {
         frame += 1;
+        fps = fps * 0.95 + (1.0 / get_frame_time().max(1e-4)) * 0.05;
         if app.message.as_ref().is_some_and(|m| get_time() > m.1) {
             app.message = None;
         }
-        let (dest, scale) = world_rect(&w);
+        // ---- Follow the window size (once it settles) ----
+        let want = world_size();
+        if want != (w.w, w.h) {
+            match pending_size {
+                Some((s, n)) if s == want && n >= 8 => {
+                    w = w.resized(want.0, want.1);
+                    canvas = Canvas::new(w.w, w.h);
+                    history = History::default();
+                    pending_size = None;
+                }
+                Some((s, n)) if s == want => pending_size = Some((s, n + 1)),
+                _ => pending_size = Some((want, 0)),
+            }
+        }
+
+        let dest = Rect::new(0.0, 0.0, w.w as f32 * CELL_PX, w.h as f32 * CELL_PX);
         let mouse: Vec2 = mouse_position().into();
-        ui.begin();
-        let over_ui = ui::area(&app).contains(mouse) || ui.dragging();
-        let cell = (mouse - dest.point()) / scale;
+        gui.begin();
+        let over_ui = ui::area().contains(mouse);
+        let cell = (mouse - dest.point()) / CELL_PX;
         let in_world = dest.contains(mouse) && !over_ui;
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
 
         // ---- Mouse: tools ----
         let wheel = mouse_wheel().1;
         if wheel != 0.0 && in_world {
-            app.brush = (app.brush * if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }).clamp(0.5, 30.0);
+            app.brush = (app.brush * if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }).clamp(0.5, 40.0);
         }
         let left = is_mouse_button_down(MouseButton::Left);
         let right = is_mouse_button_down(MouseButton::Right);
-        if in_world && (left || right) {
-            // Along the stroke, so fast drags leave no gaps.
-            let from = last_cell.unwrap_or(cell);
-            let steps = ((cell - from).length() / (app.brush * 0.5).max(0.5)).ceil().max(1.0) as usize;
-            for s in 0..=steps {
-                let p = from.lerp(cell, s as f32 / steps as f32);
-                let tool = if right { Tool::Erase } else { app.tool };
-                match tool {
-                    Tool::Paint => w.paint(p.x, p.y, app.brush, app.material, app.replace),
-                    Tool::Erase => w.paint(p.x, p.y, app.brush, EMPTY, true),
-                    Tool::Heat | Tool::Cool => {
-                        let sign = if tool == Tool::Heat { 1.0 } else { -1.0 };
-                        w.heat_brush(p.x, p.y, app.brush, sign * app.heat_rate, get_frame_time().min(0.05) / (steps + 1) as f32);
+        let pressed = is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right);
+        let heat_mode = matches!(app.mode, Mode::Heat | Mode::Cool);
+        let brush = |app: &App, erase: bool| -> Brush {
+            if erase || app.mode == Mode::Erase {
+                Brush::erase()
+            } else {
+                let m = app.paint_material();
+                let aux = app.paint_aux();
+                let temp = match m {
+                    mat::HEATER | mat::COOLER => Some(aux as f32),
+                    _ => None,
+                };
+                Brush { mat: m, aux, replace: app.replace, patchy: false, temp }
+            }
+        };
+        if pressed && in_world {
+            history.save(&w);
+            if right || !heat_mode {
+                match app.shape {
+                    Shape::Line | Shape::Rect => drag_from = Some((cell, right)),
+                    Shape::Fill => {
+                        let b = brush(&app, right);
+                        w.fill(cell.x as usize, cell.y as usize, &b);
                     }
+                    Shape::Brush => {}
                 }
+            }
+        }
+        if in_world && (left || right) && drag_from.is_none() {
+            let from = last_cell.unwrap_or(cell);
+            if heat_mode && !right {
+                let sign = if app.mode == Mode::Heat { 1.0 } else { -1.0 };
+                w.heat_brush(cell.x, cell.y, app.brush, app.square, sign * app.heat_rate, get_frame_time().min(0.05));
+            } else if app.shape == Shape::Brush {
+                let mut b = brush(&app, right);
+                b.patchy = !app.replace;
+                w.paint_line((from.x, from.y), (cell.x, cell.y), app.brush, app.square, &b);
             }
             last_cell = Some(cell);
         } else {
             last_cell = None;
+        }
+        // Line / box: put down on release.
+        if let Some((start, erase)) = drag_from {
+            let mut end = cell.clamp(Vec2::ZERO, vec2(w.w as f32 - 0.01, w.h as f32 - 0.01));
+            if shift && app.shape == Shape::Line {
+                // Shift: straight lines (horizontal, vertical, 45°).
+                let d = end - start;
+                let a = (d.y.atan2(d.x) / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4;
+                end = start + vec2(a.cos(), a.sin()) * d.length();
+            }
+            if !(left || right) {
+                let b = brush(&app, erase);
+                match app.shape {
+                    Shape::Line => w.paint_line((start.x, start.y), (end.x, end.y), app.brush, app.square, &b),
+                    _ => w.paint_rect((start.x, start.y), (end.x, end.y), &b),
+                }
+                drag_from = None;
+            }
         }
 
         // ---- Step ----
@@ -148,83 +295,151 @@ async fn main() {
             let t0 = Instant::now();
             step_debt += if app.step_once { 1.0 } else { app.speed };
             let mut n = 0;
-            while step_debt >= 1.0 && n < 8 {
+            while step_debt >= 1.0 && n < 4 {
                 w.step(1.0 / 60.0);
                 step_debt -= 1.0;
                 n += 1;
             }
-            app.step_ms = app.step_ms * 0.9 + t0.elapsed().as_secs_f32() * 100.0;
+            step_debt = step_debt.min(1.0);
+            app.step_ms = app.step_ms * 0.9 + t0.elapsed().as_secs_f32() * 100.0 / n.max(1) as f32;
             app.step_once = false;
+        }
+        if frame % 10 == 1 {
+            labels = readouts(&w, &app);
         }
 
         // ---- Draw ----
         clear_background(Color::from_rgba(8, 8, 11, 255));
         canvas.paint(&w, app.view);
         canvas.draw(dest);
-        draw_rectangle_lines(dest.x, dest.y, dest.w, dest.h, 1.0, Color::from_rgba(60, 64, 84, 255));
-        if in_world {
-            let c = match app.tool {
-                Tool::Heat => Color::new(1.0, 0.5, 0.3, 0.7),
-                Tool::Cool => Color::new(0.4, 0.7, 1.0, 0.7),
-                Tool::Erase => Color::new(1.0, 0.4, 0.4, 0.6),
-                Tool::Paint => {
-                    let k = mat::get(app.material).color;
-                    Color::from_rgba(k[0], k[1], k[2], 200)
+        for l in &labels {
+            let tw = gui.text_width(&l.text, 11.0);
+            let (x, y) = ((l.at.x - tw * 0.5 - 3.0).max(0.0), (l.at.y - 17.0).max(0.0));
+            draw_rectangle(x, y, tw + 6.0, 14.0, Color::new(0.0, 0.0, 0.0, 0.6));
+            gui.text(&l.text, x + 3.0, y + 1.0, 11.0, Color::new(1.0, 0.92, 0.5, 1.0));
+        }
+        // Tool preview.
+        if in_world || drag_from.is_some() {
+            let k = mat::get(app.paint_material()).color;
+            let c = match app.mode {
+                Mode::Heat => Color::new(1.0, 0.5, 0.3, 0.8),
+                Mode::Cool => Color::new(0.4, 0.7, 1.0, 0.8),
+                Mode::Erase => Color::new(1.0, 0.4, 0.4, 0.7),
+                Mode::Paint => Color::from_rgba(k[0].max(90), k[1].max(90), k[2].max(90), 220),
+            };
+            let c = if right { Color::new(1.0, 0.4, 0.4, 0.7) } else { c };
+            let r = app.brush * CELL_PX;
+            let ring = |p: Vec2| {
+                if app.square {
+                    draw_rectangle_lines(p.x - r, p.y - r, 2.0 * r, 2.0 * r, 1.0, c);
+                } else {
+                    draw_circle_lines(p.x, p.y, r, 1.0, c);
                 }
             };
-            draw_circle_lines(mouse.x, mouse.y, app.brush * scale, 1.0, c);
+            match (drag_from, app.shape) {
+                (Some((s, _)), Shape::Line) => {
+                    let (a, b) = (s * CELL_PX, mouse);
+                    draw_line(a.x, a.y, b.x, b.y, (2.0 * r).max(1.0), Color::new(c.r, c.g, c.b, 0.35));
+                    ring(a);
+                    ring(b);
+                }
+                (Some((s, _)), _) => {
+                    let a = s * CELL_PX;
+                    let (x0, y0) = (a.x.min(mouse.x), a.y.min(mouse.y));
+                    draw_rectangle(x0, y0, (a.x - mouse.x).abs(), (a.y - mouse.y).abs(), Color::new(c.r, c.g, c.b, 0.25));
+                    draw_rectangle_lines(x0, y0, (a.x - mouse.x).abs(), (a.y - mouse.y).abs(), 1.0, c);
+                }
+                (None, Shape::Fill) if !heat_mode => {
+                    draw_circle(mouse.x, mouse.y, 3.0, c);
+                }
+                (None, Shape::Rect) if !heat_mode => {
+                    draw_line(mouse.x - 6.0, mouse.y, mouse.x + 6.0, mouse.y, 1.0, c);
+                    draw_line(mouse.x, mouse.y - 6.0, mouse.x, mouse.y + 6.0, 1.0, c);
+                }
+                _ => ring(mouse),
+            }
         }
-        let act = ui::draw(&mut ui, &mut w, &mut app);
+        if let Some((msg, _)) = &app.message {
+            let tw = gui.text_width(msg, 13.0);
+            draw_rectangle(10.0, dest.h - 34.0, tw + 16.0, 22.0, Color::new(0.06, 0.065, 0.09, 0.9));
+            gui.text(msg, 18.0, dest.h - 30.0, 13.0, col::TEXT);
+        }
+        if app.paused {
+            gui.text("paused", 10.0, 8.0, 12.0, col::WARN);
+        }
+        let act = ui::draw(&mut gui, &mut w, &mut app, fps);
         // Hover: what's under the mouse.
         if in_world && !left && !right {
             let (x, y) = (cell.x as usize, cell.y as usize);
             if x < w.w && y < w.h {
                 let i = w.idx(x, y);
-                ui.draw_tooltip(&hover(&w, &app, i));
+                gui.draw_tooltip(&hover(&w, &app, i));
             }
-        } else if let Some(t) = ui.tooltip.take() {
-            ui.draw_tooltip(&t);
+        } else if let Some(t) = gui.tooltip.take() {
+            gui.draw_tooltip(&t);
         }
-        let typing = ui.typing();
-        ui.end();
+        gui.tooltip = None;
+        gui.end();
 
         // ---- Actions ----
         if act.clear {
+            history.save(&w);
             w.clear();
-            app.say("Cleared");
+            app.say("Cleared  (Ctrl+Z to undo)");
         }
         if let Some(k) = act.scene {
+            history.save(&w);
             scenes::load(&mut w, k);
-            app.say(format!("Scene: {}", scenes::SCENES[k].0));
+            app.say(scenes::SCENES[k].0);
         }
         if let Some(a) = act.atmosphere {
             w.set_atmosphere(a);
         }
         if act.reset_temps {
+            history.save(&w);
             let amb = w.settings.ambient;
             for i in 0..w.mat.len() {
-                w.t[i] = amb;
+                if !forge_sim::devices::is_device(w.mat[i]) {
+                    w.t[i] = amb;
+                }
                 w.gt[i] = amb;
                 w.latent[i] = 0.0;
             }
         }
+        let mut undo = act.undo;
+        let mut redo = act.redo;
 
         // ---- Keys ----
-        if !typing {
+        if ctrl && is_key_pressed(KeyCode::Z) {
+            if shift { redo = true } else { undo = true }
+        }
+        if ctrl && is_key_pressed(KeyCode::Y) {
+            redo = true;
+        }
+        if undo && !history.undo(&mut w) {
+            app.say("Nothing to undo");
+        }
+        if redo && !history.redo(&mut w) {
+            app.say("Nothing to redo");
+        }
+        if !ctrl {
             if is_key_pressed(KeyCode::Space) {
                 app.paused = !app.paused;
             }
             if is_key_pressed(KeyCode::Period) {
                 app.step_once = true;
-            }
-            if is_key_pressed(KeyCode::Tab) {
-                app.panel_open = !app.panel_open;
+                app.paused = true;
             }
             if is_key_pressed(KeyCode::LeftBracket) {
-                app.speed = (app.speed / 1.5).max(0.25);
+                app.speed = (app.speed / 2.0).max(0.25);
             }
             if is_key_pressed(KeyCode::RightBracket) {
-                app.speed = (app.speed * 1.5).min(4.0);
+                app.speed = (app.speed * 2.0).min(4.0);
+            }
+            for (k, s) in [(KeyCode::B, Shape::Brush), (KeyCode::L, Shape::Line), (KeyCode::R, Shape::Rect), (KeyCode::F, Shape::Fill)] {
+                if is_key_pressed(k) {
+                    app.shape = s;
+                }
             }
             if is_key_pressed(KeyCode::G) {
                 let k = Gravity::ALL.iter().position(|&g| g == w.settings.gravity).unwrap_or(0);
@@ -259,41 +474,55 @@ fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
     let mut v = Vec::new();
     let gas_line = || {
         if w.settings.atmosphere.is_vacuum() {
-            "vacuum".to_string()
+            "Vacuum".to_string()
         } else {
-            let s = (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt();
-            format!(
-                "{} {} · {:.1} % oxygen{} · moving {:.0} cm/s",
-                w.settings.atmosphere.name(),
-                app.fmt_t(w.gt[i]),
-                w.o2[i] * 100.0,
-                if w.soot[i] > 0.01 { format!(" · smoke {:.0} %", w.soot[i] * 100.0) } else { String::new() },
-                s
-            )
+            let s = (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt() * mat::DX * 100.0;
+            let mut l = format!("{}  {} · O₂ {:.0} %", w.settings.atmosphere.name(), app.fmt_t(w.gt[i]), w.o2[i] * 100.0);
+            if s >= 0.5 {
+                l += &format!(" · {s:.0} cm/s");
+            }
+            if w.soot[i] > 0.02 {
+                l += &format!(" · smoke {:.0} %", w.soot[i] * 100.0);
+            }
+            l
         }
     };
     if m == EMPTY {
         v.push(gas_line());
-    } else {
-        let x = mat::get(m);
-        v.push(format!("{}  {}", x.name, app.fmt_t(w.t[i])));
-        if w.latent[i] > 0.0
-            && let Some(u) = x.up
-        {
-            v.push(format!("{:.0} % of the way to {}", 100.0 * w.latent[i] / (u.latent * mat::mass(m)), mat::get(u.to).name.to_lowercase()));
-        }
-        if w.latent[i] < 0.0
-            && let Some(d) = x.down
-        {
-            v.push(format!("{:.0} % of the way to {}", 100.0 * -w.latent[i] / (d.latent * mat::mass(m)), mat::get(d.to).name.to_lowercase()));
-        }
-        if let Some(b) = x.burn {
-            if w.fuel[i] < 1.0 {
-                v.push(format!("burning: {:.0} % left", w.fuel[i] * 100.0));
-            } else if w.t[i] < b.ignite {
-                v.push(format!("burns above {}", app.fmt_t(b.ignite)));
-            }
-        }
+        return v;
+    }
+    let x = mat::get(m);
+    v.push(format!("{}  {}", w.name(i), app.fmt_t(w.t[i])));
+    if mat::is_alloy(m) {
+        v.push(alloy::describe(&w.alloys.get(w.aux[i]).comp));
+    }
+    let (up, down) = w.transitions(i);
+    if w.latent[i] > 0.0
+        && let Some(u) = up
+    {
+        v.push(format!("{:.0} % of the way to {}", 100.0 * w.latent[i] / (u.latent * w.mass(i)), mat::get(u.to).name.to_lowercase()));
+    }
+    if w.latent[i] < 0.0
+        && let Some(d) = down
+    {
+        v.push(format!("{:.0} % of the way to {}", 100.0 * -w.latent[i] / (d.latent * w.mass(i)), mat::get(d.to).name.to_lowercase()));
+    }
+    if let Some(b) = x.burn
+        && w.fuel[i] < 1.0
+        && m != mat::LITHIUM
+    {
+        let _ = b;
+        v.push(format!("burning: {:.0} % left", w.fuel[i] * 100.0));
+    }
+    match m {
+        mat::SPAWNER => v.push(if w.aux[i] == 0 { "makes: (touch it with something)".into() } else { format!("makes {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
+        mat::HEATER | mat::COOLER => v.push(format!("holds {}", app.fmt_t(w.aux[i] as f32))),
+        mat::FAN | mat::PUMP => v.push(["→", "↓", "←", "↑"][(w.aux[i] & 3) as usize].to_string()),
+        mat::TURBINE => v.push(fmt_power(w.power[i])),
+        _ => {}
+    }
+    if x.gas_open {
+        v.push(gas_line());
     }
     v
 }

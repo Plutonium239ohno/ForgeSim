@@ -2,95 +2,117 @@
 //! conductivity), exchange with the gas, thermal radiation across empty
 //! space, and changes of phase with their latent heat.
 //!
-//! Cells are 1 cm cubes: two touching cells exchange G·ΔT watts with
-//! G = k·(1 cm²)/(1 cm) = k × 0.01 W/K (k the harmonic mean of theirs).
+//! Cells are DX cubes: two touching cells exchange G·ΔT watts with
+//! G = k·DX² / DX = k·DX (k the harmonic mean of theirs).
 
-use crate::mat::{self, Kind, EMPTY};
+use crate::mat::{self, Kind, DX, EMPTY, FACE};
 use crate::world::{Edges, World};
+use rayon::prelude::*;
 
 const SIGMA: f32 = 5.670_374e-8;
-/// One face: 1 cm².
-const FACE: f32 = 1e-4;
 /// No pair may move more than this share of what would even them out in
 /// one step (each cell has four pairs: their sum stays below 1, stable).
 const LIMIT: f32 = 0.2;
 
 /// Heat moved from a (temperature ta, capacity ca) to b in time dt over
-/// conductance g, kept stable.
+/// conductance g, kept stable. Exactly antisymmetric in (a, b), so cells
+/// working it out from either side agree to the bit.
 #[inline]
 fn flow(g: f32, dt: f32, ta: f32, tb: f32, ca: f32, cb: f32) -> f32 {
     let q = g * dt * (ta - tb);
-    let even = (ta - tb) * ca * cb / (ca + cb);
+    let even = (ta - tb) * (ca * cb / (ca + cb));
     if even > 0.0 { q.min(LIMIT * even) } else { q.max(LIMIT * even) }
 }
 
 /// Convective heat transfer coefficient between a surface and the gas
-/// (W/m²K): still gas ~10, faster flow more.
+/// (W/m²K): still gas ~10, faster flow more (speed in cells/s).
 #[inline]
 fn h_conv(speed: f32) -> f32 {
-    12.0 + 0.6 * speed
+    12.0 + 0.3 * speed
+}
+
+#[inline]
+fn speed(w: &World, i: usize) -> f32 {
+    (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt()
+}
+
+/// Materials that hold gas inside them (vapours, fans, turbines) trade
+/// heat with it.
+#[inline]
+fn holds_gas(m: mat::Mat) -> bool {
+    m != EMPTY && mat::gas_open(m)
 }
 
 pub fn conduct(w: &mut World, dt: f32) {
-    let n = w.mat.len();
     let gas_on = w.gas_active();
     let cg = w.gas_capacity();
     let kg = w.settings.atmosphere.gas().k;
-    w.de.iter_mut().for_each(|x| *x = 0.0);
-    // Gas energy changes (J).
-    w.scratch3.iter_mut().for_each(|x| *x = 0.0);
-    for i in 0..n {
-        let (x, y) = (i % w.w, i / w.w);
-        let mi = w.mat[i];
-        // A vapour cell also trades heat with the gas it sits in.
-        if gas_on && mat::get(mi).kind == Kind::Gas {
-            let ci = mat::capacity(mi);
-            let s = (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt();
-            let q = flow(4.0 * h_conv(s) * FACE, dt, w.t[i], w.gt[i], ci, cg);
-            w.de[i] -= q;
-            w.scratch3[i] += q;
-        }
-        for (dx, dy) in [(1, 0), (0, 1)] {
-            let Some(j) = w.nb(x, y, dx, dy) else { continue };
-            let mj = w.mat[j];
-            match (mi == EMPTY, mj == EMPTY) {
-                (false, false) => {
-                    let (a, b) = (mat::get(mi), mat::get(mj));
-                    let g = 2.0 * a.k * b.k / (a.k + b.k).max(1e-9) * 0.01;
-                    let q = flow(g, dt, w.t[i], w.t[j], mat::capacity(mi), mat::capacity(mj));
-                    w.de[i] -= q;
-                    w.de[j] += q;
-                }
-                (true, true) => {
-                    if gas_on {
-                        // Gas to gas: conduction plus small-scale mixing.
-                        let q = flow(kg * 0.01 * 4.0, dt, w.gt[i], w.gt[j], cg, cg);
-                        w.scratch3[i] -= q;
-                        w.scratch3[j] += q;
+    let width = w.w;
+    let mut de = std::mem::take(&mut w.de);
+    let mut dg = std::mem::take(&mut w.scratch3);
+    {
+        let wr: &World = w;
+        de.par_iter_mut().zip(dg.par_iter_mut()).enumerate().for_each(|(i, (e, g))| {
+            *e = 0.0;
+            *g = 0.0;
+            let (x, y) = (i % width, i / width);
+            let mi = wr.mat[i];
+            let empty_i = mi == EMPTY;
+            let (ti, ci, ki) = if empty_i { (wr.gt[i], cg, 0.0) } else { (wr.t[i], wr.cap(i), wr.cond(i)) };
+            if gas_on && holds_gas(mi) {
+                let q = flow(4.0 * h_conv(speed(wr, i)) * FACE, dt, ti, wr.gt[i], ci, cg);
+                *e -= q;
+                *g += q;
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let Some(j) = wr.nb(x, y, dx, dy) else { continue };
+                let empty_j = wr.mat[j] == EMPTY;
+                match (empty_i, empty_j) {
+                    (false, false) => {
+                        let kj = wr.cond(j);
+                        let gk = 2.0 * (ki * kj) / (ki + kj).max(1e-9) * DX;
+                        *e -= flow(gk, dt, ti, wr.t[j], ci, wr.cap(j));
                     }
-                }
-                (false, true) | (true, false) => {
-                    if !gas_on {
-                        continue;
+                    (true, true) => {
+                        if gas_on {
+                            // Gas to gas: conduction plus small-scale mixing.
+                            *g -= flow(kg * DX * 4.0, dt, ti, wr.gt[j], cg, cg);
+                        }
                     }
-                    let (m, g) = if mi != EMPTY { (i, j) } else { (j, i) };
-                    let s = (w.u[g] * w.u[g] + w.v[g] * w.v[g]).sqrt();
-                    let q = flow(h_conv(s) * FACE, dt, w.t[m], w.gt[g], mat::capacity(w.mat[m]), cg);
-                    w.de[m] -= q;
-                    w.scratch3[g] += q;
+                    (false, true) => {
+                        if gas_on {
+                            *e -= flow(h_conv(speed(wr, j)) * FACE, dt, ti, wr.gt[j], ci, cg);
+                        }
+                    }
+                    (true, false) => {
+                        if gas_on {
+                            *g -= flow(h_conv(speed(wr, i)) * FACE, dt, ti, wr.t[j], cg, wr.cap(j));
+                        }
+                    }
                 }
             }
-        }
+        });
     }
+    {
+        let caps: &World = w;
+        let _ = caps;
+    }
+    let n = w.mat.len();
     for i in 0..n {
-        let m = w.mat[i];
-        if m != EMPTY && w.de[i] != 0.0 {
-            w.t[i] = (w.t[i] + w.de[i] / mat::capacity(m)).max(1.0);
-        }
-        if gas_on && w.scratch3[i] != 0.0 {
-            w.gt[i] = (w.gt[i] + w.scratch3[i] / cg).max(1.0);
+        if w.mat[i] != EMPTY {
+            if de[i] != 0.0 {
+                let c = w.cap(i);
+                w.t[i] = (w.t[i] + de[i] / c).max(1.0);
+            }
+            if gas_on && dg[i] != 0.0 {
+                w.gt[i] = (w.gt[i] + dg[i] / cg).max(1.0);
+            }
+        } else if gas_on && (de[i] != 0.0 || dg[i] != 0.0) {
+            w.gt[i] = (w.gt[i] + (de[i] + dg[i]) / cg).max(1.0);
         }
     }
+    w.de = de;
+    w.scratch3 = dg;
 }
 
 /// Radiation, by sampling: each hot cell with an open face sends its
@@ -100,7 +122,7 @@ pub fn conduct(w: &mut World, dt: f32) {
 /// gives the right view factors; it conserves energy exactly.
 pub fn radiate(w: &mut World, dt: f32) {
     const HOT: f32 = 420.0;
-    const REACH: usize = 120;
+    const REACH: usize = 240;
     let n = w.mat.len();
     let amb = w.settings.ambient;
     let amb4 = amb.powi(4);
@@ -133,13 +155,12 @@ pub fn radiate(w: &mut World, dt: f32) {
         let c = (1.0 - s * s).sqrt();
         let (dx, dy) = (nx as f32 * c - ny as f32 * s, ny as f32 * c + nx as f32 * s);
         let ti = w.t[i];
-        let ei = mat::get(mi).eps;
+        let ei = w.eps(i);
         let area = nf as f32 * FACE;
-        let ci = mat::capacity(mi);
+        let ci = w.cap(i);
         // March the ray.
         let (mut px, mut py) = (x as f32 + 0.5, y as f32 + 0.5);
         let mut hit: Option<usize> = None;
-        let mut out = false;
         let (wf, hf) = (w.w as f32, w.h as f32);
         for _ in 0..REACH {
             px += dx;
@@ -149,7 +170,6 @@ pub fn radiate(w: &mut World, dt: f32) {
                     px = px.rem_euclid(wf);
                     py = py.rem_euclid(hf);
                 } else {
-                    out = true;
                     break;
                 }
             }
@@ -164,27 +184,23 @@ pub fn radiate(w: &mut World, dt: f32) {
         }
         match hit {
             Some(j) => {
-                let mj = w.mat[j];
-                let ej = mat::get(mj).eps;
+                let ej = w.eps(j);
                 let tj = w.t[j];
+                let cj = w.cap(j);
                 let e = ei * ej / (ei + ej - ei * ej).max(1e-3);
                 // Both ends hot: each samples the pair, so each does half.
                 let half = if tj >= HOT { 0.5 } else { 1.0 };
                 let q = half * e * SIGMA * (ti.powi(4) - tj.powi(4)) * area * dt;
-                let q = {
-                    let cj = mat::capacity(mj);
-                    let even = (ti - tj) * ci * cj / (ci + cj);
-                    if even > 0.0 { q.min(0.25 * even) } else { q.max(0.25 * even) }
-                };
+                let even = (ti - tj) * ci * cj / (ci + cj);
+                let q = if even > 0.0 { q.min(0.25 * even) } else { q.max(0.25 * even) };
                 w.t[i] -= q / ci;
-                w.t[j] += q / mat::capacity(mj);
+                if mat::get(w.mat[j]).device.is_none() {
+                    w.t[j] += q / cj;
+                }
             }
             None => {
                 // Out to the surroundings (open sky, or the walls of a
-                // solid edge, both at the ambient temperature). A ray
-                // that ran out of reach is lost to the far surroundings
-                // too.
-                let _ = out;
+                // solid edge, both at the ambient temperature).
                 let q = ei * SIGMA * (ti.powi(4) - amb4) * area * dt;
                 let q = if ti > amb { q.min(0.25 * (ti - amb) * ci) } else { q.max(0.25 * (ti - amb) * ci) };
                 w.t[i] -= q / ci;
@@ -204,9 +220,13 @@ pub fn phases(w: &mut World) {
             continue;
         }
         let x = mat::get(m);
-        let c = mat::capacity(m);
-        let mass = mat::mass(m);
-        if let Some(up) = x.up {
+        if x.up.is_none() && x.down.is_none() && !mat::is_alloy(m) && m != mat::OIL_VAPOUR {
+            continue;
+        }
+        let (up, down) = w.transitions(i);
+        let c = w.cap(i);
+        let mass = w.mass(i);
+        if let Some(up) = up {
             if w.t[i] > up.t {
                 w.latent[i] += (w.t[i] - up.t) * c;
                 w.t[i] = up.t;
@@ -214,7 +234,8 @@ pub fn phases(w: &mut World) {
                     let extra = w.latent[i] - up.latent * mass;
                     w.mat[i] = up.to;
                     w.latent[i] = 0.0;
-                    w.t[i] = up.t + extra / mat::capacity(up.to);
+                    crate::chem::changed(w, i, m);
+                    w.t[i] = up.t + extra / w.cap(i);
                     continue;
                 }
             } else if w.latent[i] > 0.0 {
@@ -223,7 +244,7 @@ pub fn phases(w: &mut World) {
                 w.t[i] += give / c;
             }
         }
-        if let Some(down) = x.down {
+        if let Some(down) = down {
             if w.t[i] < down.t {
                 w.latent[i] -= (down.t - w.t[i]) * c;
                 w.t[i] = down.t;
@@ -231,7 +252,8 @@ pub fn phases(w: &mut World) {
                     let extra = -w.latent[i] - down.latent * mass;
                     w.mat[i] = down.to;
                     w.latent[i] = 0.0;
-                    w.t[i] = down.t - extra / mat::capacity(down.to);
+                    crate::chem::changed(w, i, m);
+                    w.t[i] = down.t - extra / w.cap(i);
                 }
             } else if w.latent[i] < 0.0 {
                 let take = (-w.latent[i]).min((w.t[i] - down.t) * c);
