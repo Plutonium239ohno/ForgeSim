@@ -504,6 +504,9 @@ async fn main() {
     let mut history = History::default();
     let mut last_cell: Option<Vec2> = None;
     let mut drag_from: Option<(Vec2, bool)> = None; // line/box start, right button
+    let mut drag_end = Vec2::ZERO; // where a line/box ends (after snapping)
+    // A snapped brush stroke: where it started, and its direction once chosen.
+    let mut stroke: Option<(Vec2, Option<Vec2>)> = None;
     let mut step_debt = 0.0f32;
     let mut pending_size: Option<((usize, usize), u32)> = None;
     let mut labels: Vec<Label> = Vec::new();
@@ -569,6 +572,8 @@ async fn main() {
         let cell_u = (cell.x.clamp(0.0, w.w as f32 - 1.0) as usize, cell.y.clamp(0.0, w.h as f32 - 1.0) as usize);
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        // Angle snapping while drawing: Shift to 45°, Ctrl to 15°.
+        let snap = if shift { Some(std::f32::consts::FRAC_PI_4) } else if ctrl { Some(std::f32::consts::PI / 12.0) } else { None };
 
         // ---- Mouse: tools ----
         let wheel = mouse_wheel().1;
@@ -634,7 +639,26 @@ async fn main() {
                 }
             }
         }
-        if in_world && (left || right) && drag_from.is_none() && !selecting && !axles {
+        let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles;
+        // Snapped stroke: held to a straight line from where it started (or
+        // where the key went down), at the first snapped angle it heads off in.
+        let mut cell = cell;
+        match (painting, snap) {
+            (true, Some(step)) => {
+                let (a, dir) = stroke.get_or_insert((last_cell.unwrap_or(cell), None));
+                let d = cell - *a;
+                if dir.is_none() && d.length() > 2.0 {
+                    *dir = Some(snap_vec(d, step).normalize());
+                }
+                cell = match dir {
+                    Some(u) => *a + *u * d.dot(*u),
+                    None => *a,
+                }
+                .clamp(Vec2::ZERO, vec2(w.w as f32 - 0.01, w.h as f32 - 0.01));
+            }
+            _ => stroke = None,
+        }
+        if painting {
             let from = last_cell.unwrap_or(cell);
             if heat_mode && !right {
                 let sign = if app.mode == Mode::Heat { 1.0 } else { -1.0 };
@@ -650,13 +674,18 @@ async fn main() {
         }
         // Line / box: put down on release.
         if let Some((start, erase)) = drag_from {
-            let mut end = cell.clamp(Vec2::ZERO, vec2(w.w as f32 - 0.01, w.h as f32 - 0.01));
-            if shift && app.shape == Shape::Line {
-                // Shift: straight lines (horizontal, vertical, 45°).
+            let lim = vec2(w.w as f32 - 0.01, w.h as f32 - 0.01);
+            let mut end = cell.clamp(Vec2::ZERO, lim);
+            if let Some(step) = snap {
                 let d = end - start;
-                let a = (d.y.atan2(d.x) / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4;
-                end = start + vec2(a.cos(), a.sin()) * d.length();
+                end = match app.shape {
+                    Shape::Line => start + snap_vec(d, step),
+                    // A box snaps to a square.
+                    _ => start + vec2(d.x.signum(), d.y.signum()) * d.x.abs().max(d.y.abs()),
+                }
+                .clamp(Vec2::ZERO, lim);
             }
+            drag_end = end;
             if !(left || right) {
                 let b = brush(&app, erase);
                 match app.shape {
@@ -763,13 +792,14 @@ async fn main() {
                 };
                 match (drag_from, app.shape) {
                     (Some((s, _)), Shape::Line) => {
-                        let (a, b) = (s * CELL_PX, pt);
+                        let (a, b) = (s * CELL_PX, drag_end * CELL_PX);
                         draw_line(a.x, a.y, b.x, b.y, (2.0 * r).max(px), Color::new(c.r, c.g, c.b, 0.35));
                         ring(a);
                         ring(b);
                     }
                     (Some((s, _)), _) => {
                         let a = s * CELL_PX;
+                        let pt = drag_end * CELL_PX;
                         let (x0, y0) = (a.x.min(pt.x), a.y.min(pt.y));
                         draw_rectangle(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), Color::new(c.r, c.g, c.b, 0.25));
                         draw_rectangle_lines(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), px, c);
@@ -787,7 +817,7 @@ async fn main() {
                         draw_line(pt.x - r * 0.5, pt.y, pt.x + r * 0.5, pt.y, px, c);
                         draw_line(pt.x, pt.y - r * 0.5, pt.x, pt.y + r * 0.5, px, c);
                     }
-                    _ => ring(pt),
+                    _ => ring(if stroke.is_some() { cell * CELL_PX } else { pt }),
                 }
             }
             // Axles: a hub on each (a motor's has an arrow round it).
@@ -817,6 +847,16 @@ async fn main() {
             }
         };
         overlays(1.0);
+        // The snapped angle, by the cursor.
+        let angle_of = |d: Vec2| (-d.y).atan2(d.x).to_degrees().rem_euclid(360.0).round() as i32 % 360;
+        let shown = match (drag_from, stroke) {
+            (Some((s, _)), _) if snap.is_some() && app.shape == Shape::Line && (drag_end - s).length() > 0.5 => Some(angle_of(drag_end - s)),
+            (None, Some((_, Some(u)))) => Some(angle_of(u)),
+            _ => None,
+        };
+        if let Some(deg) = shown {
+            gui.text(&format!("{deg}°"), mouse.x + 14.0, mouse.y + 14.0, 11.0, Color::new(1.0, 1.0, 1.0, 0.8));
+        }
         if let Some(rg) = sel.region
             && sel.floating.is_none()
             && sel.active(&app)
@@ -1212,4 +1252,13 @@ fn make_body(w: &mut World, rg: Region, piston: bool) -> String {
         }
         None => "Couldn't make that move".into(),
     }
+}
+
+/// `d` turned to the nearest multiple of `step` radians, keeping its length.
+fn snap_vec(d: Vec2, step: f32) -> Vec2 {
+    if d.length() < 1e-6 {
+        return d;
+    }
+    let a = (d.y.atan2(d.x) / step).round() * step;
+    vec2(a.cos(), a.sin()) * d.length()
 }

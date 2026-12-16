@@ -892,7 +892,7 @@ const KEYS: [(&str, &str); 27] = [
     ("Q", "round or square brush"),
     ("X H C", "erase, heat, cool"),
     ("Right mouse", "erase"),
-    ("Shift", "straight lines"),
+    ("Shift, Ctrl", "snap to 45°, 15°"),
     ("O", "paint over things"),
     ("Z", "zoom window (click to lock)"),
     ("Ctrl+Z, Ctrl+Y", "undo, redo"),
