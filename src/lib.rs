@@ -16,3 +16,4 @@ pub mod devices;
 pub mod scenes;
 pub mod save;
 pub mod clip;
+pub mod bodies;

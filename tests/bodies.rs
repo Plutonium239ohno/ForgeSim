@@ -1,0 +1,283 @@
+//! Moving solid objects: falling, resting, axles, gas pressure, engines.
+use forge_sim::bodies::{self, v2};
+use forge_sim::mat::*;
+use forge_sim::world::{Edges, Settings, World};
+
+fn world(w: usize, h: usize) -> World {
+    let mut s = Settings::default();
+    s.edges = Edges::Solid;
+    World::new(w, h, s, 5)
+}
+
+fn run(w: &mut World, steps: usize) {
+    for _ in 0..steps {
+        w.step(1.0 / 60.0);
+    }
+}
+
+fn fill(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, t: f32) {
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = w.idx(x, y);
+            w.set(i, m, t);
+        }
+    }
+}
+
+fn cells(w: &World, x0: usize, y0: usize, x1: usize, y1: usize) -> Vec<usize> {
+    let mut v = Vec::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            v.push(w.idx(x, y));
+        }
+    }
+    v
+}
+
+fn count(w: &World, m: Mat) -> usize {
+    w.mat.iter().filter(|&&x| x == m).count()
+}
+
+#[test]
+fn a_block_falls_and_rests_on_the_floor_whole() {
+    let mut w = world(80, 80);
+    fill(&mut w, 0, 70, 80, 80, STONE, 293.0);
+    fill(&mut w, 30, 10, 42, 18, IRON, 293.0);
+    let id = {
+        let c = cells(&w, 30, 10, 42, 18);
+        bodies::make(&mut w, &c)
+    }
+    .unwrap();
+    run(&mut w, 120);
+    let b = w.bodies.get(id).unwrap();
+    // Bottom of the block (8 high) on the floor top at y = 70.
+    assert!(
+        (b.pos.y - 66.0).abs() < 0.8,
+        "rests on the floor: {:?}",
+        b.pos
+    );
+    assert!(
+        b.vel.len() < 1.0 && b.angle.abs() < 0.05,
+        "at rest: {:?} {}",
+        b.vel,
+        b.angle
+    );
+    assert_eq!(count(&w, IRON), 96, "no cells lost or doubled");
+    // Below it is still stone, above it still air.
+    assert_eq!(w.mat[w.idx(36, 70)], STONE);
+    assert_eq!(w.mat[w.idx(36, 60)], EMPTY);
+}
+
+#[test]
+fn a_block_slides_off_an_edge_and_tips() {
+    let mut w = world(80, 80);
+    fill(&mut w, 0, 70, 80, 80, STONE, 293.0);
+    fill(&mut w, 0, 40, 36, 44, STONE, 293.0);
+    // Overhanging the ledge by two thirds: it tips off.
+    fill(&mut w, 30, 30, 48, 40, WOOD, 293.0);
+    let id = {
+        let c = cells(&w, 30, 30, 48, 40);
+        bodies::make(&mut w, &c)
+    }
+    .unwrap();
+    run(&mut w, 240);
+    let b = w.bodies.get(id).unwrap();
+    assert!(b.pos.y > 55.0, "fell past the ledge: {:?}", b.pos);
+    assert!(b.angle.abs() > 0.3, "tipped over: {}", b.angle);
+}
+
+#[test]
+fn a_pendulum_swings_on_its_axle() {
+    let mut w = world(80, 80);
+    // A bar from (40, 10) out to the right, pinned at its left end.
+    fill(&mut w, 40, 10, 70, 13, IRON, 293.0);
+    let id = {
+        let c = cells(&w, 40, 10, 70, 13);
+        bodies::make(&mut w, &c)
+    }
+    .unwrap();
+    assert_eq!(bodies::add_axle(&mut w, v2(41.5, 11.5), None), 1);
+    let mut lowest: f32 = 0.0;
+    let mut leftmost: f32 = 99.0;
+    let mut max_dev: f32 = 0.0;
+    for _ in 0..90 {
+        run(&mut w, 1);
+        let b = w.bodies.get(id).unwrap();
+        lowest = lowest.max(b.pos.y);
+        leftmost = leftmost.min(b.pos.x);
+        let (pa, pb) = w.bodies.joint_points(&w.bodies.joints[0]).unwrap();
+        max_dev = max_dev.max(pa.sub(pb).len());
+    }
+    // Its centre of mass hangs 13.5 cells below the pin at the bottom.
+    assert!(lowest > 24.0, "swung down: {lowest}");
+    assert!(leftmost < 34.0, "and up the other side: {leftmost}");
+    assert!(max_dev < 0.5, "stayed on its axle: {max_dev}");
+}
+
+#[test]
+fn hot_gas_in_a_sealed_cylinder_pushes_the_piston() {
+    let mut w = world(60, 90);
+    // A cylinder: walls x 20..22 and 38..40, closed at the bottom (y 80).
+    fill(&mut w, 20, 30, 22, 82, IRON, 293.0);
+    fill(&mut w, 38, 30, 40, 82, IRON, 293.0);
+    fill(&mut w, 20, 80, 40, 82, IRON, 293.0);
+    // Piston (16 wide) at y 50..56.
+    fill(&mut w, 22, 50, 38, 56, IRON, 293.0);
+    let id = {
+        let c = cells(&w, 22, 50, 38, 56);
+        bodies::make(&mut w, &c)
+    }
+    .unwrap();
+    run(&mut w, 30);
+    let y0 = w.bodies.get(id).unwrap().pos.y;
+    // Settled a little (it compresses the air under it by its weight).
+    let i = w.idx(30, 70);
+    let p0 = w.pr[i];
+    assert!(
+        w.sealed[i] && p0 > 1.0 && p0 < 1.2,
+        "sealed, slightly squeezed: {p0}"
+    );
+    // Heat the gas under it.
+    for y in 57..80 {
+        for x in 22..38 {
+            let i = w.idx(x, y);
+            if w.mat[i] == EMPTY {
+                w.gt[i] = 900.0;
+                w.t[i] = 900.0;
+            }
+        }
+    }
+    run(&mut w, 30);
+    let y1 = w.bodies.get(id).unwrap().pos.y;
+    assert!(y1 < y0 - 8.0, "piston driven up: {y0} -> {y1}");
+}
+
+#[test]
+fn bodies_survive_undo_and_resize() {
+    let mut w = world(60, 60);
+    fill(&mut w, 0, 50, 60, 60, STONE, 293.0);
+    fill(&mut w, 20, 10, 30, 20, IRON, 293.0);
+    let id = {
+        let c = cells(&w, 20, 10, 30, 20);
+        bodies::make(&mut w, &c)
+    }
+    .unwrap();
+    let snap = w.snapshot();
+    run(&mut w, 60);
+    assert!(w.restore(&snap));
+    assert!((w.bodies.get(id).unwrap().pos.y - 15.0).abs() < 0.01);
+    let mut w2 = w.resized(70, 80);
+    run(&mut w2, 120);
+    let b = w2.bodies.get(id).unwrap();
+    assert!(
+        (b.pos.y - 65.0).abs() < 1.0,
+        "fell to the floor of the bigger world: {:?}",
+        b.pos
+    );
+    assert_eq!(count(&w2, IRON), 100);
+}
+
+#[test]
+fn alcohol_boils_and_its_vapour_burns() {
+    let mut w = world(40, 40);
+    fill(&mut w, 0, 36, 40, 40, STONE, 293.0);
+    fill(&mut w, 10, 33, 30, 36, HEATER, 293.0);
+    for i in 0..w.mat.len() {
+        if w.mat[i] == HEATER {
+            w.aux[i] = 500;
+        }
+    }
+    fill(&mut w, 10, 30, 30, 33, ALCOHOL, 348.0);
+    let mut vap = 0;
+    for _ in 0..600 {
+        run(&mut w, 1);
+        vap = vap.max(count(&w, ALCOHOL_VAPOUR));
+    }
+    assert!(vap > 5, "boiled: {vap}");
+    let mut w = world(40, 40);
+    // A mixture with air (one cell in six is vapour), lit in the middle.
+    for y in 20..30 {
+        for x in 5..35 {
+            if x % 3 == 0 && y % 2 == 0 {
+                let i = w.idx(x, y);
+                w.set(i, ALCOHOL_VAPOUR, 293.0);
+            }
+        }
+    }
+    let before = count(&w, ALCOHOL_VAPOUR);
+    fill(&mut w, 18, 25, 21, 28, FIRE, 1200.0);
+    run(&mut w, 180);
+    let after = count(&w, ALCOHOL_VAPOUR);
+    assert!(after * 3 < before, "burnt: {before} -> {after}");
+}
+
+/// The engine scene runs on its own (fuel, spark, fan); without fuel it
+/// only coasts down.
+#[test]
+fn engine_runs_on_fuel_and_stalls_without() {
+    use forge_sim::scenes;
+    let run = |fuel: bool| {
+        let mut w = World::new(778, 450, Settings::default(), 1);
+        w.clear();
+        for y in 444..450 {
+            for x in 0..778 {
+                let i = w.idx(x, y);
+                w.set(i, STONE, 293.0);
+            }
+        }
+        let e = scenes::engine(&mut w, 389, 444).unwrap();
+        if !fuel {
+            for i in 0..w.mat.len() {
+                if w.mat[i] == ALCOHOL_VAPOUR {
+                    w.clear_cell(i);
+                } else if w.mat[i] == SPAWNER {
+                    w.set(i, IRON, 293.0);
+                }
+            }
+        }
+        let mut speeds = Vec::new();
+        for s in 0..600 {
+            w.step(1.0 / 60.0);
+            if s >= 480 {
+                speeds.push(w.bodies.get(e.flywheel).unwrap().omega);
+            }
+        }
+        speeds.iter().sum::<f32>() / speeds.len() as f32
+    };
+    let fuelled = run(true);
+    let dry = run(false);
+    // It starts at 25 rad/s.
+    assert!(fuelled > 24.0, "with fuel it keeps going: {fuelled} rad/s");
+    // Without, it only coasts down from its start (25 rad/s): no power
+    // from nowhere.
+    assert!(dry < 21.0, "without, it slows: {dry} rad/s");
+    assert!(fuelled > dry + 5.0, "fuel makes the difference: {fuelled} vs {dry}");
+}
+
+/// Moving objects and axles are saved and loaded, and go on moving.
+#[test]
+fn bodies_save_and_load() {
+    use forge_sim::scenes;
+    let mut w = World::new(778, 450, Settings::default(), 1);
+    w.clear();
+    for y in 444..450 {
+        for x in 0..778 {
+            let i = w.idx(x, y);
+            w.set(i, STONE, 293.0);
+        }
+    }
+    let e = scenes::engine(&mut w, 389, 444).unwrap();
+    run(&mut w, 30);
+    let p = std::env::temp_dir().join(format!("forge-bodies-{}.forge", std::process::id()));
+    forge_sim::save::save(&w, &p).unwrap();
+    let mut v = forge_sim::save::load(&p, 1).unwrap();
+    std::fs::remove_file(&p).ok();
+    assert_eq!(v.bodies.list.len(), 3);
+    assert_eq!(v.bodies.joints.len(), 3);
+    assert_eq!(v.body, w.body);
+    assert!(v.bodies.get(e.piston).unwrap().upright);
+    let spin = v.bodies.get(e.flywheel).unwrap().omega;
+    assert!((spin - w.bodies.get(e.flywheel).unwrap().omega).abs() < 1e-3);
+    run(&mut v, 60);
+    assert!(v.bodies.get(e.flywheel).unwrap().omega > 10.0, "still turning");
+}

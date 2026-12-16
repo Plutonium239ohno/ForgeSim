@@ -8,12 +8,73 @@ use crate::world::World;
 pub const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
 pub fn is_device(m: Mat) -> bool {
-    (HEATER..=TURBINE).contains(&m)
+    (HEATER..=TURBINE).contains(&m) || m == SPARK
 }
 
 /// Things a spawner can copy and a drain can take.
 fn takeable(m: Mat) -> bool {
     m != EMPTY && !is_device(m)
+}
+
+/// Spark plugs: each connected stretch of wire that a moving body touches
+/// (or passes over) this step sparks along its whole length, lighting what
+/// burns beside it.
+fn sparks(w: &mut World) {
+    let mut touched: Vec<usize> = std::mem::take(&mut w.spark_hits).into_iter().map(|i| i as usize).collect();
+    if w.bodies.is_empty() && touched.is_empty() {
+        return;
+    }
+    for i in 0..w.mat.len() {
+        if w.mat[i] != SPARK {
+            continue;
+        }
+        if w.aux[i] > 0 {
+            w.aux[i] -= 1;
+        }
+        let (x, y) = (i % w.w, i / w.w);
+        if DIRS.iter().any(|&(dx, dy)| w.nb(x, y, dx, dy).is_some_and(|j| w.body[j] != 0)) {
+            touched.push(i);
+        }
+    }
+    if touched.is_empty() {
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = Vec::new();
+    for s in touched {
+        if w.mat[s] != SPARK || !seen.insert(s) {
+            continue;
+        }
+        stack.push(s);
+        while let Some(i) = stack.pop() {
+            w.aux[i] = 6;
+            let (x, y) = (i % w.w, i / w.w);
+            for (dx, dy) in DIRS {
+                let Some(j) = w.nb(x, y, dx, dy) else { continue };
+                let m = w.mat[j];
+                if m == SPARK {
+                    if seen.insert(j) {
+                        stack.push(j);
+                    }
+                } else if m == EMPTY {
+                    // A spark: a flash of hot gas round the tip.
+                    let (jx, jy) = (j % w.w, j / w.w);
+                    for (ex, ey) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+                        if let Some(k) = w.nb(jx, jy, ex, ey)
+                            && w.mat[k] == EMPTY
+                        {
+                            w.gt[k] = w.gt[k].max(1800.0);
+                            w.t[k] = w.gt[k];
+                        }
+                    }
+                } else if let Some(b) = mat::get(m).burn
+                    && mat::get(m).kind != Kind::Solid
+                {
+                    w.t[j] = w.t[j].max(b.ignite + 60.0);
+                }
+            }
+        }
+    }
 }
 
 /// Heaters and coolers back to their set temperature (after heat has
@@ -30,6 +91,7 @@ pub fn hold(w: &mut World) {
 pub fn step(w: &mut World, _dt: f32, _dh: f32) {
     let n = w.mat.len();
     let frame = w.frame;
+    sparks(w);
     for i in 0..n {
         let m = w.mat[i];
         if !is_device(m) {

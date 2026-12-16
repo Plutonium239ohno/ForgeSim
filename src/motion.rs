@@ -297,16 +297,22 @@ fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Opti
     // Lighter than the air around it (hot gas is lighter): it rises;
     // heavier (CO₂, propane): it sinks. No air: no buoyancy.
     let air = w.settings.atmosphere.gas().rho;
-    let lift = if air > 0.01 {
+    // In a small sealed space being squeezed and burnt in (a cylinder) the
+    // gas is stirred: vapours mix through it rather than layering.
+    let stirred = w.sealed[i] && !w.bodies.is_empty();
+    let lift = if stirred {
+        0.0
+    } else if air > 0.01 {
         let own = mat::get(w.mat[i]).weight * w.settings.ambient / w.t[i].max(1.0);
         0.6 * ((air - own) / air).clamp(-0.8, 1.0)
     } else {
         0.0
     };
-    let mut ax = u / 60.0 - gx * lift + (w.rng.f32() - 0.5) * 1.2;
-    let mut ay = v / 60.0 - gy * lift + (w.rng.f32() - 0.5) * 1.2;
+    let jig = if stirred { 4.0 } else { 1.2 };
+    let mut ax = u / 60.0 - gx * lift + (w.rng.f32() - 0.5) * jig;
+    let mut ay = v / 60.0 - gy * lift + (w.rng.f32() - 0.5) * jig;
     let len = (ax * ax + ay * ay).sqrt();
-    let n = (len.floor() + if w.rng.chance(len.fract()) { 1.0 } else { 0.0 }).min(3.0) as usize;
+    let n = (len.floor() + if w.rng.chance(len.fract()) { 1.0 } else { 0.0 }).min(6.0) as usize;
     if n == 0 {
         return None;
     }

@@ -1,5 +1,6 @@
 //! Saving and loading worlds: a small binary file with the settings and
-//! every cell (and the alloys in use).
+//! every cell (and the alloys in use, and the moving objects and their
+//! axles: older saves just end before these).
 
 use crate::alloy::Comp;
 use crate::mat::NMETALS;
@@ -88,6 +89,14 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     for a in &w.alloys.list {
         put(&mut o, &a.comp)?;
     }
+    // Moving objects: which cells are whose, then the objects and axles.
+    let owned: Vec<(u32, u16)> = w.body.iter().enumerate().filter(|&(_, &b)| b != 0).map(|(i, &b)| (i as u32, b)).collect();
+    put(&mut o, &(owned.len() as u32).to_le_bytes())?;
+    for (i, b) in owned {
+        put(&mut o, &i.to_le_bytes())?;
+        put(&mut o, &b.to_le_bytes())?;
+    }
+    crate::bodies::write(&w.bodies, &mut o);
     std::fs::write(path, o)
 }
 
@@ -166,6 +175,22 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
     for _ in 0..na {
         let c: Comp = r.take(NMETALS)?.try_into().unwrap();
         w.alloys.id(c);
+    }
+    if !r.0.is_empty() {
+        let k = r.u32()? as usize;
+        for _ in 0..k {
+            let i = r.u32()? as usize;
+            let b = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
+            if i < n {
+                w.body[i] = b;
+            }
+        }
+        let mut rest = r.0;
+        w.bodies = crate::bodies::read(&mut rest).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad moving objects"))?;
+        crate::bodies::reindex(&mut w);
+        for i in 0..n {
+            w.gd[i] = w.settings.ambient / w.t_gas_or_vapour(i).max(1.0);
+        }
     }
     Ok(w)
 }

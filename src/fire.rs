@@ -5,7 +5,7 @@
 //! into the gas next to it (the flame). Wood heated without enough air
 //! chars into charcoal.
 
-use crate::mat::{self, Kind, EMPTY, FACE, VOL};
+use crate::mat::{self, Kind, Mat, EMPTY, FACE, VOL};
 use crate::world::World;
 
 /// Density of pure oxygen (kg/m³).
@@ -29,9 +29,37 @@ fn flame_near(w: &World, cx: usize, cy: usize) -> bool {
     [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
         w.nb(cx, cy, dx, dy).is_some_and(|j| {
             let m = w.mat[j];
-            m == mat::FIRE || (m == EMPTY && w.gt[j] > 900.0) || (w.fuel[j] < 1.0 && w.t[j] > 700.0 && mat::get(m).burn.is_some())
+            m == mat::FIRE
+                || (m == EMPTY && w.gt[j] > 900.0)
+                || (w.fuel[j] < 1.0 && w.t[j] > 700.0 && mat::get(m).burn.is_some())
+                // A glowing-hot surface (a glow plug, a red-hot wall).
+                || (w.t[j] > 1000.0 && matches!(mat::get(m).kind, Kind::Solid))
         })
     })
+}
+
+/// Flame within r cells (in any direction) of (cx, cy), for fuel vapour
+/// mixed with air. Only flame-hot gas lights it (warm burnt gas left from
+/// a last burning doesn't, not at once: it takes time to set it off).
+fn flame_within(w: &World, cx: usize, cy: usize, r: i32) -> bool {
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            if let Some(j) = w.nb(cx, cy, dx, dy) {
+                let m = w.mat[j];
+                if m == mat::FIRE
+                    || (m == EMPTY && w.gt[j] > VAPOUR_LIGHTS)
+                    || (w.fuel[j] < 1.0 && w.t[j] > VAPOUR_LIGHTS && mat::get(m).burn.is_some())
+                    || (dx.abs() + dy.abs() == 1 && w.t[j] > 1000.0 && matches!(mat::get(m).kind, Kind::Solid))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// A fire cell: heats fuel it touches towards burning, then dies down into
@@ -80,6 +108,7 @@ pub fn step(w: &mut World, dt: f32) {
     let gas_mass = (w.settings.atmosphere.gas().rho * VOL * w.gas_factor()).max(1e-12); // kg of O2 in a cell of pure oxygen
     let amb_o2 = w.settings.atmosphere.gas().o2;
     let vacuum = w.settings.atmosphere.is_vacuum();
+    let ctx = Ctx { gas_on, cg, o2_cell, gas_mass, amb_o2, dt };
     for i in 0..n {
         let m = w.mat[i];
         if m == EMPTY {
@@ -95,102 +124,8 @@ pub fn step(w: &mut World, dt: f32) {
             continue;
         }
 
-        if let Some(b) = x.burn
-            && (w.t[i] >= b.ignite || (w.t[i] >= b.flash && flame_near(w, cx, cy)))
-            && !vacuum
-        {
-            let f = ((w.t[i] - b.flash) / 400.0).clamp(0.05, 1.0);
-            let mass = w.mass(i);
-            let ci = w.cap(i);
-            let mut burnt_total = 0.0;
-            // Oxygen from the gas beside it, and from the air in the gaps
-            // of a powder (its own and its neighbours'): a coal bed burns
-            // inside, not just on top.
-            let mut sources = [(usize::MAX, false); 5];
-            let mut ns = 0;
-            if x.kind == Kind::Powder {
-                sources[0] = (i, false);
-                ns = 1;
-            }
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let Some(j) = w.nb(cx, cy, dx, dy) else { continue };
-                match mat::get(w.mat[j]).kind {
-                    _ if w.mat[j] == mat::FIRE || w.mat[j] == mat::OXYGEN => {
-                        sources[ns] = (j, true);
-                        ns += 1;
-                    }
-                    Kind::Empty => {
-                        sources[ns] = (j, true);
-                        ns += 1;
-                    }
-                    Kind::Powder => {
-                        sources[ns] = (j, false);
-                        ns += 1;
-                    }
-                    _ => {}
-                }
-            }
-            for &(j, flame) in &sources[..ns] {
-                if w.o2[j] <= 0.005 {
-                    continue;
-                }
-                // Gaps in a powder hold less air than an open cell.
-                let room_o2 = if flame { o2_cell } else { o2_cell * PORES };
-                let want = b.rate * RATE_PER_FACE * f * dt * if flame { 1.0 } else { 0.5 };
-                let avail = w.o2[j] * room_o2;
-                // Burning stalls as the fuel nears the flame temperature
-                // (the heat has to go somewhere first).
-                let cap = flame_limit(amb_o2.max(w.o2[j]));
-                // The gas the flame heats: open space beside it, or the
-                // air in the gaps of the bed (less of it).
-                let cgj = if flame { cg } else { cg * PORES };
-                let mut room_heat = ((cap - w.t[i]) * ci).max(0.0);
-                if gas_on {
-                    room_heat += ((cap - w.gt[j]) * cgj).max(0.0);
-                }
-                let burnt = want.min(avail / b.o2).min(w.fuel[i] * mass - burnt_total).min(room_heat / b.heat).max(0.0);
-                if burnt <= 0.0 {
-                    continue;
-                }
-                burnt_total += burnt;
-                w.o2[j] = (w.o2[j] - burnt * b.o2 / room_o2).max(0.0);
-                let heat = burnt * b.heat;
-                // The flame: heat into the gas, up to the flame temperature;
-                // the fuel takes the rest, also no hotter than the flame.
-                let cell_room = ((cap - w.t[i]) * ci).max(0.0);
-                let mut to_cell = heat;
-                if gas_on {
-                    let gas_room = ((cap - w.gt[j]) * cgj).max(0.0);
-                    // A burning liquid gets back more of its flame's heat
-                    // (radiated down onto its surface): pool fires keep going.
-                    let share = if x.kind == Kind::Liquid { TO_FLAME * 0.55 } else { TO_FLAME };
-                    let g = (heat * share).max(heat - cell_room).min(gas_room);
-                    w.gt[j] += g / cgj;
-                    to_cell -= g;
-                }
-                w.t[i] += to_cell.min(cell_room) / ci;
-                if flame {
-                    // Smoke: more when starved of oxygen.
-                    // The soot is spread through all the gas the cell stands for.
-                    let starved = 1.0 + 2.0 * (1.0 - w.o2[j] / amb_o2.max(0.21)).clamp(0.0, 1.0);
-                    w.soot[j] = (w.soot[j] + burnt * b.soot / gas_mass * SOOT_PER_FRACTION * starved).min(1.0);
-                }
-            }
-            if burnt_total > 0.0 {
-                w.fuel[i] -= burnt_total / mass;
-                if w.fuel[i] <= 0.0 {
-                    let t = w.t[i];
-                    if b.ash == EMPTY || !w.rng.chance(b.ash_chance) {
-                        w.mat[i] = EMPTY;
-                        if gas_on {
-                            w.gt[i] = w.gt[i].max(t.min(flame_limit(amb_o2)));
-                        }
-                    } else {
-                        w.set(i, b.ash, t);
-                    }
-                    continue;
-                }
-            }
+        if !vacuum && burn_here(w, i, cx, cy, &ctx) {
+            continue;
         }
 
         // ---- Charring (wood → charcoal), with or without air ----
@@ -213,4 +148,177 @@ pub fn step(w: &mut World, dt: f32) {
             }
         }
     }
+    // Flame fronts: a flame runs through a fuel-air mixture far faster
+    // than a cell a step (metres a second): vapour beside fresh flame gets a
+    // few more goes this step.
+    if !vacuum {
+        let fuel_gas = |m: Mat| {
+            let x = mat::get(m);
+            x.kind == Kind::Gas && x.burn.is_some()
+        };
+        let cells: Vec<usize> = (0..n).filter(|&i| fuel_gas(w.mat[i])).collect();
+        for pass in 0..FLAME_PASSES {
+            let mut any = false;
+            for k in 0..cells.len() {
+                let i = if pass % 2 == 0 { cells[k] } else { cells[cells.len() - 1 - k] };
+                if !fuel_gas(w.mat[i]) {
+                    continue;
+                }
+                let before = w.fuel[i];
+                let gone = burn_here(w, i, i % w.w, i / w.w, &ctx);
+                any |= gone || w.fuel[i] < before;
+            }
+            if !any {
+                break;
+            }
+        }
+    }
+}
+
+/// Burn cell i if it is alight (returns true if it burnt away).
+fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
+    let x = mat::get(w.mat[i]);
+    let Some(b) = x.burn else { return false };
+    // Fuel vapour mixed with air catches from a flame a little way off (a
+    // flame front is thicker than the gaps in a mixture).
+    let near = if x.kind == Kind::Gas { flame_within(w, cx, cy, 2) } else { flame_near(w, cx, cy) };
+    if !(w.t[i] >= b.ignite || (w.t[i] >= b.flash && near)) {
+        return false;
+    }
+    let Ctx { gas_on, cg, o2_cell, gas_mass, amb_o2, dt } = *k;
+    // A vapour cell holds a cell of gas, not of liquid: it burns
+    // like a gas, all at once where the flame meets it (a premixed
+    // flame front runs through a fuel-air mixture).
+    let gas = x.kind == Kind::Gas;
+    let f = if gas { 1.0 } else { ((w.t[i] - b.flash) / 400.0).clamp(0.05, 1.0) };
+    let mass = if gas { x.weight * VOL * w.gas_factor() } else { w.mass(i) };
+    let ci = w.cap(i);
+    let mut burnt_total = 0.0;
+    // Oxygen from the gas beside it, and from the air in the gaps
+    // of a powder (its own and its neighbours'): a coal bed burns
+    // inside, not just on top.
+    let mut sources = [(usize::MAX, false); 25];
+    let mut ns = 0;
+    if x.kind == Kind::Powder {
+        sources[0] = (i, false);
+        ns = 1;
+    }
+    // Fuel vapour is mixed through the air around it: it draws on (and
+    // heats) the air up to two cells off.
+    const NEAR: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    const MIXED: [(i32, i32); 24] = [
+        (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1),
+        (2, 0), (-2, 0), (0, 2), (0, -2), (2, 1), (2, -1), (-2, 1), (-2, -1),
+        (1, 2), (-1, 2), (1, -2), (-1, -2), (2, 2), (2, -2), (-2, 2), (-2, -2),
+    ];
+    let reach: &[(i32, i32)] = if x.kind == Kind::Gas { &MIXED } else { &NEAR };
+    for &(dx, dy) in reach {
+        let Some(j) = w.nb(cx, cy, dx, dy) else { continue };
+        match mat::get(w.mat[j]).kind {
+            _ if w.mat[j] == mat::FIRE || w.mat[j] == mat::OXYGEN => {
+                sources[ns] = (j, true);
+                ns += 1;
+            }
+            Kind::Empty => {
+                sources[ns] = (j, true);
+                ns += 1;
+            }
+            Kind::Powder => {
+                sources[ns] = (j, false);
+                ns += 1;
+            }
+            _ => {}
+        }
+    }
+    let mut any_air = false;
+    for &(j, flame) in &sources[..ns] {
+        if w.o2[j] <= 0.005 {
+            continue;
+        }
+        any_air = true;
+        // Gaps in a powder hold less air than an open cell.
+        let room_o2 = if flame { o2_cell } else { o2_cell * PORES };
+        let want = b.rate * RATE_PER_FACE * f * dt * if flame { 1.0 } else { 0.5 };
+        let avail = w.o2[j] * room_o2;
+        // Burning stalls as the fuel nears the flame temperature
+        // (the heat has to go somewhere first).
+        let cap = flame_limit(amb_o2.max(w.o2[j]));
+        // The gas the flame heats: open space beside it, or the
+        // air in the gaps of the bed (less of it).
+        let cgj = if flame { cg } else { cg * PORES };
+        let mut room_heat = ((cap - w.t[i]) * ci).max(0.0);
+        if gas_on {
+            room_heat += ((cap - w.gt[j]) * cgj).max(0.0);
+        }
+        let burnt = want.min(avail / b.o2).min(w.fuel[i] * mass - burnt_total).min(room_heat / b.heat).max(0.0);
+        if burnt <= 0.0 {
+            continue;
+        }
+        burnt_total += burnt;
+        w.o2[j] = (w.o2[j] - burnt * b.o2 / room_o2).max(0.0);
+        let heat = burnt * b.heat;
+        // The flame: heat into the gas, up to the flame temperature;
+        // the fuel takes the rest, also no hotter than the flame.
+        let cell_room = ((cap - w.t[i]) * ci).max(0.0);
+        let mut to_cell = heat;
+        if gas_on {
+            let gas_room = ((cap - w.gt[j]) * cgj).max(0.0);
+            // A burning liquid gets back more of its flame's heat
+            // (radiated down onto its surface): pool fires keep going.
+            let share = if x.kind == Kind::Liquid { TO_FLAME * 0.55 } else { TO_FLAME };
+            let g = (heat * share).max(heat - cell_room).min(gas_room);
+            w.gt[j] += g / cgj;
+            to_cell -= g;
+        }
+        w.t[i] += to_cell.min(cell_room) / ci;
+        if flame {
+            // Smoke: more when starved of oxygen.
+            // The soot is spread through all the gas the cell stands for.
+            let starved = 1.0 + 2.0 * (1.0 - w.o2[j] / amb_o2.max(0.21)).clamp(0.0, 1.0);
+            w.soot[j] = (w.soot[j] + burnt * b.soot / gas_mass * SOOT_PER_FRACTION * starved).min(1.0);
+        }
+    }
+    if burnt_total > 0.0 {
+        w.fuel[i] -= burnt_total / mass;
+        if w.fuel[i] <= 0.0 {
+            let t = w.t[i];
+            if b.ash == EMPTY || !w.rng.chance(b.ash_chance) {
+                w.mat[i] = EMPTY;
+                if gas_on {
+                    w.gt[i] = w.gt[i].max(t.min(flame_limit(amb_o2)));
+                }
+            } else {
+                w.set(i, b.ash, t);
+            }
+            return true;
+        }
+    }
+    // A part-burnt fuel vapour with no air left about it: what remains
+    // goes off as soot and smoke in the burnt gas (a rich flame), rather
+    // than lingering half-lit to relight the next fresh charge.
+    if gas && gas_on && !any_air && w.fuel[i] < 0.999 {
+        let t = w.t[i];
+        w.mat[i] = EMPTY;
+        w.gt[i] = w.gt[i].max(t.min(flame_limit(amb_o2)));
+        w.soot[i] = (w.soot[i] + 0.3).min(1.0);
+        return true;
+    }
+    false
+}
+
+/// Gas this hot lights fuel vapour near it (a flame is ~2000 K; burnt gas
+/// let out of a cylinder is well under this).
+const VAPOUR_LIGHTS: f32 = 1300.0;
+
+/// Extra goes a fuel vapour gets each step to catch from a flame beside it.
+const FLAME_PASSES: usize = 6;
+
+#[derive(Clone, Copy)]
+struct Ctx {
+    gas_on: bool,
+    cg: f32,
+    o2_cell: f32,
+    gas_mass: f32,
+    amb_o2: f32,
+    dt: f32,
 }

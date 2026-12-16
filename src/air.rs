@@ -281,7 +281,7 @@ pub fn step(w: &mut World, dt: f32) {
 impl World {
     /// The gas temperature, or a vapour cell's own temperature.
     #[inline]
-    pub(crate) fn t_gas_or_vapour(&self, i: usize) -> f32 {
+    pub fn t_gas_or_vapour(&self, i: usize) -> f32 {
         let m = self.mat[i];
         if m == mat::EMPTY || (mat::gas_open(m) && mat::get(m).kind != Kind::Gas) { self.gt[i] } else { self.t[i] }
     }

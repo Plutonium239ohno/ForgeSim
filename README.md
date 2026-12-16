@@ -45,16 +45,37 @@ its own temperature, or the gas of the world's atmosphere.
   thrown, other charges set off), thermite, and fuse.
 - **Devices** (fans and pumps show arrows): heaters and coolers (held at a set temperature), spawners,
   drains, detectors (show the temperature), fans and pumps (with a
-  direction; a line of pumps is a pipe), turbines (power from gas flow).
+  direction; a line of pumps is a pipe), turbines (power from gas flow),
+  spark plugs (a moving object brushing a plug's wire sparks all of it).
+- **Alcohol** (ethanol) and its vapour: boils at 78 °C, burns with a clean
+  flame; mixed with air the vapour burns as a flame front.
+- **Moving solid objects**: select solids and press M and they become one
+  rigid object that falls, slides, tips, floats and rests on things (Shift+M
+  makes a piston, which slides straight up and down without turning).
+  Axles (J) pin an object to the world or two objects together; a motor
+  axle drives it round. Objects are still made of their cells: they heat,
+  melt and burn, and a cell that melts or burns away leaves the object.
+- **Gas pressure on objects**: a gas space an object closes off is sealed,
+  and holds its own pressure from the gas in it and its temperature. Hot
+  gas pushes, squeezed gas heats up and expanding gas cools (adiabatically,
+  so the work done on an object is the heat the gas loses), and gas let out
+  through an opening port expands and cools. The Engine scene is a
+  two-stroke alcohol engine built from these: a fan blows fuel and air in
+  through the ports, the flywheel's cam fires the spark plug near the top of
+  the stroke, the piston drives the crank. It runs on its own at a few
+  hundred rpm, and only coasts down without fuel.
 
 ## Using it
 
-The column on the right holds erase, heat and cool and the material
+The column on the right holds erase, heat, cool and axles and the material
 categories: click one (or press 1–7) to open its list (with Molten and
 Powdered switches for metals and solids). Tab changes the drawing tool:
 brush, line, box, fill, select. Z opens a zoom window (click to lock it,
 then draw inside it). Select a region to copy, cut, paste (Ctrl+C X V),
-drag it, turn it (R) or mirror it (H). Everything else is in the menu on
+drag it, turn it (R) or mirror it (H), or make its solids a moving object
+(M; Shift+M for a piston; M again fixes it in place). With the axle tool
+(J), click on an object to put in an axle (Shift+click: a motor),
+right-click to take one out. Everything else is in the menu on
 **Esc**: world settings (gravity, edges, atmosphere, ambient temperature),
 scenes, saves, drawing and display options, the key list, and Quit.
 
@@ -76,12 +97,13 @@ Saves go to `~/.local/share/forge-sim/saves`.
 | X H C | erase, heat, cool | O | paint over things |
 | Right mouse | erase | F3 | frame rate |
 | Shift | straight lines | Ctrl+Q | quit |
+| M, Shift+M | selection: moving object, piston | J | axles (Shift+click: motor) |
 
 ## Plan
 
 1. Grid engine with heat, gas flow, burning, phases. *(done)*
 2. Materials, alloys, oil, devices, drawing tools. *(done)*
-3. Bellows and closed furnaces; axles and solid bodies (engines).
+3. Axles and solid bodies (engines). *(done)* Bellows and closed furnaces.
 4. Chemistry and metallurgy: ore, smelting, bloomeries, carbon in iron,
    forging and quenching.
 5. Glass and glassblowing; electricity.

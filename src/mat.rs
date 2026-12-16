@@ -102,6 +102,8 @@ pub enum Device {
     Fan,
     /// Moves liquids and powders one way.
     Pump,
+    /// Sparks along its whole length when a moving object touches it.
+    Spark,
     /// Turned by gas flowing through it (power out).
     Turbine,
 }
@@ -244,6 +246,12 @@ pub const THERMITE: Mat = FIRE + 18;
 pub const FUSE: Mat = FIRE + 19;
 /// First powdered twin: POWDER0 + k is the powder of POWDERABLE[k].
 pub const POWDER0: Mat = FIRE + 20;
+/// Alcohol (ethanol) and its vapour, after the powders.
+pub const ALCOHOL: Mat = POWDER0 + POWDERABLE.len() as Mat;
+pub const ALCOHOL_VAPOUR: Mat = ALCOHOL + 1;
+/// Spark plug: a wire that sparks along its length when a moving object
+/// touches it.
+pub const SPARK: Mat = ALCOHOL + 2;
 
 /// Solids that come powdered too (paint with Powdered on), and the name
 /// of the powder.
@@ -723,6 +731,42 @@ fn build() -> Vec<Material> {
         assert_eq!(v.len(), (POWDER0 + k as Mat) as usize);
         v.push(m);
     }
+    assert_eq!(v.len(), ALCOHOL as usize);
+    v.push(Material {
+        name: "Alcohol",
+        kind: K::Liquid,
+        group: G::Fuels,
+        color: [214, 226, 236],
+        rho: 789.0,
+        weight: 789.0,
+        cp: 2440.0,
+        k: 0.17,
+        up: tr(351.4, ALCOHOL_VAPOUR, 841e3),
+        // Burns clean with a pale flame; flash point ~13 °C.
+        burn: flash(burn(636.0, 26.8e6, 2.08, 1.6e-5, EMPTY, 0.0), 286.0),
+        flow: Flow::Fluid(0.9),
+        desc: "ethanol: boils at 78 °C, its vapour lights from a spark above ~13 °C and burns clean",
+        ..BASE
+    });
+    v.push(Material {
+        name: "Alcohol vapour",
+        kind: K::Gas,
+        group: G::Gases,
+        color: [196, 210, 226],
+        rho: 789.0,
+        weight: 1.6,
+        cp: 1700.0,
+        k: 0.015,
+        eps: 0.05,
+        down: tr(351.4, ALCOHOL, 841e3),
+        burn: flash(burn(636.0, 26.8e6, 2.08, 5e-5, EMPTY, 0.0), 286.0),
+        desc: "heavier than air; condenses below 78 °C; burns clean",
+        ..BASE
+    });
+    v.push(Material {
+        k: 50.0,
+        ..dev("Spark plug", [236, 226, 150], Device::Spark, 50.0, false, "sparks along its whole length when a moving object touches it: run it from a cam on a flywheel to the cylinder head, and it fires each time the cam comes round")
+    });
     v
 }
 
@@ -828,6 +872,8 @@ mod tests {
         assert_eq!(get(powdered(metal_solid(11)).unwrap()).name, "Titanium powder");
         assert_eq!(unpowdered(POWDER0 + 4), Some(ICE));
         assert!(!is_molten_metal(HEMATITE));
+        assert_eq!(get(ALCOHOL_VAPOUR).name, "Alcohol vapour");
+        assert_eq!(get(SPARK).name, "Spark plug");
         assert!(count() < 255);
     }
 }

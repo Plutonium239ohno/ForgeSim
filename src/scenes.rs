@@ -5,7 +5,7 @@ use crate::devices::is_device;
 use crate::mat::*;
 use crate::world::World;
 
-pub const SCENES: [(&str, &str); 8] = [
+pub const SCENES: [(&str, &str); 9] = [
     ("Empty", "a clean world with a stone floor"),
     ("Coal hearth", "burning coal under a chimney, an iron bar over it: the draught pulls air in low"),
     ("Smelting pot", "copper in a crucible sunk in charcoal, air drawn in by the fire alone"),
@@ -14,6 +14,7 @@ pub const SCENES: [(&str, &str); 8] = [
     ("Still", "crude oil boiled on heaters; its vapour condenses in the cooled pipe"),
     ("Ice and lava", "lava poured over ice, water and stone"),
     ("Charring", "wood heated in a sealed firebrick box: without air it chars, not burns"),
+    ("Engine", "a two-stroke alcohol engine: a fan blows fuel and air in through the ports, the flywheel's cam fires the spark plug, the piston turns the flywheel"),
 ];
 
 /// Cells per centimetre.
@@ -139,6 +140,9 @@ pub fn load(w: &mut World, k: usize) {
             l.rect(w, -16.0, 4.0, 16.0, 26.0, EMPTY, 900.0);
             l.rect(w, -12.0, 8.0, 12.0, 14.0, WOOD, amb);
         }
+        8 => {
+            engine(w, l.cx.round() as i32, l.g.round() as i32);
+        }
         _ => {}
     }
     // Gas in open space starts at the ambient temperature.
@@ -147,4 +151,221 @@ pub fn load(w: &mut World, k: usize) {
             w.gt[i] = amb;
         }
     }
+}
+
+/// Engine geometry (cells), from the flywheel's centre.
+pub struct EngineParts {
+    pub flywheel: u16,
+    pub piston: u16,
+    pub rod: u16,
+    /// A cell inside the combustion chamber.
+    pub chamber: usize,
+}
+
+/// A single-cylinder two-stroke engine standing on the ground at `g`,
+/// centred on column `cx`. Iron cylinder (bore 20 cells = 10 cm) open at
+/// the bottom; ports in both walls near the bottom of the stroke: the left
+/// one fed by a fan through a duct with an alcohol-vapour spawner (the
+/// carburettor), the right one the exhaust. A glow plug (heater) in the
+/// head lights the charge; the flywheel is started turning.
+pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
+    use crate::bodies::{self, v2};
+    let amb = w.settings.ambient;
+    let put = |w: &mut World, x0: i32, y0: i32, x1: i32, y1: i32, m: Mat, aux: u16| {
+        for y in y0.max(0)..y1.min(w.h as i32) {
+            for x in x0.max(0)..x1.min(w.w as i32) {
+                let i = w.idx(x as usize, y as usize);
+                w.set_aux(i, m, if m == HEATER { aux as f32 } else { amb }, aux);
+            }
+        }
+    };
+    let iron = metal_solid(0);
+    let (bore, r, rod_len, fw_r) = (20i32, 12i32, 58i32, 34i32);
+    let fy = g - fw_r - 7; // flywheel centre (its cam clear of the ground)
+    let pin_tdc = fy - (rod_len + r);
+    let pin_bdc = fy - (rod_len - r);
+    // The piston is 12 tall (taller than the ports, so it's always held
+    // by the walls), pinned in its middle.
+    let ph = 12i32;
+    let top_tdc = pin_tdc - ph / 2; // piston top at the top of its stroke
+    let top_bdc = pin_bdc - ph / 2;
+    let head = top_tdc - 6; // chamber roof
+    let (xl, xr) = (cx - bore / 2, cx + bore / 2); // bore x0..x1
+    let wall_end = pin_bdc + ph / 2 + 1;
+    // Cylinder walls and head.
+    put(w, xl - 4, head - 5, xl, wall_end, iron, 0);
+    put(w, xr, head - 5, xr + 4, wall_end, iron, 0);
+    put(w, xl, head - 5, xr, head, iron, 0);
+    // Water jacket: coolers round the head and the top of the cylinder.
+    put(w, xl - 7, head - 8, xr + 7, head - 5, COOLER, 320);
+    put(w, xl - 7, head - 5, xl - 4, pt_cool(top_bdc), COOLER, 320);
+    put(w, xr + 4, head - 5, xr + 7, pt_cool(top_bdc), COOLER, 320);
+    // Ports: the bottom 10 cells of the stroke.
+    let (pt, pb) = (top_bdc - 10, top_bdc);
+    put(w, xl - 4, pt, xl, pb, EMPTY, 0);
+    put(w, xr, pt, xr + 4, pb, EMPTY, 0);
+    // Intake duct to the left: a fan blowing in, and a spawner of alcohol
+    // vapour at the port (the carburettor).
+    let dl = xl - 34;
+    put(w, dl, pt - 3, xl - 4, pt, iron, 0);
+    put(w, dl, pb, xl - 4, pb + 3, iron, 0);
+    put(w, xl - 14, pt, xl - 12, pb, FAN, 0);
+    // (Set into the duct's floor, only their tops open: the mix about right.)
+    put(w, xl - 9, pb, xl - 6, pb + 1, SPAWNER, ALCOHOL_VAPOUR as u16);
+    // Exhaust: a short pipe to the right, turning up.
+    put(w, xr + 4, pt - 3, xr + 16, pt, iron, 0);
+    put(w, xr + 4, pb, xr + 20, pb + 3, iron, 0);
+    put(w, xr + 16, pt - 30, xr + 17, pt, iron, 0);
+    put(w, xr + 20, pt - 30, xr + 21, pb, iron, 0);
+    // A stand for the cylinder: brick legs down to the ground, clear of
+    // the flywheel.
+    put(w, xl - 4, wall_end, xl - 1, wall_end + 3, BRICK, 0);
+    put(w, xl - 40, wall_end, xl - 4, wall_end + 3, BRICK, 0);
+    put(w, xl - 40, wall_end + 3, xl - 36, g, BRICK, 0);
+    put(w, xr + 1, wall_end, xr + 40, wall_end + 3, BRICK, 0);
+    put(w, xr + 36, wall_end + 3, xr + 40, g, BRICK, 0);
+    // Flywheel (iron disc), on an axle to the world at its centre.
+    let mut fw = Vec::new();
+    for y in fy - fw_r..=fy + fw_r {
+        for x in cx - fw_r..=cx + fw_r {
+            let (dx, dy) = (x - cx, y - fy);
+            if dx * dx + dy * dy <= fw_r * fw_r {
+                put(w, x, y, x + 1, y + 1, iron, 0);
+                fw.push(w.idx(x as usize, y as usize));
+            }
+        }
+    }
+    // The cam: a lip on the rim that reaches the spark plug's wire as the
+    // piston comes up to the top (firing 0.15 rad before it).
+    let ang0: f32 = std::f32::consts::PI + 1.25;
+    let lead = ang0 + 0.15 - 1.5 * std::f32::consts::PI;
+    for y in fy - fw_r - 4..=fy + fw_r + 4 {
+        for x in cx - fw_r - 4..=cx + fw_r + 4 {
+            let (dx, dy) = ((x - cx) as f32 + 0.5, (y - fy) as f32 + 0.5);
+            let r = (dx * dx + dy * dy).sqrt();
+            // Clockwise from the top.
+            let a = dx.atan2(-dy);
+            let behind = (lead - a).rem_euclid(std::f32::consts::TAU);
+            if r > fw_r as f32 && r <= fw_r as f32 + 2.6 && behind <= 0.45 {
+                put(w, x, y, x + 1, y + 1, iron, 0);
+                fw.push(w.idx(x as usize, y as usize));
+            }
+        }
+    }
+    // Piston (iron) on its way up, just past where it closes the ports, a
+    // fresh charge above it.
+    // Spark plug: its tip in the middle of the head, its wire up out of the
+    // jacket, across and down to beside the flywheel's rim, at its right
+    // (where a cam on the flywheel brushes it once a turn).
+    let wx = cx + fw_r + 8;
+    put(w, cx, head - 9, cx + 1, head, SPARK, 0);
+    put(w, cx, head - 9, wx + 1, head - 8, SPARK, 0);
+    put(w, wx, head - 9, wx + 1, fy + 1, SPARK, 0);
+    put(w, cx + fw_r + 2, fy, wx + 1, fy + 1, SPARK, 0);
+    let ang: f32 = ang0; // crank angle from the top (rad), turning clockwise
+    let (pin_x, pin_y) = (
+        cx as f32 + r as f32 * ang.sin(),
+        fy as f32 - r as f32 * ang.cos(),
+    );
+    let ppin = fy as f32
+        - ((rod_len * rod_len) as f32 - (pin_x - cx as f32).powi(2)).sqrt()
+        - r as f32 * ang.cos();
+    let ptop = (ppin - (ph / 2) as f32).round() as i32;
+    let mut piston = Vec::new();
+    for y in ptop..ptop + ph {
+        for x in xl..xr {
+            put(w, x, y, x + 1, y + 1, iron, 0);
+            piston.push(w.idx(x as usize, y as usize));
+        }
+    }
+    // A deflector ridge on the crown by the intake port: the fresh charge
+    // coming in is turned up into the cylinder, not straight across and
+    // out of the exhaust.
+    for y in ptop - 4..ptop {
+        for x in xl + 4..xl + 7 {
+            put(w, x, y, x + 1, y + 1, iron, 0);
+            piston.push(w.idx(x as usize, y as usize));
+        }
+    }
+    // Connecting rod (aluminium, light) from the piston pin to the crank
+    // pin, 4 cells wide.
+    let mut rod = Vec::new();
+    let (ax, ay, bx, by) = (cx as f32, ppin, pin_x, pin_y);
+    let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+    let (ux, uy) = ((bx - ax) / len, (by - ay) / len);
+    for y in (ay.min(by) - 3.0) as i32..=(ay.max(by) + 3.0) as i32 {
+        for x in (ax.min(bx) - 3.0) as i32..=(ax.max(bx) + 3.0) as i32 {
+            let (px, py) = (x as f32 + 0.5 - ax, y as f32 + 0.5 - ay);
+            let along = px * ux + py * uy;
+            let across = (px * -uy + py * ux).abs();
+            if along >= -2.0 && along <= len + 2.0 && across <= 2.0 {
+                let i = w.idx(x as usize, y as usize);
+                // Where it overlaps the piston or flywheel, it's theirs.
+                if w.mat[i] == EMPTY {
+                    put(w, x, y, x + 1, y + 1, ALUMINIUM, 0);
+                    rod.push(i);
+                }
+            }
+        }
+    }
+    // Fuel and air in the chamber.
+    for y in head..ptop {
+        for x in xl..xr {
+            if (x + 2 * y) % 11 == 0 {
+                put(w, x, y, x + 1, y + 1, ALCOHOL_VAPOUR, 0);
+            }
+        }
+    }
+    let flywheel = bodies::make(w, &fw)?;
+    let piston_id = bodies::make(w, &piston)?;
+    let rod_id = bodies::make(w, &rod)?;
+    // Axles: flywheel to the world, rod to the flywheel (crank pin), rod to
+    // the piston (gudgeon pin).
+    let f = w.bodies.get(flywheel)?.clone();
+    let rb = w.bodies.get(rod_id)?.clone();
+    let pb = w.bodies.get(piston_id)?.clone();
+    let c = v2(cx as f32 + 0.5, fy as f32 + 0.5);
+    w.bodies.joints.push(bodies::Joint {
+        a: flywheel,
+        b: 0,
+        la: f.to_local(c),
+        lb: c,
+        motor: None,
+    });
+    let crank = v2(pin_x + 0.5, pin_y + 0.5);
+    w.bodies.joints.push(bodies::Joint {
+        a: rod_id,
+        b: flywheel,
+        la: rb.to_local(crank),
+        lb: f.to_local(crank),
+        motor: None,
+    });
+    let gp = v2(ax + 0.5, ay + 0.5);
+    w.bodies.joints.push(bodies::Joint {
+        a: rod_id,
+        b: piston_id,
+        la: rb.to_local(gp),
+        lb: pb.to_local(gp),
+        motor: None,
+    });
+    // Started turning (clockwise on screen: the crank pin moves right at
+    // the top).
+    if let Some(b) = w.bodies.list.iter_mut().find(|b| b.id == flywheel) {
+        b.omega = 25.0;
+    }
+    // The cylinder keeps the piston square.
+    if let Some(b) = w.bodies.list.iter_mut().find(|b| b.id == piston_id) {
+        b.upright = true;
+    }
+    Some(EngineParts {
+        flywheel,
+        piston: piston_id,
+        rod: rod_id,
+        chamber: w.idx(cx as usize, (head + 2) as usize),
+    })
+}
+
+/// Where the engine's water jacket stops: above the ports and ducts.
+fn pt_cool(top_bdc: i32) -> i32 {
+    top_bdc - 14
 }

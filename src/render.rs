@@ -90,6 +90,12 @@ fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
             let k = mat::get(w.aux[i] as u8).color;
             [0.5 * c[0] + 0.5 * k[0] as f32 / 255.0, 0.5 * c[1] + 0.5 * k[1] as f32 / 255.0, 0.5 * c[2] + 0.5 * k[2] as f32 / 255.0]
         }
+        Device::Spark => {
+            // A dashed wire; bright for a moment when it fires.
+            let lit = w.aux[i] > 0;
+            let f = if lit { 1.5 } else if (x + y).rem_euclid(3) == 0 { 0.6 } else { 0.9 };
+            c.map(|v| (v * f).min(1.0))
+        }
         Device::Detector | Device::Heater | Device::Cooler | Device::Drain | Device::Spawner => {
             let edge = (x + y).rem_euclid(2) == 0;
             c.map(|v| v * if edge { 1.0 } else { 0.85 })

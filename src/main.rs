@@ -442,7 +442,8 @@ async fn main() {
     // Dev automation: FORGE_ATMO=air|oxygen|nitrogen|argon|co2|vacuum,
     // FORGE_GRAVITY=vertical|radial|off, FORGE_EDGES=void|solid|wrap,
     // FORGE_SCENE=<k>, FORGE_OPEN=world|scenes, FORGE_VIEW=heat|oxygen|flow,
-    // FORGE_GROUP=<k>, FORGE_MAT=<id>, FORGE_SHOT=<png> saves frame
+    // FORGE_GROUP=<k>, FORGE_MAT=<id>, FORGE_AXLES (axle tool),
+    // FORGE_SHOT=<png> saves frame
     // FORGE_FRAMES (240) and exits.
     if let Some(a) = env("FORGE_ATMO") {
         settings.atmosphere = match a.as_str() {
@@ -487,6 +488,9 @@ async fn main() {
     }
     if let Some(m) = env("FORGE_MAT").and_then(|s| s.parse().ok()) {
         app.material = m;
+    }
+    if env("FORGE_AXLES").is_some() {
+        app.mode = Mode::Axle;
     }
     match env("FORGE_VIEW").as_deref() {
         Some("heat") => app.view = View::Heat,
@@ -601,7 +605,23 @@ async fn main() {
                 sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
             }
         }
-        if pressed && in_world && !selecting {
+        let axles = app.mode == Mode::Axle && !selecting;
+        if axles && pressed && in_world {
+            history.save(&w);
+            let p = forge_sim::bodies::v2(cell.x, cell.y);
+            if right {
+                let n = forge_sim::bodies::remove_axles(&mut w, p, 2.5);
+                app.say(if n == 0 { "No axle there".to_string() } else { format!("Removed {n} axle{}", if n == 1 { "" } else { "s" }) });
+            } else {
+                let motor = if shift { Some(6.0) } else { None };
+                match forge_sim::bodies::add_axle(&mut w, p, motor) {
+                    0 => app.say("Axles go through moving objects: select solids and press M first"),
+                    1 => app.say(if shift { "Motor: turns it, held to the world" } else { "Axle: held to the world, free to turn" }),
+                    _ => app.say(if shift { "Motor joining the two" } else { "Axle joining the two" }),
+                }
+            }
+        }
+        if pressed && in_world && !selecting && !axles {
             history.save(&w);
             if right || !heat_mode {
                 match app.shape {
@@ -614,7 +634,7 @@ async fn main() {
                 }
             }
         }
-        if in_world && (left || right) && drag_from.is_none() && !selecting {
+        if in_world && (left || right) && drag_from.is_none() && !selecting && !axles {
             let from = last_cell.unwrap_or(cell);
             if heat_mode && !right {
                 let sign = if app.mode == Mode::Heat { 1.0 } else { -1.0 };
@@ -663,7 +683,9 @@ async fn main() {
             // 3 a frame: the picture keeps up even when the physics can't.
             step_debt += if app.step_once { 1.0 } else { app.speed * get_frame_time().min(0.1) * 60.0 };
             let mut n = 0;
-            while step_debt >= 1.0 && n < 3 {
+            // (And no more than ~20 ms of them: if the physics is slow, it
+            // runs slower rather than the picture stuttering.)
+            while step_debt >= 1.0 && n < 3 && (n == 0 || t0.elapsed().as_secs_f32() * 1000.0 + app.step_ms < 22.0) {
                 w.step(1.0 / 60.0);
                 step_debt -= 1.0;
                 n += 1;
@@ -727,6 +749,7 @@ async fn main() {
                     Mode::Heat => Color::new(1.0, 0.5, 0.3, 0.8),
                     Mode::Cool => Color::new(0.4, 0.7, 1.0, 0.8),
                     Mode::Erase => Color::new(1.0, 0.4, 0.4, 0.7),
+                    Mode::Axle => Color::new(1.0, 0.85, 0.35, 0.9),
                     Mode::Paint => Color::from_rgba(k[0].max(90), k[1].max(90), k[2].max(90), 220),
                 };
                 let c = if right { Color::new(1.0, 0.4, 0.4, 0.7) } else { c };
@@ -756,7 +779,40 @@ async fn main() {
                         draw_line(pt.x - 6.0 * px, pt.y, pt.x + 6.0 * px, pt.y, px, c);
                         draw_line(pt.x, pt.y - 6.0 * px, pt.x, pt.y + 6.0 * px, px, c);
                     }
+                    _ if app.mode == Mode::Axle => {
+                        // Where an axle would go (it takes what's within
+                        // 1.6 cells).
+                        let r = 1.6 * CELL_PX;
+                        draw_circle_lines(pt.x, pt.y, r, px, c);
+                        draw_line(pt.x - r * 0.5, pt.y, pt.x + r * 0.5, pt.y, px, c);
+                        draw_line(pt.x, pt.y - r * 0.5, pt.x, pt.y + r * 0.5, px, c);
+                    }
                     _ => ring(pt),
+                }
+            }
+            // Axles: a hub on each (a motor's has an arrow round it).
+            for j in &w.bodies.joints {
+                let Some((pa, _)) = w.bodies.joint_points(j) else { continue };
+                let p = vec2(pa.x, pa.y) * CELL_PX;
+                let r = (1.1 * CELL_PX).max(3.0 * px);
+                draw_circle(p.x, p.y, r, Color::new(0.1, 0.1, 0.12, 0.9));
+                draw_circle_lines(p.x, p.y, r, 1.2 * px, Color::new(0.85, 0.85, 0.9, 0.95));
+                if let Some(m) = j.motor {
+                    // An arc and arrowhead, the way it drives.
+                    let rr = r + 2.5 * px;
+                    let sgn = m.signum();
+                    let n = 10;
+                    for k in 0..n {
+                        let (a0, a1) = (k as f32 / n as f32 * 4.5, (k + 1) as f32 / n as f32 * 4.5);
+                        let q = |a: f32| p + vec2((a * sgn).cos(), (a * sgn).sin()) * rr;
+                        draw_line(q(a0).x, q(a0).y, q(a1).x, q(a1).y, 1.2 * px, Color::new(1.0, 0.85, 0.35, 0.95));
+                    }
+                    let a = 4.5 * sgn;
+                    let tip = p + vec2(a.cos(), a.sin()) * rr;
+                    let along = vec2(-a.sin(), a.cos()) * sgn;
+                    let out = vec2(a.cos(), a.sin());
+                    let h = 2.5 * px;
+                    draw_triangle(tip + along * h, tip - along * h * 0.3 + out * h, tip - along * h * 0.3 - out * h, Color::new(1.0, 0.85, 0.35, 0.95));
                 }
             }
         };
@@ -891,6 +947,13 @@ async fn main() {
             if is_key_pressed(KeyCode::H) {
                 sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::FlipY } else { SelOp::FlipX }, cell_u);
             }
+            if is_key_pressed(KeyCode::M)
+                && let Some(rg) = sel.region
+                && sel.floating.is_none()
+            {
+                history.save(&w);
+                app.say(make_body(&mut w, rg, shift));
+            }
             if (is_key_pressed(KeyCode::Delete) || is_key_pressed(KeyCode::Backspace)) && (sel.region.is_some() || sel.floating.is_some()) {
                 sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Delete, cell_u);
             }
@@ -912,6 +975,9 @@ async fn main() {
                 if is_key_pressed(key) && !(sel_on && key == KeyCode::H) {
                     app.mode = if app.mode == m { Mode::Paint } else { m };
                 }
+            }
+            if is_key_pressed(KeyCode::J) {
+                app.mode = if app.mode == Mode::Axle { Mode::Paint } else { Mode::Axle };
             }
             if is_key_pressed(KeyCode::O) {
                 app.replace = !app.replace;
@@ -1043,6 +1109,9 @@ fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
             if w.soot[i] > 0.02 {
                 l += &format!(" · smoke {:.0} %", w.soot[i] * 100.0);
             }
+            if w.sealed.get(i).copied().unwrap_or(false) {
+                l += &format!(" · sealed, {:.1} atm", w.pr[i]);
+            }
             l
         }
     };
@@ -1080,8 +1149,67 @@ fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
         mat::TURBINE => v.push(fmt_power(w.power[i])),
         _ => {}
     }
+    if let Some(b) = w.bodies.get(w.body[i]) {
+        let mut l = String::from(if b.upright { "piston" } else { "moving object" });
+        l += &format!(" · {:.2} kg", b.mass);
+        let rpm = b.rpm();
+        if rpm.abs() >= 1.0 {
+            l += &format!(" · {:.0} rpm", rpm.abs());
+        }
+        let speed = b.vel.len() * mat::DX * 100.0;
+        if speed >= 1.0 {
+            l += &format!(" · {speed:.0} cm/s");
+        }
+        v.push(l);
+    }
     if x.gas_open {
         v.push(gas_line());
     }
     v
+}
+
+/// M on a selection: its solids become one moving object (Shift: a piston,
+/// which slides straight up and down without turning). If everything solid
+/// in it already moves, it's fixed back in place instead.
+fn make_body(w: &mut World, rg: Region, piston: bool) -> String {
+    let mut cells = Vec::new();
+    let mut ids: Vec<u16> = Vec::new();
+    let mut loose = 0;
+    for y in rg.y..(rg.y + rg.h).min(w.h) {
+        for x in rg.x..(rg.x + rg.w).min(w.w) {
+            let i = w.idx(x, y);
+            let m = w.mat[i];
+            if m == EMPTY {
+                continue;
+            }
+            if w.body[i] != 0 {
+                if !ids.contains(&w.body[i]) {
+                    ids.push(w.body[i]);
+                }
+            } else if matches!(mat::get(m).kind, mat::Kind::Solid) && !forge_sim::devices::is_device(m) {
+                cells.push(i);
+            } else {
+                loose += 1;
+            }
+        }
+    }
+    if cells.is_empty() {
+        if ids.is_empty() {
+            return if loose > 0 { "Only solids (not devices, powders or liquids) can move".into() } else { "Nothing solid selected".into() };
+        }
+        for &id in &ids {
+            forge_sim::bodies::release(w, id);
+        }
+        return format!("Fixed in place again ({} object{})", ids.len(), if ids.len() == 1 { "" } else { "s" });
+    }
+    match forge_sim::bodies::make(w, &cells) {
+        Some(id) => {
+            if piston && let Some(b) = w.bodies.list.iter_mut().find(|b| b.id == id) {
+                b.upright = true;
+            }
+            let what = if piston { "Piston" } else { "Moving object" };
+            format!("{what}: {} cells  (J for axles, M again to fix it)", cells.len())
+        }
+        None => "Couldn't make that move".into(),
+    }
 }

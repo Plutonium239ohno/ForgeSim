@@ -195,6 +195,23 @@ pub struct World {
     pub(crate) de: Vec<f32>,
     pub(crate) open_mask: Vec<bool>,
     pub(crate) nb_buf: Vec<u8>,
+    // ---- Moving solid objects ----
+    /// Which body each cell belongs to (0: none).
+    pub body: Vec<u16>,
+    pub bodies: crate::bodies::Bodies,
+    /// Gas pressure (atm) and amount of gas (cells' worth at ambient) in
+    /// each open cell: sealed spaces hold their own pressure.
+    pub pr: Vec<f32>,
+    pub gd: Vec<f32>,
+    /// The cell was open to gas last step.
+    pub(crate) open_prev: Vec<bool>,
+    /// The cell's gas space was sealed off last step.
+    pub sealed: Vec<bool>,
+    pub label: Vec<u32>,
+    pub(crate) claim: Vec<u32>,
+    pub(crate) claim_tick: u32,
+    /// Spark plug cells a moving body passed over this step.
+    pub(crate) spark_hits: Vec<u32>,
     pub alloys: Alloys,
     pub settings: Settings,
     pub rng: Rng,
@@ -243,6 +260,8 @@ pub struct Snapshot {
     fuel: Vec<(u32, f32)>,
     soot: Vec<(u32, f32)>,
     time: f64,
+    body: Vec<(u32, u16)>,
+    bodies: crate::bodies::Bodies,
 }
 
 fn sparse(v: &[f32], usual: f32) -> Vec<(u32, f32)> {
@@ -281,6 +300,16 @@ impl World {
             de: vec![0.0; n],
             open_mask: vec![true; n],
             nb_buf: Vec::new(),
+            body: vec![0; n],
+            bodies: Default::default(),
+            pr: vec![1.0; n],
+            gd: vec![1.0; n],
+            open_prev: vec![true; n],
+            sealed: vec![false; n],
+            label: Vec::new(),
+            claim: vec![0; n],
+            claim_tick: 0,
+            spark_hits: Vec::new(),
             alloys: Alloys::default(),
             settings,
             rng,
@@ -312,8 +341,12 @@ impl World {
                 out.soot[b] = self.soot[a];
                 out.u[b] = self.u[a];
                 out.v[b] = self.v[a];
+                out.body[b] = self.body[a];
             }
         }
+        out.bodies = self.bodies.clone();
+        crate::bodies::shift(&mut out.bodies, 0.0, nh as f32 - self.h as f32);
+        crate::bodies::reindex(&mut out);
         out
     }
 
@@ -330,6 +363,8 @@ impl World {
             fuel: sparse(&self.fuel, 1.0),
             soot: sparse(&self.soot, 0.0),
             time: self.time,
+            body: self.body.iter().enumerate().filter(|(_, b)| **b != 0).map(|(i, &b)| (i as u32, b)).collect(),
+            bodies: self.bodies.clone(),
         }
     }
 
@@ -359,6 +394,18 @@ impl World {
         self.v.fill(0.0);
         self.p.fill(0.0);
         self.time = s.time;
+        self.body.fill(0);
+        for &(i, b) in &s.body {
+            self.body[i as usize] = b;
+        }
+        self.bodies = s.bodies.clone();
+        crate::bodies::reindex(self);
+        self.pr.fill(1.0);
+        self.open_prev.fill(true);
+        self.sealed.fill(false);
+        for i in 0..self.gd.len() {
+            self.gd[i] = self.settings.ambient / self.t_gas_or_vapour(i).max(1.0);
+        }
         true
     }
 
@@ -571,6 +618,7 @@ impl World {
         self.gt.swap(a, b);
         self.o2.swap(a, b);
         self.soot.swap(a, b);
+        self.gd.swap(a, b);
     }
 
     /// Put material `m` at cell i at temperature `temp`.
@@ -579,6 +627,7 @@ impl World {
     }
 
     pub fn set_aux(&mut self, i: usize, m: Mat, temp: f32, aux: u16) {
+        self.body[i] = 0;
         self.mat[i] = m;
         self.t[i] = temp;
         self.latent[i] = 0.0;
@@ -594,6 +643,7 @@ impl World {
 
     /// Empty a cell (the gas around flows in).
     pub fn clear_cell(&mut self, i: usize) {
+        self.body[i] = 0;
         self.mat[i] = EMPTY;
         self.latent[i] = 0.0;
         self.fuel[i] = 1.0;
@@ -735,6 +785,12 @@ impl World {
         self.time = 0.0;
         self.lost = 0;
         self.energy_out = 0.0;
+        self.body.fill(0);
+        self.bodies = Default::default();
+        self.pr.fill(1.0);
+        self.gd.fill(1.0);
+        self.open_prev.fill(true);
+        self.sealed.fill(false);
     }
 
     /// A new atmosphere: the gas is replaced everywhere at the ambient
@@ -777,6 +833,7 @@ impl World {
     pub fn step(&mut self, dt: f32) {
         self.frame = self.frame.wrapping_add(1).max(1);
         crate::motion::step(self);
+        crate::bodies::step(self, dt);
         let dh = dt * self.settings.heat_speed;
         crate::devices::step(self, dt, dh);
         if !self.settings.atmosphere.is_vacuum() {

@@ -49,6 +49,8 @@ pub enum Mode {
     Erase,
     Heat,
     Cool,
+    /// Putting in (and taking out) axles.
+    Axle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -279,6 +281,7 @@ enum Icon {
     Erase,
     Heat,
     Cool,
+    Axle,
     Menu,
     Arrow(u8),
     Group(Group),
@@ -321,6 +324,16 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                     stroke(e, e + (d * sgn * 0.5 - n * 0.5) * s * 0.55, 1.2, c);
                 }
             }
+        }
+        Icon::Axle => {
+            // A wheel on its axle.
+            draw_circle_lines(cx, cy, s, 1.5, c);
+            for k in 0..3 {
+                let a = k as f32 * 2.0 * PI / 3.0 - PI / 2.0;
+                let d = vec2(a.cos(), a.sin());
+                stroke(vec2(cx, cy) + d * s * 0.3, vec2(cx, cy) + d * s, 1.3, c);
+            }
+            disc(cx, cy, s * 0.3, c);
         }
         Icon::Menu => {
             for k in -1..=1 {
@@ -600,8 +613,8 @@ fn group_y(g: usize) -> f32 {
     TOOLS_END + g as f32 * (BTN + 4.0)
 }
 
-/// Tools: material swatch, erase/heat/cool.
-const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 3.0 * (BTN + 2.0) + 10.0;
+/// Tools: material swatch, erase/heat/cool/axles.
+const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 4.0 * (BTN + 2.0) + 10.0;
 
 /// How tall the options under a category's list are.
 fn options_h(app: &App, g: Group) -> f32 {
@@ -690,10 +703,14 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         Mode::Erase => "Erase".into(),
         Mode::Heat => "Heat".into(),
         Mode::Cool => "Cool".into(),
+        Mode::Axle => "Axles".into(),
     };
     let shape = app.shape.name();
     let mut parts = vec![what];
-    if matches!(app.shape, Shape::Fill | Shape::Rect | Shape::Select) {
+    if app.mode == Mode::Axle {
+        parts.pop();
+        parts.push("Axles: click to add, Shift+click a motor, right-click to remove".into());
+    } else if matches!(app.shape, Shape::Fill | Shape::Rect | Shape::Select) {
         parts.push(shape.into());
     } else {
         parts.push(format!("{shape} {:.1} cm", app.brush * 2.0 * mat::DX * 100.0));
@@ -738,6 +755,7 @@ fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
         let ic = match app.mode {
             Mode::Erase => Icon::Erase,
             Mode::Heat => Icon::Heat,
+            Mode::Axle => Icon::Axle,
             _ => Icon::Cool,
         };
         rrect(sw.x, sw.y, sw.w, sw.h, 5.0, Color::new(0.07, 0.075, 0.1, 0.85));
@@ -760,7 +778,7 @@ fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
         c.tip(r, &[tip]);
         hit
     };
-    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C")] {
+    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Axles  J")] {
         if btn(c, ic, app.mode == m, tip) {
             app.mode = if app.mode == m { Mode::Paint } else { m };
         }
@@ -862,7 +880,7 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
 
 // ---------------------------------------------------------------- menu
 
-const KEYS: [(&str, &str); 24] = [
+const KEYS: [(&str, &str); 27] = [
     ("Esc", "this menu"),
     ("1 – 7", "material categories"),
     ("Tab", "brush, line, box, fill, select"),
@@ -881,6 +899,9 @@ const KEYS: [(&str, &str); 24] = [
     ("Ctrl+C X V", "copy, cut, paste"),
     ("R, Shift+R", "turn the selection"),
     ("H, Shift+H", "mirror the selection"),
+    ("M", "selected solids: a moving object"),
+    ("Shift+M", "a piston (slides up and down)"),
+    ("J", "axles (Shift+click: motor)"),
     ("Ctrl+S", "save"),
     ("Delete", "clear (or delete the selection)"),
     ("G E A", "gravity, edges, atmosphere"),
@@ -1092,11 +1113,15 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             c.toggle("Paused", &mut app.paused);
         }
         Tab::Keys => {
-            for (k, d) in KEYS {
-                c.text(k, c.x, c.y, FS_S + 1.0, col::TEXT);
-                c.text(d, c.x + 120.0, c.y, FS_S + 1.0, col::DIM);
-                c.y += 20.0;
+            // Two columns.
+            let half = KEYS.len().div_ceil(2);
+            let (x0, y0, cw) = (c.x, c.y, c.w * 0.5);
+            for (n, (k, d)) in KEYS.iter().enumerate() {
+                let (x, y) = (x0 + if n < half { 0.0 } else { cw }, y0 + (n % half) as f32 * 19.0);
+                c.text(k, x, y, FS_S, col::TEXT);
+                c.text(d, x + 88.0, y, FS_S, col::DIM);
             }
+            c.y = y0 + half as f32 * 19.0;
         }
     }
     c.clip = Rect::new(0.0, 0.0, sw, sh);
