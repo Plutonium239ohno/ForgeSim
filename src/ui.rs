@@ -1,5 +1,6 @@
-//! The panel: a fixed, narrow column on the right. Drawing tools up top,
-//! the palette under them, world settings folded away below.
+//! The interface: a narrow icon column on the right (tools and material
+//! categories; a category opens a list to pick from), a one-line status at
+//! the top left, and a settings menu on Esc for everything else.
 
 use crate::render::View;
 use forge_sim::mat::{self, Group, Mat};
@@ -7,9 +8,14 @@ use forge_sim::scenes;
 use forge_sim::world::{Atmosphere, Edges, Gravity, World};
 use macroquad::prelude::*;
 use sim_core::gui::{Gui, col};
+use std::f32::consts::{PI, TAU};
+use std::path::PathBuf;
 
-pub const PANEL_W: f32 = 228.0;
-const PAD: f32 = 8.0;
+/// Width of the icon column.
+pub const PANEL_W: f32 = 44.0;
+const BTN: f32 = 32.0;
+const FLY_W: f32 = 176.0;
+const ROW: f32 = 20.0;
 const FS: f32 = 13.0;
 const FS_S: f32 = 11.0;
 const GAP: f32 = 3.0;
@@ -30,6 +36,18 @@ pub enum Mode {
     Cool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    World,
+    Scenes,
+    Saves,
+    Drawing,
+    Display,
+    Keys,
+}
+
+const TABS: [(Tab, &str); 6] = [(Tab::World, "World"), (Tab::Scenes, "Scenes"), (Tab::Saves, "Saves"), (Tab::Drawing, "Drawing"), (Tab::Display, "Display"), (Tab::Keys, "Keys")];
+
 pub struct App {
     pub shape: Shape,
     pub mode: Mode,
@@ -38,7 +56,8 @@ pub struct App {
     /// Brush radius (cells).
     pub brush: f32,
     pub material: Mat,
-    pub group: usize,
+    /// The category whose list is open.
+    pub open: Option<usize>,
     /// Paint metals molten.
     pub molten: bool,
     pub replace: bool,
@@ -52,8 +71,13 @@ pub struct App {
     pub paused: bool,
     pub step_once: bool,
     pub speed: f32,
-    pub world_open: bool,
-    pub scenes_open: bool,
+    pub show_fps: bool,
+    /// The settings menu (Esc).
+    pub menu: bool,
+    pub tab: Tab,
+    pub saves: Vec<PathBuf>,
+    /// A save waiting for its delete to be confirmed.
+    confirm: Option<PathBuf>,
     pub message: Option<(String, f64)>,
     pub step_ms: f32,
     scroll: f32,
@@ -67,8 +91,10 @@ pub struct Actions {
     pub scene: Option<usize>,
     pub atmosphere: Option<Atmosphere>,
     pub reset_temps: bool,
-    pub undo: bool,
-    pub redo: bool,
+    pub save: bool,
+    pub load: Option<PathBuf>,
+    pub delete: Option<PathBuf>,
+    pub quit: bool,
 }
 
 impl App {
@@ -79,7 +105,7 @@ impl App {
             square: false,
             brush: 6.0,
             material: mat::SAND,
-            group: 0,
+            open: None,
             molten: false,
             replace: false,
             heater_t: 1273.15,
@@ -91,8 +117,11 @@ impl App {
             paused: false,
             step_once: false,
             speed: 1.0,
-            world_open: false,
-            scenes_open: false,
+            show_fps: false,
+            menu: false,
+            tab: Tab::World,
+            saves: Vec::new(),
+            confirm: None,
             message: None,
             step_ms: 0.0,
             scroll: 0.0,
@@ -123,30 +152,245 @@ impl App {
             _ => 0,
         }
     }
+
+    pub fn open_menu(&mut self, tab: Option<Tab>) {
+        self.menu = true;
+        self.open = None;
+        if let Some(t) = tab {
+            self.tab = t;
+        }
+        self.saves = forge_sim::save::list();
+        self.confirm = None;
+        self.scroll = 0.0;
+    }
+
+    pub fn pick(&mut self, m: Mat) {
+        self.material = m;
+        self.mode = Mode::Paint;
+    }
 }
 
+/// The icon column.
 pub fn area() -> Rect {
     Rect::new(screen_width() - PANEL_W, 0.0, PANEL_W, screen_height())
 }
 
-// ------------------------------------------------------------------ widgets
+/// Whether the interface takes the mouse here (so the world doesn't).
+pub fn blocks(app: &App, p: Vec2) -> bool {
+    app.menu || area().contains(p) || app.open.is_some_and(|g| fly_rect(app, g).contains(p))
+}
 
-#[derive(Clone, Copy)]
+// ---------------------------------------------------------------- drawing
+
+/// A stroke with round ends.
+fn stroke(a: Vec2, b: Vec2, th: f32, c: Color) {
+    draw_line(a.x, a.y, b.x, b.y, th, c);
+    draw_poly(a.x, a.y, 12, th * 0.5, 0.0, c);
+    draw_poly(b.x, b.y, 12, th * 0.5, 0.0, c);
+}
+
+/// An arc (angles in radians, 0 = right, clockwise on screen).
+fn arc(cx: f32, cy: f32, r: f32, a0: f32, a1: f32, th: f32, c: Color) {
+    let n = ((a1 - a0).abs() * r / 2.0).ceil().max(6.0) as usize;
+    let pt = |a: f32| vec2(cx + r * a.cos(), cy + r * a.sin());
+    for k in 0..n {
+        let (p, q) = (pt(a0 + (a1 - a0) * k as f32 / n as f32), pt(a0 + (a1 - a0) * (k + 1) as f32 / n as f32));
+        draw_line(p.x, p.y, q.x, q.y, th, c);
+        draw_poly(q.x, q.y, 10, th * 0.5, 0.0, c);
+    }
+    let p = pt(a0);
+    draw_poly(p.x, p.y, 10, th * 0.5, 0.0, c);
+}
+
+fn disc(cx: f32, cy: f32, r: f32, c: Color) {
+    draw_poly(cx, cy, 40, r, 0.0, c);
+}
+
+fn ring(cx: f32, cy: f32, r: f32, th: f32, c: Color) {
+    draw_poly_lines(cx, cy, 48, r, 0.0, th, c);
+}
+
+/// A filled convex outline (fan from its first point's centroid).
+fn fill_poly(pts: &[Vec2], c: Color) {
+    let m = pts.iter().copied().sum::<Vec2>() / pts.len() as f32;
+    for k in 0..pts.len() {
+        draw_triangle(m, pts[k], pts[(k + 1) % pts.len()], c);
+    }
+}
+
+/// A teardrop: round bottom of radius r at (cx, cy), point `h` above.
+fn teardrop(cx: f32, cy: f32, r: f32, h: f32, lean: f32) -> Vec<Vec2> {
+    let th = (r / h).clamp(0.0, 0.99).acos();
+    let mut v = vec![vec2(cx + lean, cy - h)];
+    let n = 28;
+    for k in 0..=n {
+        let a = th + (TAU - 2.0 * th) * k as f32 / n as f32;
+        v.push(vec2(cx + r * a.sin(), cy - r * a.cos()));
+    }
+    v
+}
+
+fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
+    draw_rectangle(x + r, y, w - 2.0 * r, h, c);
+    draw_rectangle(x, y + r, w, h - 2.0 * r, c);
+    for (px, py) in [(x + r, y + r), (x + w - r, y + r), (x + r, y + h - r), (x + w - r, y + h - r)] {
+        draw_poly(px, py, 16, r, 0.0, c);
+    }
+}
+
+fn rrect_lines(x: f32, y: f32, w: f32, h: f32, r: f32, th: f32, c: Color) {
+    stroke(vec2(x + r, y), vec2(x + w - r, y), th, c);
+    stroke(vec2(x + r, y + h), vec2(x + w - r, y + h), th, c);
+    stroke(vec2(x, y + r), vec2(x, y + h - r), th, c);
+    stroke(vec2(x + w, y + r), vec2(x + w, y + h - r), th, c);
+    arc(x + r, y + r, r, PI, 1.5 * PI, th, c);
+    arc(x + w - r, y + r, r, 1.5 * PI, TAU, th, c);
+    arc(x + w - r, y + h - r, r, 0.0, 0.5 * PI, th, c);
+    arc(x + r, y + h - r, r, 0.5 * PI, PI, th, c);
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Icon {
-    Pause,
-    Play,
-    Step,
-    Undo,
-    Redo,
-    Clear,
     Brush,
     Line,
     Rect,
     Fill,
     Round,
     Square,
+    Erase,
+    Heat,
+    Cool,
+    Menu,
     Arrow(u8),
+    Group(Group),
 }
+
+fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
+    let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    let s = r.h.min(r.w) * 0.3;
+    let th = 1.7;
+    match ic {
+        Icon::Brush => {
+            // A paintbrush: handle, ferrule, a tuft of bristles.
+            stroke(vec2(cx + s, cy - s), vec2(cx - s * 0.05, cy + s * 0.05), 2.2, c);
+            fill_poly(&teardrop(cx - s * 0.45, cy + s * 0.5, s * 0.42, s * 0.95, 0.0).iter().map(|p| rot(*p, vec2(cx - s * 0.45, cy + s * 0.5), -PI * 0.25)).collect::<Vec<_>>(), c);
+        }
+        Icon::Line => {
+            stroke(vec2(cx - s, cy + s), vec2(cx + s, cy - s), th, c);
+            disc(cx - s, cy + s, 2.4, c);
+            disc(cx + s, cy - s, 2.4, c);
+        }
+        Icon::Rect => rrect_lines(cx - s, cy - s * 0.75, 2.0 * s, 1.5 * s, 2.0, th, c),
+        Icon::Fill => {
+            // A paint bucket: tilted pail, a drop falling from its lip.
+            let p = |x: f32, y: f32| rot(vec2(cx + x * s, cy + y * s), vec2(cx, cy), -0.45);
+            let pail = [p(-0.75, -0.35), p(0.55, -0.35), p(0.42, 0.85), p(-0.62, 0.85)];
+            fill_poly(&pail, c);
+            stroke(p(-0.75, -0.35), p(-0.1, -1.0), 1.4, c);
+            stroke(p(-0.1, -1.0), p(0.55, -0.35), 1.4, c);
+            fill_poly(&teardrop(cx + s * 0.95, cy + s * 0.6, s * 0.28, s * 0.6, 0.0), c);
+        }
+        Icon::Round => ring(cx, cy, s * 0.85, th, c),
+        Icon::Square => rrect_lines(cx - s * 0.8, cy - s * 0.8, s * 1.6, s * 1.6, 1.0, th, c),
+        Icon::Erase => {
+            // An eraser, half dark.
+            let p = |x: f32, y: f32| rot(vec2(cx + x * s, cy + y * s), vec2(cx, cy), -PI * 0.25);
+            fill_poly(&[p(-1.0, -0.45), p(0.0, -0.45), p(0.0, 0.45), p(-1.0, 0.45)], c);
+            let o = [p(-1.0, -0.45), p(1.0, -0.45), p(1.0, 0.45), p(-1.0, 0.45)];
+            for k in 0..4 {
+                stroke(o[k], o[(k + 1) % 4], 1.4, c);
+            }
+            stroke(vec2(cx - s * 0.2, cy + s * 1.05), vec2(cx + s, cy + s * 1.05), 1.2, c);
+        }
+        Icon::Heat => {
+            // The sun: a disc with rays.
+            disc(cx, cy, s * 0.42, c);
+            for k in 0..8 {
+                let a = k as f32 * TAU / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                stroke(vec2(cx, cy) + d * s * 0.68, vec2(cx, cy) + d * s * 0.98, 1.5, c);
+            }
+        }
+        Icon::Cool => {
+            // A snowflake.
+            for k in 0..3 {
+                let a = k as f32 * PI / 3.0 + PI / 2.0;
+                let d = vec2(a.cos(), a.sin());
+                stroke(vec2(cx, cy) - d * s, vec2(cx, cy) + d * s, 1.5, c);
+                for sgn in [-1.0, 1.0] {
+                    let e = vec2(cx, cy) + d * s * 0.6 * sgn;
+                    let n = vec2(-d.y, d.x);
+                    stroke(e, e + (d * sgn * 0.5 + n * 0.5) * s * 0.55, 1.2, c);
+                    stroke(e, e + (d * sgn * 0.5 - n * 0.5) * s * 0.55, 1.2, c);
+                }
+            }
+        }
+        Icon::Menu => {
+            for k in -1..=1 {
+                let y = cy + k as f32 * s * 0.6;
+                stroke(vec2(cx - s * 0.8, y), vec2(cx + s * 0.8, y), th, c);
+            }
+        }
+        Icon::Arrow(d) => {
+            let (dx, dy) = forge_sim::devices::DIRS[d as usize];
+            let d = vec2(dx as f32, dy as f32);
+            let n = vec2(-d.y, d.x);
+            let tip = vec2(cx, cy) + d * s * 0.9;
+            stroke(vec2(cx, cy) - d * s * 0.9, tip, th, c);
+            stroke(tip, tip - d * s * 0.6 + n * s * 0.55, th, c);
+            stroke(tip, tip - d * s * 0.6 - n * s * 0.55, th, c);
+        }
+        Icon::Group(g) => match g {
+            Group::Solids => {
+                // A little wall of bricks.
+                let (bw, bh) = (s * 0.95, s * 0.62);
+                for (x, y) in [(-1.0, 0.5), (0.0, 0.5), (-0.5, -0.5)] {
+                    rrect(cx + x * (bw + 1.5) - 0.75 + (bw + 1.5) * 0.0, cy + y * (bh + 1.5) - bh * 0.5 + 1.0, bw, bh, 1.5, c);
+                }
+                let _ = bg;
+            }
+            Group::Metals => {
+                // An ingot: a trapezoid with its top face lighter.
+                let top = [vec2(cx - s * 0.6, cy - s * 0.45), vec2(cx + s * 0.6, cy - s * 0.45), vec2(cx + s * 0.4, cy - s * 0.05), vec2(cx - s * 0.4, cy - s * 0.05)];
+                let body = [vec2(cx - s, cy + s * 0.55), vec2(cx - s * 0.6, cy - s * 0.45), vec2(cx + s * 0.6, cy - s * 0.45), vec2(cx + s, cy + s * 0.55)];
+                fill_poly(&body, c);
+                fill_poly(&top, Color::new(c.r * 0.6 + bg.r * 0.4, c.g * 0.6 + bg.g * 0.4, c.b * 0.6 + bg.b * 0.4, 1.0));
+            }
+            Group::Liquids => fill_poly(&teardrop(cx, cy + s * 0.35, s * 0.62, s * 1.35, 0.0), c),
+            Group::Gases => {
+                // A cloud.
+                disc(cx - s * 0.45, cy + s * 0.2, s * 0.42, c);
+                disc(cx + s * 0.1, cy - s * 0.1, s * 0.55, c);
+                disc(cx + s * 0.62, cy + s * 0.25, s * 0.36, c);
+                rrect(cx - s * 0.9, cy + s * 0.1, s * 1.85, s * 0.52, s * 0.26, c);
+            }
+            Group::Fuels => {
+                // A flame with a hollow core.
+                fill_poly(&teardrop(cx, cy + s * 0.4, s * 0.7, s * 1.5, s * 0.2), c);
+                fill_poly(&teardrop(cx, cy + s * 0.62, s * 0.32, s * 0.75, -s * 0.05), bg);
+            }
+            Group::Devices => {
+                // A cog.
+                for k in 0..8 {
+                    let a = k as f32 * TAU / 8.0;
+                    let d = vec2(a.cos(), a.sin());
+                    stroke(vec2(cx, cy) + d * s * 0.5, vec2(cx, cy) + d * s * 0.85, 3.2, c);
+                }
+                disc(cx, cy, s * 0.68, c);
+                disc(cx, cy, s * 0.28, bg);
+            }
+            Group::Hidden => {}
+        },
+    }
+}
+
+fn rot(p: Vec2, o: Vec2, a: f32) -> Vec2 {
+    let (s, c) = a.sin_cos();
+    let d = p - o;
+    o + vec2(d.x * c - d.y * s, d.x * s + d.y * c)
+}
+
+// ---------------------------------------------------------------- widgets
 
 struct Ctx<'a> {
     gui: &'a mut Gui,
@@ -193,10 +437,10 @@ impl Ctx<'_> {
         }
     }
 
-    fn boxed(&self, r: Rect, on: bool) {
+    fn fill_for(&self, r: Rect, on: bool) -> Color {
         let hov = self.hover(r);
         let held = hov && self.down && self.press_at.is_some_and(|p| r.contains(p));
-        let c = if held {
+        if held {
             col::PRESS
         } else if on {
             col::ON
@@ -204,11 +448,11 @@ impl Ctx<'_> {
             col::HOVER
         } else {
             col::WIDGET
-        };
-        draw_rectangle(r.x, r.y, r.w, r.h, c);
-        if on {
-            draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, col::ACCENT);
         }
+    }
+
+    fn boxed(&self, r: Rect, on: bool) {
+        rrect(r.x, r.y, r.w, r.h, 3.0, self.fill_for(r, on));
     }
 
     fn chip(&mut self, r: Rect, label: &str, on: bool) -> bool {
@@ -219,9 +463,14 @@ impl Ctx<'_> {
         self.click(r)
     }
 
+    /// An icon button; no box unless hovered or on.
     fn icon(&mut self, r: Rect, ic: Icon, on: bool) -> bool {
-        self.boxed(r, on);
-        draw_icon(r, ic, if on { WHITE } else { col::TEXT });
+        let hov = self.hover(r);
+        let bg = if on || hov || (self.down && hov) { self.fill_for(r, on) } else { col::PANEL };
+        if bg != col::PANEL {
+            rrect(r.x, r.y, r.w, r.h, 5.0, bg);
+        }
+        draw_icon(r, ic, if on { WHITE } else if hov { col::TEXT } else { col::DIM }, bg);
         self.click(r)
     }
 
@@ -242,32 +491,27 @@ impl Ctx<'_> {
 
     /// Label on the left, chips on the right.
     fn labelled_chips(&mut self, label: &str, labels: &[&str], on: usize) -> Option<usize> {
-        let lw = 62.0;
-        self.text(label, self.x, self.y + 4.0, FS_S, col::DIM);
+        let lw = 84.0;
+        self.text(label, self.x, self.y + 4.0, FS_S + 1.0, col::DIM);
         let (x, w) = (self.x, self.w);
         self.x += lw;
         self.w -= lw;
-        let r = self.chips(labels, Some(on), labels.len(), 18.0);
+        let r = self.chips(labels, Some(on), labels.len().min(3), 20.0);
         self.x = x;
         self.w = w;
+        self.y += 3.0;
         r
-    }
-
-    fn sep(&mut self) {
-        self.y += 4.0;
-        draw_line(self.x, self.y, self.x + self.w, self.y, 1.0, col::EDGE);
-        self.y += 6.0;
     }
 
     /// A compact slider: label and value on one line, a thin track under.
     fn slider(&mut self, label: &str, v: &mut f32, lo: f32, hi: f32, log: bool, fmt: impl Fn(f32) -> String) -> bool {
         let id = self.id();
-        self.text(label, self.x, self.y, FS_S, col::DIM);
+        self.text(label, self.x, self.y, FS_S + 1.0, col::DIM);
         let vs = fmt(*v);
-        let vw = self.tw(&vs, FS_S);
-        self.text(&vs, self.x + self.w - vw, self.y, FS_S, col::TEXT);
-        let track = Rect::new(self.x, self.y + 15.0, self.w, 4.0);
-        let hit = Rect::new(self.x, self.y + 9.0, self.w, 16.0);
+        let vw = self.tw(&vs, FS_S + 1.0);
+        self.text(&vs, self.x + self.w - vw, self.y, FS_S + 1.0, col::TEXT);
+        let track = Rect::new(self.x, self.y + 17.0, self.w, 4.0);
+        let hit = Rect::new(self.x, self.y + 10.0, self.w, 18.0);
         let to_f = |v: f32| if log { (v / lo).ln() / (hi / lo).ln() } else { (v - lo) / (hi - lo) };
         let from_f = |f: f32| if log { lo * (hi / lo).powf(f) } else { lo + (hi - lo) * f };
         if self.pressed && self.hover(hit) {
@@ -281,118 +525,30 @@ impl Ctx<'_> {
             *v = nv;
         }
         let f = to_f(*v).clamp(0.0, 1.0);
-        draw_rectangle(track.x, track.y, track.w, track.h, col::TRACK);
-        draw_rectangle(track.x, track.y, track.w * f, track.h, col::ON);
+        rrect(track.x, track.y, track.w, track.h, 2.0, col::TRACK);
+        if track.w * f >= 4.0 {
+            rrect(track.x, track.y, track.w * f, track.h, 2.0, col::ON);
+        }
         let held = self.active == Some(id);
-        draw_circle(track.x + track.w * f, track.y + 2.0, if held || self.hover(hit) { 5.5 } else { 4.5 }, if held { WHITE } else { col::ACCENT });
-        self.y += 27.0;
+        disc(track.x + track.w * f, track.y + 2.0, if held || self.hover(hit) { 6.0 } else { 5.0 }, if held { WHITE } else { col::ACCENT });
+        self.y += 31.0;
         changed
     }
 
     fn toggle(&mut self, label: &str, v: &mut bool) -> bool {
-        let r = Rect::new(self.x, self.y, self.w, 17.0);
-        let b = Rect::new(r.x, r.y + 2.0, 13.0, 13.0);
+        let r = Rect::new(self.x, self.y, self.w, 18.0);
         let hov = self.hover(r);
-        draw_rectangle(b.x, b.y, b.w, b.h, if *v { col::ON } else if hov { col::HOVER } else { col::WIDGET });
-        if *v {
-            draw_line(b.x + 3.0, b.y + 7.0, b.x + 5.5, b.y + 10.0, 1.6, WHITE);
-            draw_line(b.x + 5.5, b.y + 10.0, b.x + 10.0, b.y + 3.5, 1.6, WHITE);
-        }
-        self.text(label, b.x + 19.0, r.y + 2.0, FS_S + 1.0, if hov { WHITE } else { col::TEXT });
-        self.y += 20.0;
+        // A small switch.
+        let (sx, sy) = (r.x, r.y + 3.0);
+        rrect(sx, sy, 24.0, 12.0, 6.0, if *v { col::ON } else if hov { col::HOVER } else { col::WIDGET });
+        disc(if *v { sx + 18.0 } else { sx + 6.0 }, sy + 6.0, 4.5, if *v { WHITE } else { col::DIM });
+        self.text(label, sx + 32.0, r.y + 2.0, FS_S + 1.0, if hov { WHITE } else { col::TEXT });
+        self.y += 22.0;
         if self.click(r) {
             *v = !*v;
             return true;
         }
         false
-    }
-
-    /// A fold-out section header; returns whether it's open.
-    fn fold(&mut self, title: &str, summary: &str, open: &mut bool) -> bool {
-        let r = Rect::new(self.x - 2.0, self.y, self.w + 4.0, 20.0);
-        let hov = self.hover(r);
-        if hov {
-            draw_rectangle(r.x, r.y, r.w, r.h, col::HOVER);
-        }
-        let ax = self.x + 4.0;
-        let ay = self.y + 10.0;
-        if *open {
-            draw_triangle(vec2(ax - 4.0, ay - 2.0), vec2(ax + 4.0, ay - 2.0), vec2(ax, ay + 3.0), col::DIM);
-        } else {
-            draw_triangle(vec2(ax - 2.0, ay - 4.0), vec2(ax - 2.0, ay + 4.0), vec2(ax + 3.0, ay), col::DIM);
-        }
-        self.text(title, self.x + 14.0, self.y + 3.0, FS, col::TEXT);
-        if !*open && !summary.is_empty() {
-            let tx = self.x + 14.0 + self.tw(title, FS) + 8.0;
-            let (s, _) = self.gui.fit(summary, self.x + self.w - tx, FS_S);
-            self.text(&s, tx, self.y + 5.0, FS_S, col::FAINT);
-        }
-        if self.click(r) {
-            *open = !*open;
-        }
-        self.y += 24.0;
-        *open
-    }
-}
-
-fn draw_icon(r: Rect, ic: Icon, c: Color) {
-    let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
-    let s = r.h.min(r.w) * 0.32;
-    let arc = |dir: f32| {
-        // A curved arrow (undo: dir = 1, redo: -1).
-        let n = 10;
-        let pt = |a: f32| vec2(cx - dir * s * 0.9 * a.cos(), cy + s * 0.35 - s * 0.9 * a.sin());
-        let pi = std::f32::consts::PI;
-        for k in 0..n {
-            let (a0, a1) = (pi * (0.0 + 0.85 * k as f32 / n as f32), pi * (0.0 + 0.85 * (k + 1) as f32 / n as f32));
-            let (p, q) = (pt(a0), pt(a1));
-            draw_line(p.x, p.y, q.x, q.y, 1.6, c);
-        }
-        // Arrowhead at the start (pointing down-left for undo).
-        let tip = pt(0.0) + vec2(0.0, 2.5);
-        draw_triangle(tip, tip + vec2(-dir * 3.5, -4.5), tip + vec2(dir * 3.5, -4.5), c);
-    };
-    match ic {
-        Icon::Pause => {
-            draw_rectangle(cx - s * 0.7, cy - s, s * 0.5, s * 2.0, c);
-            draw_rectangle(cx + s * 0.2, cy - s, s * 0.5, s * 2.0, c);
-        }
-        Icon::Play => draw_triangle(vec2(cx - s * 0.6, cy - s), vec2(cx - s * 0.6, cy + s), vec2(cx + s, cy), c),
-        Icon::Step => {
-            draw_triangle(vec2(cx - s, cy - s), vec2(cx - s, cy + s), vec2(cx + s * 0.4, cy), c);
-            draw_rectangle(cx + s * 0.5, cy - s, s * 0.4, s * 2.0, c);
-        }
-        Icon::Undo => arc(1.0),
-        Icon::Redo => arc(-1.0),
-        Icon::Clear => {
-            draw_line(cx - s * 0.8, cy - s * 0.8, cx + s * 0.8, cy + s * 0.8, 1.8, c);
-            draw_line(cx + s * 0.8, cy - s * 0.8, cx - s * 0.8, cy + s * 0.8, 1.8, c);
-        }
-        Icon::Brush => {
-            draw_circle(cx - s * 0.3, cy + s * 0.3, s * 0.55, c);
-            draw_line(cx - s * 0.1, cy + s * 0.1, cx + s, cy - s, 2.0, c);
-        }
-        Icon::Line => {
-            draw_line(cx - s, cy + s, cx + s, cy - s, 2.0, c);
-            draw_circle(cx - s, cy + s, 2.2, c);
-            draw_circle(cx + s, cy - s, 2.2, c);
-        }
-        Icon::Rect => draw_rectangle(cx - s, cy - s * 0.8, s * 2.0, s * 1.6, c),
-        Icon::Fill => {
-            // A paint drop.
-            draw_circle(cx, cy + s * 0.35, s * 0.65, c);
-            draw_triangle(vec2(cx - s * 0.6, cy + s * 0.15), vec2(cx + s * 0.6, cy + s * 0.15), vec2(cx, cy - s), c);
-        }
-        Icon::Round => draw_circle_lines(cx, cy, s * 0.8, 1.5, c),
-        Icon::Square => draw_rectangle_lines(cx - s * 0.75, cy - s * 0.75, s * 1.5, s * 1.5, 1.5, c),
-        Icon::Arrow(d) => {
-            let (dx, dy) = forge_sim::devices::DIRS[d as usize];
-            let (dx, dy) = (dx as f32, dy as f32);
-            let (px, py) = (-dy, dx);
-            let tip = vec2(cx + dx * s, cy + dy * s);
-            draw_line(cx - dx * s, cy - dy * s, tip.x - dx * 3.0, tip.y - dy * 3.0, 2.0, c);
-            draw_triangle(tip, vec2(tip.x - dx * s * 0.8 + px * s * 0.6, tip.y - dy * s * 0.8 + py * s * 0.6), vec2(tip.x - dx * s * 0.8 - px * s * 0.6, tip.y - dy * s * 0.8 - py * s * 0.6), c);
-        }
     }
 }
 
@@ -402,7 +558,7 @@ fn material_tip(m: Mat, app: &App) -> Vec<String> {
     if !x.desc.is_empty() {
         v.push(x.desc.to_string());
     }
-    if x.device.is_none() {
+    if x.device.is_none() && m != mat::FIRE {
         let mut nums = vec![format!("{:.0} kg/m³", x.rho), format!("{} W/m·K", fmt_num(x.k))];
         if let Some(u) = x.up {
             nums.push(format!("→ {} at {}", mat::get(u.to).name.to_lowercase(), app.fmt_t(u.t)));
@@ -410,7 +566,11 @@ fn material_tip(m: Mat, app: &App) -> Vec<String> {
             nums.push(format!("→ {} below {}", mat::get(d.to).name.to_lowercase(), app.fmt_t(d.t)));
         }
         if let Some(b) = x.burn {
-            nums.push(format!("burns above {}", app.fmt_t(b.ignite)));
+            if b.flash < b.ignite - 1.0 {
+                nums.push(format!("lights at {} with a flame, {} alone", app.fmt_t(b.flash), app.fmt_t(b.ignite)));
+            } else {
+                nums.push(format!("burns above {}", app.fmt_t(b.ignite)));
+            }
         }
         v.push(nums.join(" · "));
     }
@@ -421,260 +581,84 @@ fn fmt_num(x: f32) -> String {
     if x >= 10.0 { format!("{:.0}", x) } else { format!("{:.2}", x).trim_end_matches('0').trim_end_matches('.').to_string() }
 }
 
-// -------------------------------------------------------------------- panel
+fn rgb(k: [u8; 3]) -> Color {
+    Color::from_rgba(k[0], k[1], k[2], 255)
+}
+
+// ---------------------------------------------------------------- layout
+
+/// Where a category's icon sits in the column.
+fn group_y(g: usize) -> f32 {
+    TOOLS_END + g as f32 * (BTN + 4.0)
+}
+
+/// Tools: material swatch, 4 shapes + round/square, erase/heat/cool.
+const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 5.0 * (BTN + 2.0) + 8.0 + 3.0 * (BTN + 2.0) + 10.0;
+
+/// How tall the options under a category's list are.
+fn options_h(app: &App, g: Group) -> f32 {
+    match g {
+        Group::Metals => 26.0,
+        Group::Devices => match app.material {
+            mat::HEATER | mat::COOLER => 38.0,
+            mat::FAN | mat::PUMP => 34.0,
+            mat::SPAWNER => 22.0,
+            _ => 0.0,
+        },
+        _ => 0.0,
+    }
+}
+
+fn fly_rect(app: &App, gk: usize) -> Rect {
+    let g = mat::GROUPS[gk].0;
+    let n = mat::in_group(g).len() as f32;
+    let h = 26.0 + n * ROW + 6.0 + options_h(app, g);
+    let y = group_y(gk).min(screen_height() - h - 6.0).max(4.0);
+    Rect::new(screen_width() - PANEL_W - FLY_W - 4.0, y, FLY_W, h)
+}
+
+// ---------------------------------------------------------------- frame
 
 pub fn draw(gui: &mut Gui, w: &mut World, app: &mut App, fps: f32) -> Actions {
     let mut act = Actions::default();
-    let r = area();
-    draw_rectangle(r.x, r.y, r.w, r.h, col::PANEL);
-    draw_line(r.x, 0.0, r.x, r.h, 1.0, col::EDGE);
     let mouse: Vec2 = mouse_position().into();
-    if is_mouse_button_pressed(MouseButton::Left) {
+    let pressed = is_mouse_button_pressed(MouseButton::Left);
+    if pressed {
         app.press_at = Some(mouse);
     }
-    let over = r.contains(mouse);
-    let wheel = mouse_wheel().1;
-    if over && wheel != 0.0 {
-        app.scroll = (app.scroll - wheel.signum() * 40.0).max(0.0);
+    // A press anywhere else closes an open list.
+    if (pressed || is_mouse_button_pressed(MouseButton::Right))
+        && let Some(g) = app.open
+        && !fly_rect(app, g).contains(mouse)
+        && !area().contains(mouse)
+    {
+        app.open = None;
     }
     let mut c = Ctx {
         gui,
-        x: r.x + PAD,
-        y: PAD - app.scroll,
-        w: r.w - 2.0 * PAD,
-        mouse,
-        pressed: is_mouse_button_pressed(MouseButton::Left),
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        mouse: if app.menu { vec2(-1e4, -1e4) } else { mouse },
+        pressed,
         down: is_mouse_button_down(MouseButton::Left),
         released: is_mouse_button_released(MouseButton::Left),
         press_at: app.press_at,
         active: app.active,
         next_id: 0,
         tip: None,
-        clip: r,
+        clip: Rect::new(0.0, 0.0, screen_width(), screen_height()),
     };
 
-    // ---- Header: name, timing ----
-    c.text("FORGE", c.x, c.y, FS + 1.0, col::ACCENT);
-    let t = format!("{:.0} fps · {:.1} ms", fps, app.step_ms);
-    let tw = c.tw(&t, FS_S);
-    c.text(&t, c.x + c.w - tw, c.y + 2.0, FS_S, col::FAINT);
-    c.y += 22.0;
-
-    // ---- Run controls ----
-    let b = 26.0;
-    let row = c.y;
-    let mut x = c.x;
-    let mut ib = |c: &mut Ctx, ic: Icon, on: bool, tip: &str| {
-        let r = Rect::new(x, row, b, 22.0);
-        x += b + GAP;
-        let hit = c.icon(r, ic, on);
-        c.tip(r, &[tip]);
-        hit
-    };
-    if ib(&mut c, if app.paused { Icon::Play } else { Icon::Pause }, app.paused, if app.paused { "Run  (Space)" } else { "Pause  (Space)" }) {
-        app.paused = !app.paused;
+    status(&mut c, w, app, fps);
+    column(&mut c, app, &mut act);
+    if let Some(g) = app.open {
+        flyout(&mut c, app, g);
     }
-    if ib(&mut c, Icon::Step, false, "One step  (.)") {
-        app.step_once = true;
-        app.paused = true;
+    if app.menu {
+        c.mouse = mouse;
+        menu(&mut c, w, app, &mut act);
     }
-    if ib(&mut c, Icon::Undo, false, "Undo  (Ctrl+Z)") {
-        act.undo = true;
-    }
-    if ib(&mut c, Icon::Redo, false, "Redo  (Ctrl+Y)") {
-        act.redo = true;
-    }
-    if ib(&mut c, Icon::Clear, false, "Clear everything") {
-        act.clear = true;
-    }
-    let sr = Rect::new(x, row, c.x + c.w - x, 22.0);
-    let speeds = [0.25, 0.5, 1.0, 2.0, 4.0];
-    if c.chip(sr, &format!("×{}", app.speed), false) {
-        let k = speeds.iter().position(|&s| s == app.speed).unwrap_or(2);
-        app.speed = speeds[(k + 1) % speeds.len()];
-    }
-    c.tip(sr, &["Speed: click to change  ([ ])"]);
-    c.y += 22.0;
-    c.sep();
-
-    // ---- Drawing tools ----
-    let row = c.y;
-    let shapes = [(Shape::Brush, Icon::Brush, "Brush  (B)"), (Shape::Line, Icon::Line, "Line  (L)"), (Shape::Rect, Icon::Rect, "Box  (R)"), (Shape::Fill, Icon::Fill, "Fill an area  (F)")];
-    let bw = (c.w - 5.0 * GAP - 8.0) / 6.0;
-    for (k, (s, ic, tip)) in shapes.iter().enumerate() {
-        let r = Rect::new(c.x + k as f32 * (bw + GAP), row, bw, 24.0);
-        if c.icon(r, *ic, app.shape == *s) {
-            app.shape = *s;
-        }
-        c.tip(r, &[tip]);
-    }
-    for (k, (sq, ic, tip)) in [(false, Icon::Round, "Round brush"), (true, Icon::Square, "Square brush")].iter().enumerate() {
-        let r = Rect::new(c.x + 8.0 + (4 + k) as f32 * (bw + GAP), row, bw, 24.0);
-        if c.icon(r, *ic, app.square == *sq) {
-            app.square = *sq;
-        }
-        c.tip(r, &[tip]);
-    }
-    c.y += 24.0 + 6.0;
-    let mut d = app.brush * 2.0 * mat::DX * 100.0;
-    if c.slider("Size", &mut d, 0.5, 40.0, true, |v| format!("{:.1} cm", v)) {
-        app.brush = (d / (2.0 * mat::DX * 100.0)).max(0.5);
-    }
-    let modes = ["Paint", "Erase", "Heat", "Cool"];
-    let all = [Mode::Paint, Mode::Erase, Mode::Heat, Mode::Cool];
-    if let Some(k) = c.chips(&modes, all.iter().position(|&m| m == app.mode), 4, 20.0) {
-        app.mode = all[k];
-    }
-    if matches!(app.mode, Mode::Heat | Mode::Cool) {
-        c.slider("Rate", &mut app.heat_rate, 20.0, 5000.0, true, |v| format!("{:.0} °/s", v));
-    } else {
-        c.toggle("Paint over things", &mut app.replace);
-    }
-    c.sep();
-
-    // ---- Palette ----
-    let names: Vec<&str> = mat::GROUPS.iter().map(|g| g.1).collect();
-    if let Some(k) = c.chips(&names, Some(app.group), 3, 19.0) {
-        app.group = k;
-    }
-    c.y += 3.0;
-    let group = mat::GROUPS[app.group].0;
-    let mats = mat::in_group(group);
-    let cw = (c.w - GAP) / 2.0;
-    for (k, &m) in mats.iter().enumerate() {
-        let r = Rect::new(c.x + (k % 2) as f32 * (cw + GAP), c.y + (k / 2) as f32 * 21.0, cw, 18.0);
-        let on = app.material == m && app.mode == Mode::Paint;
-        c.boxed(r, on);
-        let shown = if app.molten && group == Group::Metals { mat::molten_of(m) } else { m };
-        let k3 = mat::get(shown).color;
-        draw_rectangle(r.x + 3.0, r.y + 3.0, 12.0, r.h - 6.0, Color::from_rgba(k3[0], k3[1], k3[2], 255));
-        draw_rectangle_lines(r.x + 3.0, r.y + 3.0, 12.0, r.h - 6.0, 1.0, Color::new(1.0, 1.0, 1.0, 0.18));
-        let (t, _) = c.gui.fit(mat::get(m).name, r.w - 22.0, FS_S + 1.0);
-        c.text(&t, r.x + 20.0, r.y + 2.0, FS_S + 1.0, if on { WHITE } else { col::TEXT });
-        if c.click(r) {
-            app.material = m;
-            app.mode = Mode::Paint;
-        }
-        if c.hover(r) && !c.down {
-            c.tip = Some(material_tip(shown, app));
-        }
-    }
-    c.y += mats.len().div_ceil(2) as f32 * 21.0 + 2.0;
-
-    // ---- Options for what's picked ----
-    if group == Group::Metals {
-        c.toggle("Molten", &mut app.molten);
-    }
-    if app.mode == Mode::Paint {
-        let celsius = app.celsius;
-        let ft = move |v: f32| if celsius { format!("{:.0} °C", v - 273.15) } else { format!("{v:.0} K") };
-        match app.material {
-            mat::HEATER => {
-                c.slider("Holds", &mut app.heater_t, 300.0, 3500.0, false, ft);
-            }
-            mat::COOLER => {
-                c.slider("Holds", &mut app.cooler_t, 4.0, 290.0, false, ft);
-            }
-            mat::FAN | mat::PUMP => {
-                c.text("Direction", c.x, c.y + 5.0, FS_S, col::DIM);
-                let row = c.y;
-                for d in 0..4u8 {
-                    let r = Rect::new(c.x + 62.0 + d as f32 * 28.0, row, 25.0, 22.0);
-                    if c.icon(r, Icon::Arrow(d), app.dir == d) {
-                        app.dir = d;
-                    }
-                }
-                c.y += 26.0;
-            }
-            mat::SPAWNER => {
-                c.text("Touch it with a material to set it", c.x, c.y, FS_S, col::FAINT);
-                c.y += 16.0;
-            }
-            _ => {}
-        }
-    }
-    c.sep();
-
-    // ---- View ----
-    let views: Vec<&str> = View::ALL.iter().map(|v| v.name()).collect();
-    let (x0, w0) = (c.x, c.w);
-    c.w -= 34.0;
-    let vy = c.y;
-    if let Some(k) = c.chips(&views, View::ALL.iter().position(|&v| v == app.view), 4, 19.0) {
-        app.view = View::ALL[k];
-    }
-    let ur = Rect::new(x0 + w0 - 31.0, vy, 31.0, 19.0);
-    if c.chip(ur, if app.celsius { "°C" } else { "K" }, false) {
-        app.celsius = !app.celsius;
-    }
-    c.tip(ur, &["Celsius or kelvin"]);
-    c.x = x0;
-    c.w = w0;
-    c.y += 4.0;
-
-    // ---- World settings ----
-    let s = &w.settings;
-    let summary = format!(
-        "{} · {} · {}",
-        s.atmosphere.name(),
-        app.fmt_t(s.ambient),
-        match s.gravity {
-            Gravity::Vertical => "gravity ↓",
-            Gravity::Radial => "radial",
-            Gravity::Off => "no gravity",
-        }
-    );
-    if c.fold("World", &summary, &mut app.world_open) {
-        let g = Gravity::ALL.iter().position(|&g| g == w.settings.gravity).unwrap_or(0);
-        if let Some(k) = c.labelled_chips("Gravity", &["Down", "Radial", "Off"], g) {
-            w.settings.gravity = Gravity::ALL[k];
-        }
-        let e = Edges::ALL.iter().position(|&e| e == w.settings.edges).unwrap_or(0);
-        if let Some(k) = c.labelled_chips("Edges", &["Void", "Solid", "Wrap"], e) {
-            w.settings.edges = Edges::ALL[k];
-        }
-        c.text("Atmosphere", c.x, c.y, FS_S, col::DIM);
-        c.y += 15.0;
-        let at = Atmosphere::ALL.iter().position(|&a| a == w.settings.atmosphere).unwrap_or(0);
-        let y0 = c.y;
-        if let Some(k) = c.chips(&["Air", "Oxygen", "Nitrogen", "Argon", "CO₂", "Vacuum"], Some(at), 3, 18.0)
-            && k != at
-        {
-            act.atmosphere = Some(Atmosphere::ALL[k]);
-        }
-        let bw = (c.w - 2.0 * GAP) / 3.0;
-        for (k, a) in Atmosphere::ALL.iter().enumerate() {
-            let r = Rect::new(c.x + (k % 3) as f32 * (bw + GAP), y0 + (k / 3) as f32 * 21.0, bw, 18.0);
-            c.tip(r, &[a.name(), a.desc()]);
-        }
-        c.y += 3.0;
-        let celsius = app.celsius;
-        c.slider("Ambient", &mut w.settings.ambient, 3.0, 1273.0, false, |v| if celsius { format!("{:.0} °C", v - 273.15) } else { format!("{v:.0} K") });
-        c.toggle("Gas carries heat", &mut w.settings.gas_heat);
-        c.toggle("Thermal radiation", &mut w.settings.radiation);
-        c.slider("Heat speed", &mut w.settings.heat_speed, 1.0, 200.0, true, |v| format!("×{v:.0}"));
-        let r = Rect::new(c.x, c.y, c.w, 19.0);
-        if c.chip(r, "Everything to ambient temperature", false) {
-            act.reset_temps = true;
-        }
-        c.y += 25.0;
-    }
-
-    // ---- Scenes ----
-    if c.fold("Scenes", "", &mut app.scenes_open) {
-        for (k, (name, desc)) in scenes::SCENES.iter().enumerate() {
-            let r = Rect::new(c.x, c.y, c.w, 19.0);
-            if c.chip(r, name, false) {
-                act.scene = Some(k);
-            }
-            c.tip(r, &[name, desc]);
-            c.y += 22.0;
-        }
-    }
-
-    // Keep the scroll in range.
-    let content = c.y + app.scroll;
-    app.scroll = app.scroll.min((content - r.h + PAD).max(0.0));
 
     // Hand back the widget state.
     if c.released {
@@ -688,4 +672,438 @@ pub fn draw(gui: &mut Gui, w: &mut World, app: &mut App, fps: f32) -> Actions {
         gui.tooltip = Some(t);
     }
     act
+}
+
+/// One line at the top left: what you're drawing with, and how things run.
+fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
+    let what = match app.mode {
+        Mode::Paint => mat::get(app.paint_material()).name.to_string(),
+        Mode::Erase => "Erase".into(),
+        Mode::Heat => "Heat".into(),
+        Mode::Cool => "Cool".into(),
+    };
+    let shape = match app.shape {
+        Shape::Brush => "brush",
+        Shape::Line => "line",
+        Shape::Rect => "box",
+        Shape::Fill => "fill",
+    };
+    let mut parts = vec![what];
+    if app.shape == Shape::Fill || app.shape == Shape::Rect {
+        parts.push(shape.into());
+    } else {
+        parts.push(format!("{shape} {:.1} cm", app.brush * 2.0 * mat::DX * 100.0));
+    }
+    let s = &w.settings;
+    parts.push(format!("{} {}", s.atmosphere.name(), app.fmt_t(s.ambient)));
+    if app.speed != 1.0 {
+        parts.push(format!("×{}", app.speed));
+    }
+    if app.show_fps {
+        parts.push(format!("{fps:.0} fps · {:.1} ms", app.step_ms));
+    }
+    let line = parts.join("  ·  ");
+    let x = 8.0;
+    let sw = if app.mode == Mode::Paint { 14.0 } else { 0.0 };
+    let tw = c.tw(&line, FS_S + 1.0);
+    let wbox = tw + sw + 14.0 + if app.paused { 56.0 } else { 0.0 };
+    rrect(x, 6.0, wbox, 20.0, 4.0, Color::new(0.04, 0.045, 0.06, 0.78));
+    if sw > 0.0 {
+        let k = rgb(mat::get(app.paint_material()).color);
+        rrect(x + 6.0, 11.0, 10.0, 10.0, 2.0, k);
+    }
+    c.text(&line, x + 7.0 + sw, 9.0, FS_S + 1.0, col::TEXT);
+    if app.paused {
+        c.text("paused", x + 14.0 + sw + tw + 6.0, 9.0, FS_S + 1.0, col::WARN);
+    }
+}
+
+fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
+    let r = area();
+    draw_rectangle(r.x, r.y, r.w, r.h, col::PANEL);
+    draw_line(r.x, 0.0, r.x, r.h, 1.0, col::EDGE);
+    let x = r.x + (PANEL_W - BTN) * 0.5;
+    let mut y = 6.0;
+
+    // What's picked.
+    let sw = Rect::new(x + 1.0, y, BTN - 2.0, 30.0);
+    let k = rgb(mat::get(app.paint_material()).color);
+    rrect(sw.x, sw.y, sw.w, sw.h, 5.0, k);
+    rrect_lines(sw.x, sw.y, sw.w, sw.h, 5.0, 1.0, Color::new(1.0, 1.0, 1.0, if c.hover(sw) { 0.5 } else { 0.18 }));
+    if app.mode != Mode::Paint {
+        let ic = match app.mode {
+            Mode::Erase => Icon::Erase,
+            Mode::Heat => Icon::Heat,
+            _ => Icon::Cool,
+        };
+        rrect(sw.x, sw.y, sw.w, sw.h, 5.0, Color::new(0.07, 0.075, 0.1, 0.85));
+        draw_icon(sw, ic, WHITE, col::PANEL);
+    }
+    if c.click(sw) {
+        app.mode = Mode::Paint;
+    }
+    let tip = if app.mode == Mode::Paint { material_tip(app.paint_material(), app) } else { vec!["Click to paint again".into()] };
+    if c.hover(sw) && !c.down {
+        c.tip = Some(tip);
+    }
+    y += 30.0 + 8.0;
+
+    let mut btn = |c: &mut Ctx, ic: Icon, on: bool, tip: &str| {
+        let r = Rect::new(x, y, BTN, BTN);
+        y += BTN + 2.0;
+        let hit = c.icon(r, ic, on);
+        c.tip(r, &[tip]);
+        hit
+    };
+    for (s, ic, tip) in [(Shape::Brush, Icon::Brush, "Brush  B"), (Shape::Line, Icon::Line, "Line  L   (Shift: straight)"), (Shape::Rect, Icon::Rect, "Box  R"), (Shape::Fill, Icon::Fill, "Fill  F")] {
+        if btn(c, ic, app.shape == s, tip) {
+            app.shape = s;
+        }
+    }
+    if btn(c, if app.square { Icon::Square } else { Icon::Round }, false, if app.square { "Square brush  Q" } else { "Round brush  Q" }) {
+        app.square = !app.square;
+    }
+    let sep = |y: f32| draw_line(r.x + 9.0, y, r.x + r.w - 9.0, y, 1.0, col::EDGE);
+    sep(y + 3.0);
+    y += 8.0;
+    let mut btn = |c: &mut Ctx, ic: Icon, on: bool, tip: &str| {
+        let r = Rect::new(x, y, BTN, BTN);
+        y += BTN + 2.0;
+        let hit = c.icon(r, ic, on);
+        c.tip(r, &[tip]);
+        hit
+    };
+    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C")] {
+        if btn(c, ic, app.mode == m, tip) {
+            app.mode = if app.mode == m { Mode::Paint } else { m };
+        }
+    }
+    sep(y + 3.0);
+
+    // Material categories.
+    for (k, (g, name)) in mat::GROUPS.iter().enumerate() {
+        let r = Rect::new(x, group_y(k), BTN, BTN);
+        let has = app.mode == Mode::Paint && mat::get(app.material).group == *g;
+        if c.icon(r, Icon::Group(*g), app.open == Some(k)) {
+            app.open = if app.open == Some(k) { None } else { Some(k) };
+        }
+        if has {
+            // A dot marks the category of what's picked.
+            disc(r.x + r.w + 2.5, r.y + r.h * 0.5, 2.0, col::ACCENT);
+        }
+        if app.open.is_none() {
+            c.tip(r, &[&format!("{name}  {}", k + 1)]);
+        }
+    }
+
+    // The menu, at the bottom.
+    let mr = Rect::new(x, r.h - BTN - 6.0, BTN, BTN);
+    if c.icon(mr, Icon::Menu, app.menu) {
+        app.open_menu(None);
+    }
+    c.tip(mr, &["Settings, scenes, saves  Esc"]);
+}
+
+fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
+    let (g, name) = mat::GROUPS[gk];
+    let r = fly_rect(app, gk);
+    rrect(r.x + 2.0, r.y + 3.0, r.w, r.h, 6.0, Color::new(0.0, 0.0, 0.0, 0.35));
+    rrect(r.x, r.y, r.w, r.h, 6.0, col::PANEL);
+    rrect_lines(r.x, r.y, r.w, r.h, 6.0, 1.0, col::EDGE);
+    c.text(name, r.x + 10.0, r.y + 6.0, FS_S, col::FAINT);
+    let mut y = r.y + 24.0;
+    let mats = mat::in_group(g);
+    let mut picked = false;
+    for &m in &mats {
+        let rr = Rect::new(r.x + 4.0, y, r.w - 8.0, ROW - 1.0);
+        let on = app.material == m && app.mode == Mode::Paint;
+        let hov = c.hover(rr);
+        if on || hov {
+            rrect(rr.x, rr.y, rr.w, rr.h, 3.0, if on { col::ON } else { col::HOVER });
+        }
+        let shown = if app.molten && g == Group::Metals { mat::molten_of(m) } else { m };
+        rrect(rr.x + 5.0, rr.y + 4.0, 11.0, 11.0, 2.0, rgb(mat::get(shown).color));
+        let (t, _) = c.gui.fit(mat::get(m).name, rr.w - 26.0, FS_S + 1.0);
+        c.text(&t, rr.x + 22.0, rr.y + 3.0, FS_S + 1.0, if on { WHITE } else { col::TEXT });
+        if c.click(rr) {
+            app.pick(m);
+            picked = true;
+        }
+        if hov && !c.down {
+            c.tip = Some(material_tip(shown, app));
+        }
+        y += ROW;
+    }
+    y += 4.0;
+    c.x = r.x + 10.0;
+    c.w = r.w - 20.0;
+    c.y = y;
+    if g == Group::Metals {
+        c.toggle("Molten", &mut app.molten);
+    }
+    if g == Group::Devices {
+        let celsius = app.celsius;
+        let ft = move |v: f32| if celsius { format!("{:.0} °C", v - 273.15) } else { format!("{v:.0} K") };
+        match app.material {
+            mat::HEATER => {
+                c.slider("Holds", &mut app.heater_t, 300.0, 3500.0, false, ft);
+            }
+            mat::COOLER => {
+                c.slider("Holds", &mut app.cooler_t, 4.0, 290.0, false, ft);
+            }
+            mat::FAN | mat::PUMP => {
+                c.text("Blows", c.x, c.y + 7.0, FS_S + 1.0, col::DIM);
+                for d in 0..4u8 {
+                    let br = Rect::new(c.x + 50.0 + d as f32 * 27.0, c.y, 25.0, 25.0);
+                    if c.icon(br, Icon::Arrow(d), app.dir == d) {
+                        app.dir = d;
+                    }
+                }
+            }
+            mat::SPAWNER => c.text("copies what touches it first", c.x, c.y + 2.0, FS_S, col::FAINT),
+            _ => {}
+        }
+    }
+    // Picking something without options closes the list.
+    if picked && options_h(app, g) == 0.0 && g != Group::Metals {
+        app.open = None;
+    }
+}
+
+// ---------------------------------------------------------------- menu
+
+const KEYS: [(&str, &str); 20] = [
+    ("Esc", "this menu"),
+    ("1 – 6", "material categories"),
+    ("Space", "pause"),
+    (".", "one step"),
+    ("[  ]", "slower, faster"),
+    ("Scroll, - =", "brush size"),
+    ("B L R F", "brush, line, box, fill"),
+    ("Q", "round or square brush"),
+    ("X H C", "erase, heat, cool"),
+    ("Right mouse", "erase"),
+    ("Shift", "straight lines"),
+    ("O", "paint over things"),
+    ("Ctrl+Z, Ctrl+Y", "undo, redo"),
+    ("Ctrl+S", "save"),
+    ("Delete", "clear (undoable)"),
+    ("G E A", "gravity, edges, atmosphere"),
+    ("V", "view: plain, heat, O₂, flow"),
+    ("U", "°C or K"),
+    ("Tab", "show fps"),
+    ("Ctrl+Q", "quit"),
+];
+
+fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
+    let (sw, sh) = (screen_width(), screen_height());
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.45));
+    let (mw, mh) = (560.0f32.min(sw - 20.0), 470.0f32.min(sh - 20.0));
+    let m = Rect::new(((sw - mw) * 0.5).round(), ((sh - mh) * 0.5).round(), mw, mh);
+    rrect(m.x, m.y, m.w, m.h, 8.0, col::PANEL);
+    rrect_lines(m.x, m.y, m.w, m.h, 8.0, 1.0, col::EDGE);
+    // A press outside closes it.
+    if c.pressed && !m.contains(c.mouse) {
+        app.menu = false;
+        return;
+    }
+
+    // Tabs down the left; resume and quit under them.
+    let tx = m.x + 10.0;
+    c.text("FORGE", tx + 4.0, m.y + 12.0, FS + 1.0, col::ACCENT);
+    let mut y = m.y + 40.0;
+    for (t, name) in TABS {
+        let r = Rect::new(tx, y, 110.0, 24.0);
+        let on = app.tab == t;
+        let hov = c.hover(r);
+        if on || hov {
+            rrect(r.x, r.y, r.w, r.h, 4.0, if on { col::ON } else { col::HOVER });
+        }
+        c.text(name, r.x + 10.0, r.y + 5.0, FS, if on { WHITE } else { col::TEXT });
+        if c.click(r) {
+            app.tab = t;
+            app.scroll = 0.0;
+            if t == Tab::Saves {
+                app.saves = forge_sim::save::list();
+            }
+        }
+        y += 27.0;
+    }
+    let rr = Rect::new(tx, m.y + m.h - 64.0, 110.0, 24.0);
+    if c.chip(rr, "Resume", false) {
+        app.menu = false;
+    }
+    let qr = Rect::new(tx, m.y + m.h - 36.0, 110.0, 24.0);
+    if c.chip(qr, "Quit", false) {
+        act.quit = true;
+    }
+    draw_line(m.x + 130.0, m.y + 12.0, m.x + 130.0, m.y + m.h - 12.0, 1.0, col::EDGE);
+
+    // The page.
+    let page = Rect::new(m.x + 146.0, m.y + 14.0, m.w - 162.0, m.h - 28.0);
+    c.x = page.x;
+    c.w = page.w;
+    c.y = page.y;
+    c.clip = page;
+    match app.tab {
+        Tab::World => {
+            let g = Gravity::ALL.iter().position(|&g| g == w.settings.gravity).unwrap_or(0);
+            if let Some(k) = c.labelled_chips("Gravity", &["Down", "Radial", "Off"], g) {
+                w.settings.gravity = Gravity::ALL[k];
+            }
+            let e = Edges::ALL.iter().position(|&e| e == w.settings.edges).unwrap_or(0);
+            if let Some(k) = c.labelled_chips("Edges", &["Void", "Solid", "Wrap"], e) {
+                w.settings.edges = Edges::ALL[k];
+            }
+            let at = Atmosphere::ALL.iter().position(|&a| a == w.settings.atmosphere).unwrap_or(0);
+            c.text("Atmosphere", c.x, c.y + 4.0, FS_S + 1.0, col::DIM);
+            let (x0, w0, y0) = (c.x, c.w, c.y);
+            c.x += 84.0;
+            c.w -= 84.0;
+            if let Some(k) = c.chips(&["Air", "Oxygen", "Nitrogen", "Argon", "CO₂", "Vacuum"], Some(at), 3, 20.0)
+                && k != at
+            {
+                act.atmosphere = Some(Atmosphere::ALL[k]);
+            }
+            let bw = (c.w - 2.0 * GAP) / 3.0;
+            for (k, a) in Atmosphere::ALL.iter().enumerate() {
+                let r = Rect::new(c.x + (k % 3) as f32 * (bw + GAP), y0 + (k / 3) as f32 * 23.0, bw, 20.0);
+                c.tip(r, &[a.name(), a.desc()]);
+            }
+            c.x = x0;
+            c.w = w0;
+            c.y += 8.0;
+            let celsius = app.celsius;
+            c.slider("Ambient temperature", &mut w.settings.ambient, 3.0, 1273.0, false, |v| if celsius { format!("{:.0} °C", v - 273.15) } else { format!("{v:.0} K") });
+            c.slider("Heat speed", &mut w.settings.heat_speed, 1.0, 200.0, true, |v| format!("×{v:.0}"));
+            c.toggle("Gas carries heat", &mut w.settings.gas_heat);
+            c.toggle("Thermal radiation", &mut w.settings.radiation);
+            c.y += 8.0;
+            let bw = (c.w - GAP) / 2.0;
+            if c.chip(Rect::new(c.x, c.y, bw, 24.0), "All to ambient temperature", false) {
+                act.reset_temps = true;
+            }
+            if c.chip(Rect::new(c.x + bw + GAP, c.y, bw, 24.0), "Clear the world", false) {
+                act.clear = true;
+                app.menu = false;
+            }
+        }
+        Tab::Scenes => {
+            for (k, (name, desc)) in scenes::SCENES.iter().enumerate() {
+                let r = Rect::new(c.x, c.y, c.w, 40.0);
+                let hov = c.hover(r);
+                if hov {
+                    rrect(r.x, r.y, r.w, r.h, 4.0, col::HOVER);
+                }
+                c.text(name, r.x + 8.0, r.y + 4.0, FS, col::TEXT);
+                let (d, _) = c.gui.fit(desc, r.w - 16.0, FS_S);
+                c.text(&d, r.x + 8.0, r.y + 22.0, FS_S, col::FAINT);
+                if c.click(r) {
+                    act.scene = Some(k);
+                    app.menu = false;
+                }
+                c.y += 43.0;
+            }
+        }
+        Tab::Saves => {
+            if c.chip(Rect::new(c.x, c.y, 150.0, 24.0), "Save this world", false) {
+                act.save = true;
+            }
+            c.text("Ctrl+S", c.x + 160.0, c.y + 5.0, FS_S + 1.0, col::FAINT);
+            c.y += 34.0;
+            if app.saves.is_empty() {
+                c.text("No saves yet.", c.x, c.y, FS_S + 1.0, col::FAINT);
+            }
+            let wheel = mouse_wheel().1;
+            let list = Rect::new(c.x, c.y, c.w, page.y + page.h - c.y);
+            let rows = app.saves.len() as f32 * 27.0;
+            if c.hover(list) && wheel != 0.0 {
+                app.scroll = (app.scroll - wheel.signum() * 54.0).clamp(0.0, (rows - list.h).max(0.0));
+            }
+            c.clip = list;
+            let saves = app.saves.clone();
+            for (k, p) in saves.iter().enumerate() {
+                let r = Rect::new(c.x, list.y + k as f32 * 27.0 - app.scroll, c.w, 24.0);
+                if r.y + r.h < list.y || r.y > list.y + list.h {
+                    continue;
+                }
+                let lr = Rect::new(r.x, r.y, r.w - 70.0, r.h);
+                let hov = c.hover(lr);
+                rrect(r.x, r.y, r.w, r.h, 3.0, if hov { col::HOVER } else { col::WIDGET });
+                c.text(&forge_sim::save::name(p), r.x + 8.0, r.y + 5.0, FS_S + 1.0, col::TEXT);
+                c.tip(lr, &["Load"]);
+                if c.click(lr) {
+                    act.load = Some(p.clone());
+                    app.menu = false;
+                }
+                let confirming = app.confirm.as_ref() == Some(p);
+                let dr = Rect::new(r.x + r.w - 66.0, r.y + 2.0, 62.0, r.h - 4.0);
+                let dh = c.hover(dr);
+                rrect(dr.x, dr.y, dr.w, dr.h, 3.0, if confirming { col::BAD } else if dh { col::PRESS } else { col::WIDGET });
+                let label = if confirming { "Sure?" } else { "Delete" };
+                let lw = c.tw(label, FS_S);
+                c.text(label, dr.x + (dr.w - lw) * 0.5, dr.y + 4.0, FS_S, if confirming { WHITE } else { col::DIM });
+                if c.click(dr) {
+                    if confirming {
+                        act.delete = Some(p.clone());
+                        app.confirm = None;
+                    } else {
+                        app.confirm = Some(p.clone());
+                    }
+                }
+            }
+            c.clip = page;
+            c.y = page.y + page.h - 14.0;
+            let d = forge_sim::save::dir();
+            let (s, _) = c.gui.fit(&d.to_string_lossy(), c.w, FS_S - 1.0);
+            c.text(&s, c.x, c.y, FS_S - 1.0, col::FAINT);
+        }
+        Tab::Drawing => {
+            let mut d = app.brush * 2.0 * mat::DX * 100.0;
+            if c.slider("Brush size", &mut d, 0.5, 40.0, true, |v| format!("{:.1} cm", v)) {
+                app.brush = (d / (2.0 * mat::DX * 100.0)).max(0.5);
+            }
+            c.slider("Heating and cooling rate", &mut app.heat_rate, 20.0, 5000.0, true, |v| format!("{:.0} °/s", v));
+            c.toggle("Paint over things", &mut app.replace);
+            c.toggle("Square brush", &mut app.square);
+        }
+        Tab::Display => {
+            let v = View::ALL.iter().position(|&v| v == app.view).unwrap_or(0);
+            let views: Vec<&str> = View::ALL.iter().map(|v| v.name()).collect();
+            c.text("View", c.x, c.y + 4.0, FS_S + 1.0, col::DIM);
+            let (x0, w0) = (c.x, c.w);
+            c.x += 84.0;
+            c.w -= 84.0;
+            if let Some(k) = c.chips(&views, Some(v), 4, 20.0) {
+                app.view = View::ALL[k];
+            }
+            c.x = x0;
+            c.w = w0;
+            c.y += 3.0;
+            let speeds = [0.25, 0.5, 1.0, 2.0, 4.0];
+            let s = speeds.iter().position(|&s| s == app.speed).unwrap_or(2);
+            c.text("Speed", c.x, c.y + 4.0, FS_S + 1.0, col::DIM);
+            c.x += 84.0;
+            c.w -= 84.0;
+            if let Some(k) = c.chips(&["¼", "½", "1", "2", "4"], Some(s), 5, 20.0) {
+                app.speed = speeds[k];
+            }
+            c.x = x0;
+            c.w = w0;
+            c.y += 3.0;
+            if let Some(k) = c.labelled_chips("Units", &["°C", "K"], if app.celsius { 0 } else { 1 }) {
+                app.celsius = k == 0;
+            }
+            c.toggle("Show frame rate", &mut app.show_fps);
+            c.toggle("Paused", &mut app.paused);
+        }
+        Tab::Keys => {
+            for (k, d) in KEYS {
+                c.text(k, c.x, c.y, FS_S + 1.0, col::TEXT);
+                c.text(d, c.x + 120.0, c.y, FS_S + 1.0, col::DIM);
+                c.y += 20.0;
+            }
+        }
+    }
+    c.clip = Rect::new(0.0, 0.0, sw, sh);
 }

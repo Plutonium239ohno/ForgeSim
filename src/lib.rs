@@ -14,3 +14,4 @@ pub mod fire;
 pub mod chem;
 pub mod devices;
 pub mod scenes;
+pub mod save;

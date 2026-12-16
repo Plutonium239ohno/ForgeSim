@@ -1,0 +1,171 @@
+//! Saving and loading worlds: a small binary file with the settings and
+//! every cell (and the alloys in use).
+
+use crate::alloy::Comp;
+use crate::mat::NMETALS;
+use crate::world::{Atmosphere, Edges, Gravity, Settings, World};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+const MAGIC: &[u8; 6] = b"FORGE1";
+
+/// Where saves go: $XDG_DATA_HOME/forge-sim/saves (or ~/.local/share/...).
+pub fn dir() -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        home.join(".local/share")
+    });
+    base.join("forge-sim/saves")
+}
+
+/// Saves, newest first.
+pub fn list() -> Vec<PathBuf> {
+    let mut v: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "forge"))
+                .map(|p| (p.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// A new file name from the date and time (UTC).
+pub fn new_path() -> PathBuf {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (days, rem) = ((secs / 86400) as i64, secs % 86400);
+    // Civil date from days since 1970 (H. Hinnant's algorithm).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    dir().join(format!("{y:04}-{m:02}-{d:02} {:02}.{:02}.{:02}.forge", rem / 3600, rem / 60 % 60, rem % 60))
+}
+
+/// The name to show for a save.
+pub fn name(p: &Path) -> String {
+    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn put<W: Write>(o: &mut W, b: &[u8]) -> io::Result<()> {
+    o.write_all(b)
+}
+
+pub fn save(w: &World, path: &Path) -> io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut o = Vec::with_capacity(w.mat.len() * 30);
+    put(&mut o, MAGIC)?;
+    put(&mut o, &(w.w as u32).to_le_bytes())?;
+    put(&mut o, &(w.h as u32).to_le_bytes())?;
+    let s = &w.settings;
+    let gi = Gravity::ALL.iter().position(|&g| g == s.gravity).unwrap_or(0) as u8;
+    let ei = Edges::ALL.iter().position(|&e| e == s.edges).unwrap_or(0) as u8;
+    let ai = Atmosphere::ALL.iter().position(|&a| a == s.atmosphere).unwrap_or(0) as u8;
+    put(&mut o, &[gi, ei, ai, s.gas_heat as u8, s.radiation as u8])?;
+    put(&mut o, &s.ambient.to_le_bytes())?;
+    put(&mut o, &s.heat_speed.to_le_bytes())?;
+    put(&mut o, &w.time.to_le_bytes())?;
+    put(&mut o, &w.mat)?;
+    for v in [&w.t, &w.latent, &w.fuel, &w.gt, &w.o2, &w.soot] {
+        for x in v.iter() {
+            put(&mut o, &x.to_le_bytes())?;
+        }
+    }
+    for x in &w.aux {
+        put(&mut o, &x.to_le_bytes())?;
+    }
+    put(&mut o, &(w.alloys.list.len() as u32).to_le_bytes())?;
+    for a in &w.alloys.list {
+        put(&mut o, &a.comp)?;
+    }
+    std::fs::write(path, o)
+}
+
+struct Rd<'a>(&'a [u8]);
+
+impl Rd<'_> {
+    fn take(&mut self, n: usize) -> io::Result<&[u8]> {
+        if self.0.len() < n {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "save file cut short"));
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn u32(&mut self) -> io::Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn f32(&mut self) -> io::Result<f32> {
+        Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+}
+
+/// Load a save (at its own size).
+pub fn load(path: &Path, seed: u64) -> io::Result<World> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.read_to_end(&mut bytes)?;
+    let mut r = Rd(&bytes);
+    if r.take(6)? != MAGIC {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save"));
+    }
+    let (ww, hh) = (r.u32()? as usize, r.u32()? as usize);
+    if ww == 0 || hh == 0 || ww * hh > 50_000_000 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad size"));
+    }
+    let f = r.take(5)?.to_vec();
+    let mut s = Settings {
+        gravity: Gravity::ALL[(f[0] as usize).min(2)],
+        edges: Edges::ALL[(f[1] as usize).min(2)],
+        atmosphere: Atmosphere::ALL[(f[2] as usize).min(5)],
+        gas_heat: f[3] != 0,
+        radiation: f[4] != 0,
+        ..Settings::default()
+    };
+    s.ambient = r.f32()?;
+    s.heat_speed = r.f32()?;
+    let time = f64::from_le_bytes(r.take(8)?.try_into().unwrap());
+    let mut w = World::new(ww, hh, s, seed);
+    w.time = time;
+    let n = ww * hh;
+    let count = crate::mat::count() as u8;
+    w.mat.copy_from_slice(r.take(n)?);
+    for m in w.mat.iter_mut() {
+        if *m >= count {
+            *m = 0;
+        }
+    }
+    for k in 0..6 {
+        let raw = r.take(n * 4)?;
+        let v = match k {
+            0 => &mut w.t,
+            1 => &mut w.latent,
+            2 => &mut w.fuel,
+            3 => &mut w.gt,
+            4 => &mut w.o2,
+            _ => &mut w.soot,
+        };
+        for (x, c) in v.iter_mut().zip(raw.chunks_exact(4)) {
+            *x = f32::from_le_bytes(c.try_into().unwrap());
+        }
+    }
+    let raw = r.take(n * 2)?;
+    for (x, c) in w.aux.iter_mut().zip(raw.chunks_exact(2)) {
+        *x = u16::from_le_bytes(c.try_into().unwrap());
+    }
+    let na = r.u32()? as usize;
+    for _ in 0..na {
+        let c: Comp = r.take(NMETALS)?.try_into().unwrap();
+        w.alloys.id(c);
+    }
+    Ok(w)
+}

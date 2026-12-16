@@ -5,13 +5,14 @@ mod ui;
 
 use forge_sim::alloy;
 use forge_sim::mat::{self, EMPTY};
+use forge_sim::save;
 use forge_sim::scenes;
 use forge_sim::world::{Atmosphere, Brush, Edges, Gravity, Settings, Snapshot, World};
 use macroquad::prelude::*;
 use render::{Canvas, View};
 use sim_core::gui::{Gui, col};
 use std::time::Instant;
-use ui::{App, Mode, Shape};
+use ui::{App, Mode, Shape, Tab};
 
 /// Screen pixels per cell.
 const CELL_PX: f32 = 2.0;
@@ -25,6 +26,8 @@ fn conf() -> Conf {
         window_height: 900,
         window_resizable: true,
         high_dpi: false,
+        // Multisampling: smooth edges on the icons and shapes.
+        sample_count: 4,
         platform: miniquad::conf::Platform {
             // FORGE_X11=1 forces the X11 backend (XWayland).
             linux_backend: if std::env::var("FORGE_X11").is_ok() {
@@ -165,12 +168,14 @@ async fn main() {
     gui.size = 13.0;
     let mut app = App::new();
     match env("FORGE_OPEN").as_deref() {
-        Some("world") => app.world_open = true,
-        Some("scenes") => app.scenes_open = true,
+        Some("world") => app.open_menu(Some(Tab::World)),
+        Some("scenes") => app.open_menu(Some(Tab::Scenes)),
+        Some("saves") => app.open_menu(Some(Tab::Saves)),
+        Some("keys") => app.open_menu(Some(Tab::Keys)),
         _ => {}
     }
-    if let Some(g) = env("FORGE_GROUP").and_then(|s| s.parse().ok()) {
-        app.group = g;
+    if let Some(g) = env("FORGE_GROUP").and_then(|s| s.parse::<usize>().ok()) {
+        app.open = Some(g.min(mat::GROUPS.len() - 1));
     }
     if let Some(m) = env("FORGE_MAT").and_then(|s| s.parse().ok()) {
         app.material = m;
@@ -216,7 +221,7 @@ async fn main() {
         let dest = Rect::new(0.0, 0.0, w.w as f32 * CELL_PX, w.h as f32 * CELL_PX);
         let mouse: Vec2 = mouse_position().into();
         gui.begin();
-        let over_ui = ui::area().contains(mouse);
+        let over_ui = ui::blocks(&app, mouse);
         let cell = (mouse - dest.point()) / CELL_PX;
         let in_world = dest.contains(mouse) && !over_ui;
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -224,7 +229,7 @@ async fn main() {
 
         // ---- Mouse: tools ----
         let wheel = mouse_wheel().1;
-        if wheel != 0.0 && in_world {
+        if wheel != 0.0 && in_world && !app.menu {
             app.brush = (app.brush * if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }).clamp(0.5, 40.0);
         }
         let left = is_mouse_button_down(MouseButton::Left);
@@ -364,9 +369,6 @@ async fn main() {
             draw_rectangle(10.0, dest.h - 34.0, tw + 16.0, 22.0, Color::new(0.06, 0.065, 0.09, 0.9));
             gui.text(msg, 18.0, dest.h - 30.0, 13.0, col::TEXT);
         }
-        if app.paused {
-            gui.text("paused", 10.0, 8.0, 12.0, col::WARN);
-        }
         let act = ui::draw(&mut gui, &mut w, &mut app, fps);
         // Hover: what's under the mouse.
         if in_world && !left && !right {
@@ -406,8 +408,25 @@ async fn main() {
                 w.latent[i] = 0.0;
             }
         }
-        let mut undo = act.undo;
-        let mut redo = act.redo;
+        if act.save {
+            save_world(&w, &mut app);
+        }
+        if let Some(p) = act.load {
+            load_world(&mut w, &mut history, &mut app, &p, seed);
+            canvas = Canvas::new(w.w, w.h);
+        }
+        if let Some(p) = act.delete {
+            match std::fs::remove_file(&p) {
+                Ok(()) => app.say(format!("Deleted {}", save::name(&p))),
+                Err(e) => app.say(format!("Couldn't delete: {e}")),
+            }
+            app.saves = save::list();
+        }
+        if act.quit {
+            break;
+        }
+        let mut undo = false;
+        let mut redo = false;
 
         // ---- Keys ----
         if ctrl && is_key_pressed(KeyCode::Z) {
@@ -422,7 +441,63 @@ async fn main() {
         if redo && !history.redo(&mut w) {
             app.say("Nothing to redo");
         }
-        if !ctrl {
+        if is_key_pressed(KeyCode::Escape) {
+            if app.open.is_some() {
+                app.open = None;
+            } else if app.menu {
+                app.menu = false;
+            } else {
+                app.open_menu(None);
+            }
+        }
+        if ctrl && is_key_pressed(KeyCode::Q) {
+            break;
+        }
+        if ctrl && is_key_pressed(KeyCode::S) {
+            save_world(&w, &mut app);
+        }
+        if !ctrl && !app.menu {
+            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6];
+            for (k, key) in digits.iter().enumerate() {
+                if is_key_pressed(*key) {
+                    app.open = if app.open == Some(k) { None } else { Some(k) };
+                }
+            }
+            if is_key_pressed(KeyCode::Q) {
+                app.square = !app.square;
+            }
+            for (key, m) in [(KeyCode::X, Mode::Erase), (KeyCode::H, Mode::Heat), (KeyCode::C, Mode::Cool)] {
+                if is_key_pressed(key) {
+                    app.mode = if app.mode == m { Mode::Paint } else { m };
+                }
+            }
+            if is_key_pressed(KeyCode::O) {
+                app.replace = !app.replace;
+                app.say(if app.replace { "Painting over things" } else { "Painting only into empty space" });
+            }
+            if is_key_pressed(KeyCode::U) {
+                app.celsius = !app.celsius;
+            }
+            if is_key_pressed(KeyCode::Tab) {
+                app.show_fps = !app.show_fps;
+            }
+            if is_key_pressed(KeyCode::Minus) {
+                app.brush = (app.brush / 1.2).max(0.5);
+            }
+            if is_key_pressed(KeyCode::Equal) {
+                app.brush = (app.brush * 1.2).min(40.0);
+            }
+            if is_key_pressed(KeyCode::Delete) {
+                history.save(&w);
+                w.clear();
+                app.say("Cleared  (Ctrl+Z to undo)");
+            }
+            if is_key_pressed(KeyCode::A) {
+                let k = Atmosphere::ALL.iter().position(|&a| a == w.settings.atmosphere).unwrap_or(0);
+                let a = Atmosphere::ALL[(k + 1) % Atmosphere::ALL.len()];
+                w.set_atmosphere(a);
+                app.say(format!("Atmosphere: {}", a.name()));
+            }
             if is_key_pressed(KeyCode::Space) {
                 app.paused = !app.paused;
             }
@@ -454,6 +529,7 @@ async fn main() {
             if is_key_pressed(KeyCode::V) {
                 let k = View::ALL.iter().position(|&v| v == app.view).unwrap_or(0);
                 app.view = View::ALL[(k + 1) % View::ALL.len()];
+                app.say(format!("View: {}", app.view.name()));
             }
         }
 
@@ -465,6 +541,28 @@ async fn main() {
             break;
         }
         next_frame().await;
+    }
+}
+
+fn save_world(w: &World, app: &mut App) {
+    let p = save::new_path();
+    match save::save(w, &p) {
+        Ok(()) => app.say(format!("Saved as {}", save::name(&p))),
+        Err(e) => app.say(format!("Couldn't save: {e}")),
+    }
+    app.saves = save::list();
+}
+
+/// Load a save, fitted to the window (bottom-left kept); undoable.
+fn load_world(w: &mut World, history: &mut History, app: &mut App, p: &std::path::Path, seed: u64) {
+    match save::load(p, seed) {
+        Ok(loaded) => {
+            let fitted = if (loaded.w, loaded.h) == (w.w, w.h) { loaded } else { loaded.resized(w.w, w.h) };
+            history.save(w);
+            *w = fitted;
+            app.say(format!("Loaded {}", save::name(p)));
+        }
+        Err(e) => app.say(format!("Couldn't load: {e}")),
     }
 }
 

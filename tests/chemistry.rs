@@ -174,3 +174,27 @@ fn gasoline_lights_from_a_flame_at_room_temperature() {
     run(&mut w, 600);
     assert!(w.count(GASOLINE) < 380, "burnt: {}", w.count(GASOLINE));
 }
+
+#[test]
+fn save_and_load_round_trip() {
+    let mut w = world(50, 40, |s| s.atmosphere = Atmosphere::Argon);
+    fill(&mut w, 0, 35, 50, 40, STONE, 293.0);
+    fill(&mut w, 10, 20, 20, 30, metal_molten(1), 1500.0); // copper
+    fill(&mut w, 20, 20, 30, 30, metal_molten(5), 1500.0); // tin
+    run(&mut w, 200);
+    let p = std::env::temp_dir().join(format!("forge-test-{}.forge", std::process::id()));
+    forge_sim::save::save(&w, &p).unwrap();
+    let v = forge_sim::save::load(&p, 1).unwrap();
+    std::fs::remove_file(&p).ok();
+    assert_eq!((v.w, v.h), (w.w, w.h));
+    assert_eq!(v.mat, w.mat);
+    assert_eq!(v.t, w.t);
+    assert_eq!(v.aux, w.aux);
+    assert_eq!(v.settings.atmosphere, Atmosphere::Argon);
+    assert_eq!(v.alloys.list.len(), w.alloys.list.len());
+    for i in 0..w.mat.len() {
+        if is_alloy(w.mat[i]) {
+            assert_eq!(v.alloys.get(v.aux[i]).comp, w.alloys.get(w.aux[i]).comp);
+        }
+    }
+}

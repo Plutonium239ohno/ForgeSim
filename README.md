@@ -11,6 +11,9 @@ its own temperature, or the gas of the world's atmosphere.
 - **The atmosphere**: air, oxygen, nitrogen, argon, CO₂ or vacuum. The gas
   flows: hot gas rises, chimneys draw, and air seeps through the gaps of
   powders (Darcy flow), so a fire breathes through its bed.
+- **Fire** you can paint to light things (it needs oxygen too). Fuels
+  catch from a flame at their flash point (gasoline from room
+  temperature), or by themselves when hot enough.
 - **Burning that needs oxygen**, up to the flame temperature (~1770 °C in
   air, far hotter in oxygen). Fuel leaves its real share of ash.
 - **Thermal radiation** across open space and vacuum.
@@ -26,23 +29,29 @@ its own temperature, or the gas of the world's atmosphere.
   drains, detectors (show the temperature), fans and pumps (with a
   direction; a line of pumps is a pipe), turbines (power from gas flow).
 
-## Drawing
+## Using it
 
-Brush, line (Shift: straight), box and fill; round or square brush; paint,
-erase, heat, cool. Right mouse erases with the same tool. Undo/redo
-(Ctrl+Z / Ctrl+Y). Metals can be painted molten.
+The column on the right holds the drawing tools (brush, line, box, fill;
+round or square; erase, heat, cool) and the material categories: click
+one (or press 1–6) to open its list. Everything else is in the menu on
+**Esc**: world settings (gravity, edges, atmosphere, ambient temperature),
+scenes, saves, drawing and display options, the key list, and Quit.
 
-## Settings (World)
-
-- **Gravity**: down, radial (towards the middle) or off.
-- **Edges**: void, solid, or wrap-around.
-- **Atmosphere** and **ambient temperature**; whether the gas carries heat;
-  thermal radiation; heat speed.
+Saves go to `~/.local/share/forge-sim/saves`.
 
 ## Keys
 
-Space pause · . step · [ ] speed · scroll brush size · B L R F tools ·
-G gravity · E edges · V view · Ctrl+Z / Ctrl+Y
+| Key | | Key | |
+|---|---|---|---|
+| Esc | menu | Ctrl+Z / Ctrl+Y | undo / redo |
+| 1–6 | material categories | Ctrl+S | save |
+| Space / . | pause / one step | Delete | clear (undoable) |
+| [ ] | slower / faster | G E A | gravity, edges, atmosphere |
+| Scroll, - = | brush size | V | view: plain, heat, O₂, flow |
+| B L R F | brush, line, box, fill | U | °C or K |
+| Q | round / square brush | O | paint over things |
+| X H C | erase, heat, cool | Tab | frame rate |
+| Right mouse | erase | Ctrl+Q | quit |
 
 ## Plan
 

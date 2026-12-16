@@ -8,7 +8,7 @@ fn main() {
     let frames: usize = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(600);
     let mut s = Settings::default();
     if std::env::args().nth(3).as_deref() == Some("oxygen") { s.atmosphere = Atmosphere::Oxygen; }
-    let mut w = World::new(686, 450, s, 3);
+    let mut w = World::new(778, 450, s, 3);
     scenes::load(&mut w, k);
     let mut t = [0.0f64; 6];
     for f in 0..frames {
