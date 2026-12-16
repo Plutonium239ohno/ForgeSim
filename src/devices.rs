@@ -59,16 +59,10 @@ fn sparks(w: &mut World) {
                         stack.push(j);
                     }
                 } else if m == EMPTY {
-                    // A spark: a flash of hot gas round the tip.
-                    let (jx, jy) = (j % w.w, j / w.w);
-                    for (ex, ey) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
-                        if let Some(k) = w.nb(jx, jy, ex, ey)
-                            && w.mat[k] == EMPTY
-                        {
-                            w.gt[k] = w.gt[k].max(1800.0);
-                            w.t[k] = w.gt[k];
-                        }
-                    }
+                    // A spark: a flash of hot gas at the tip (just enough
+                    // to light a mixture: a real spark is millijoules).
+                    w.gt[j] = w.gt[j].max(1800.0);
+                    w.t[j] = w.gt[j];
                 } else if let Some(b) = mat::get(m).burn
                     && mat::get(m).kind != Kind::Solid
                 {

@@ -14,7 +14,7 @@ pub const SCENES: [(&str, &str); 10] = [
     ("Still", "crude oil boiled on heaters; its vapour condenses in the cooled pipe"),
     ("Ice and lava", "lava poured over ice, water and stone"),
     ("Charring", "wood heated in a sealed firebrick box: without air it chars, not burns"),
-    ("Engine", "a two-stroke alcohol engine: a fan blows fuel and air in through the ports, the flywheel's cam fires the spark plug, the piston turns the flywheel"),
+    ("Engine", "a two-stroke alcohol engine: a fan blows fuel and air in through the ports, a contact the flywheel's cam passes fires the spark plug (wired: W shows it), the piston turns the flywheel"),
     ("Signals", "sensors and virtual wires (W shows them): a switch opens a valve under a tank (click it with W), a clock runs a heater, a heat sensor keeps another heater near its set point, a contact feels a piston sliding down a slope"),
 ];
 
@@ -283,19 +283,30 @@ pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
     put(w, xl - 40, wall_end + 3, xl - 36, g, BRICK, 0);
     put(w, xr + 1, wall_end, xr + 40, wall_end + 3, BRICK, 0);
     put(w, xr + 36, wall_end + 3, xr + 40, g, BRICK, 0);
-    // Flywheel (iron disc), on an axle to the world at its centre.
+    // Flywheel (iron disc), on an axle to the world at its centre. It's on
+    // parts layer 2: it needs no air or heat, and its cam meets only the
+    // contact that times the spark.
     let mut fw = Vec::new();
+    let wheel = |w: &mut World, x: i32, y: i32| {
+        if x >= 0 && y >= 0 && (x as usize) < w.w && (y as usize) < w.h {
+            let i = w.idx(x as usize, y as usize);
+            let l = &mut w.layers[1];
+            l.mat[i] = iron;
+            l.t[i] = amb;
+            l.rev = l.rev.wrapping_add(1);
+        }
+    };
     for y in fy - fw_r..=fy + fw_r {
         for x in cx - fw_r..=cx + fw_r {
             let (dx, dy) = (x - cx, y - fy);
             if dx * dx + dy * dy <= fw_r * fw_r {
-                put(w, x, y, x + 1, y + 1, iron, 0);
+                wheel(w, x, y);
                 fw.push(w.idx(x as usize, y as usize));
             }
         }
     }
-    // The cam: a lip on the rim that reaches the spark plug's wire as the
-    // piston comes up to the top (firing 0.15 rad before it).
+    // The cam: a lip on the rim that reaches the contact as the piston
+    // comes up to the top (firing 0.15 rad before it).
     let ang0: f32 = std::f32::consts::PI + 1.25;
     let lead = ang0 + 0.15 - 1.5 * std::f32::consts::PI;
     for y in fy - fw_r - 4..=fy + fw_r + 4 {
@@ -306,21 +317,21 @@ pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
             let a = dx.atan2(-dy);
             let behind = (lead - a).rem_euclid(std::f32::consts::TAU);
             if r > fw_r as f32 && r <= fw_r as f32 + 2.6 && behind <= 0.45 {
-                put(w, x, y, x + 1, y + 1, iron, 0);
+                wheel(w, x, y);
                 fw.push(w.idx(x as usize, y as usize));
             }
         }
     }
     // Piston (iron) on its way up, just past where it closes the ports, a
     // fresh charge above it.
-    // Spark plug: its tip in the middle of the head, its wire up out of the
-    // jacket, across and down to beside the flywheel's rim, at its right
-    // (where a cam on the flywheel brushes it once a turn).
-    let wx = cx + fw_r + 8;
+    // Spark plug: through the head, its tip in the middle of it, wired to
+    // a contact beside the flywheel's rim at its right, on the flywheel's
+    // layer (the cam passes over it once a turn).
     put(w, cx, head - 9, cx + 1, head, SPARK, 0);
-    put(w, cx, head - 9, wx + 1, head - 8, SPARK, 0);
-    put(w, wx, head - 9, wx + 1, fy + 1, SPARK, 0);
-    put(w, cx + fw_r + 2, fy, wx + 1, fy + 1, SPARK, 0);
+    let contact = w.idx((cx + fw_r + 2) as usize, fy as usize);
+    w.layers[1].mat[contact] = CONTACT;
+    let plug = crate::signals::End { layer: 0, cell: w.idx(cx as usize, (head - 1) as usize) as u32 };
+    let _ = w.link(crate::signals::End { layer: 2, cell: contact as u32 }, plug);
     let ang: f32 = ang0; // crank angle from the top (rad), turning clockwise
     let (pin_x, pin_y) = (
         cx as f32 + r as f32 * ang.sin(),
@@ -378,7 +389,11 @@ pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
             }
         }
     }
-    let flywheel = bodies::make(w, &fw)?;
+    let edit = w.edit;
+    w.edit = 2;
+    let flywheel = bodies::make(w, &fw);
+    w.edit = edit;
+    let flywheel = flywheel?;
     let piston_id = bodies::make(w, &piston)?;
     let edit = w.edit;
     w.edit = 1;

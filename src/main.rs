@@ -609,6 +609,9 @@ async fn main() {
         // The world point under the mouse (in main-view px), and its cell.
         let pt = if in_window { zoom.src().point() + (mouse - zdst.point()) / zoom.factor } else { mouse };
         let cell = (pt - dest.point()) / CELL_PX;
+        // Drawing snaps to the grid: the brush sits on the middle of the
+        // cell under the mouse (the mechanics tools keep the exact point).
+        let gcell = cell.floor() + Vec2::splat(0.5);
         let in_world = (in_window || (dest.contains(mouse) && !over_ui && !(zoom.state == ZoomState::Locked && zdst.contains(mouse)))) && zoom.state != ZoomState::Aiming && !click_used;
         let cell_u = (cell.x.clamp(0.0, w.w as f32 - 1.0) as usize, cell.y.clamp(0.0, w.h as f32 - 1.0) as usize);
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -917,24 +920,24 @@ async fn main() {
                     let b = brush(&app, right);
                     w.fill(cell_u.0, cell_u.1, &b);
                 } else if ctrl {
-                    drag_from = Some((cell, right, Drag::Rect));
+                    drag_from = Some((gcell, right, Drag::Rect));
                 } else if shift {
-                    drag_from = Some((cell, right, Drag::Line));
+                    drag_from = Some((gcell, right, Drag::Line));
                 }
             }
         }
         let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles && !wires && !(ctrl && shift) && !(alt && !app.menu);
         if painting {
-            let from = last_cell.unwrap_or(cell);
+            let from = last_cell.unwrap_or(gcell);
             if heat_mode && !right {
                 let sign = if app.mode == Mode::Heat { 1.0 } else { -1.0 };
-                w.heat_pen(cell.x, cell.y, app.pen(), sign * app.heat_rate, get_frame_time().min(0.05));
+                w.heat_pen(gcell.x, gcell.y, app.pen(), sign * app.heat_rate, get_frame_time().min(0.05));
             } else {
                 let mut b = brush(&app, right);
                 b.patchy = !app.replace;
-                w.paint_line_pen((from.x, from.y), (cell.x, cell.y), app.pen(), &b);
+                w.paint_line_pen((from.x, from.y), (gcell.x, gcell.y), app.pen(), &b);
             }
-            last_cell = Some(cell);
+            last_cell = Some(gcell);
         } else {
             last_cell = None;
         }
@@ -942,7 +945,7 @@ async fn main() {
         let mut snapped = false;
         if let Some((start, erase, kind)) = drag_from {
             let lim = vec2(w.w as f32 - 0.01, w.h as f32 - 0.01);
-            let mut end = cell.clamp(Vec2::ZERO, lim);
+            let mut end = gcell.clamp(Vec2::ZERO, lim);
             let d = end - start;
             // Alt snaps (as in TPT); without it a line within a few degrees
             // of a multiple of 45°, or a box nearly square, snaps anyway.
@@ -953,7 +956,13 @@ async fn main() {
             };
             if snap.is_some() || (near && d.length() > 3.0) {
                 end = match kind {
-                    Drag::Line => start + snap_vec(d, step),
+                    // Along a 45° direction, to a whole number of cells
+                    // (the end on a cell's middle, as the start is).
+                    Drag::Line => {
+                        let u = snap_vec(d, step).normalize_or_zero();
+                        let g = vec2(u.x.round(), u.y.round());
+                        start + g * (d.dot(g) / g.length_squared().max(1.0)).round()
+                    }
                     Drag::Rect => start + vec2(d.x.signum(), d.y.signum()) * d.x.abs().max(d.y.abs()),
                 }
                 .clamp(Vec2::ZERO, lim);
@@ -1171,7 +1180,7 @@ async fn main() {
                         draw_line(pt.x - 6.0 * px, pt.y, pt.x + 6.0 * px, pt.y, px, c);
                         draw_line(pt.x, pt.y - 6.0 * px, pt.x, pt.y + 6.0 * px, px, c);
                     }
-                    _ => ring(pt),
+                    _ => ring(gcell * CELL_PX),
                 }
             }
             // Axles: a hub on each (a motor's has an arrow round it).

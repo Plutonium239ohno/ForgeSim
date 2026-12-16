@@ -175,3 +175,32 @@ fn the_signals_scene_is_wired() {
     run(&mut w, 240);
     assert!(w.aux[fan] & OFF == 0, "the block slid down onto the contact: {:?}", w.bodies.list[0].pos);
 }
+
+#[test]
+fn copies_keep_their_wires() {
+    use forge_sim::clip::{self, Clip, Region};
+    let mut w = world(80, 60);
+    fill(&mut w, 5, 5, 7, 7, SWITCH, 0);
+    fill(&mut w, 10, 5, 14, 7, HEATER, 900);
+    fill(&mut w, 40, 40, 42, 42, CLOCK, 30);
+    w.link(end(&w, 0, 5, 5), end(&w, 0, 10, 5)).unwrap();
+    w.link(end(&w, 0, 40, 40), end(&w, 0, 11, 6)).unwrap();
+    w.links[1].flip = true;
+    // Copy the switch and the heater (the clock stays outside), turn it,
+    // paste it lower down.
+    let mut c = Clip::copy(&w, Region { x: 4, y: 4, w: 11, h: 4 });
+    assert_eq!(c.links.len(), 2);
+    c.rotate_cw();
+    c.place(&mut w, 20, 20);
+    assert_eq!(w.links.len(), 4, "the copy has its own wire, and one to the same clock");
+    let copy: Vec<_> = w.links[2..].to_vec();
+    let inside = |e: End| (e.cell as usize % 80) >= 20 && (e.cell as usize / 80) >= 20 && (e.cell as usize / 80) < 40;
+    assert!(copy.iter().any(|l| inside(l.from) && inside(l.to) && !l.flip), "switch to heater, both in the copy");
+    assert!(copy.iter().any(|l| l.from == end(&w, 0, 40, 40) && inside(l.to) && l.flip), "the copy's heater on the clock, still flipped");
+    for l in &copy {
+        assert_eq!(w.mat_at(l.to), HEATER);
+    }
+    // Cutting the original takes its wires with it.
+    clip::clear(&mut w, Region { x: 4, y: 4, w: 11, h: 4 });
+    assert_eq!(w.links.len(), 2);
+}

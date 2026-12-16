@@ -211,8 +211,8 @@ fn alcohol_boils_and_its_vapour_burns() {
     assert!(after * 3 < before, "burnt: {before} -> {after}");
 }
 
-/// The engine scene runs on its own (fuel, spark, fan); without fuel it
-/// only coasts down.
+/// The engine scene runs on its own (fuel, spark, fan); without fuel or
+/// its blower it only coasts down.
 #[test]
 fn engine_runs_on_fuel_and_stalls_without() {
     use forge_sim::scenes;
@@ -232,6 +232,9 @@ fn engine_runs_on_fuel_and_stalls_without() {
                     w.clear_cell(i);
                 } else if w.mat[i] == SPAWNER {
                     w.set(i, IRON, 293.0);
+                } else if w.mat[i] == FAN {
+                    // No blower either: nothing to drive it.
+                    w.clear_cell(i);
                 }
             }
         }

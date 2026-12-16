@@ -74,8 +74,9 @@ its own temperature, or the gas of the world's atmosphere.
   so the work done on an object is the heat the gas loses), and gas let out
   through an opening port expands and cools. The Engine scene is a
   two-stroke alcohol engine built from these: a fan blows fuel and air in
-  through the ports, the flywheel's cam fires the spark plug near the top of
-  the stroke, the piston drives the crank through a rod on a parts layer. It runs on
+  through the ports, the flywheel's cam passes a contact near the top of
+  the stroke, wired to the spark plug in the head, and the piston drives
+  the crank through a rod on parts layer 1 (the flywheel is on layer 2). It runs on
   its own at 300–400 rpm, and only coasts down without fuel.
 
 ## Using it
@@ -85,7 +86,7 @@ right mouse erases (or draws the material you right-clicked in a list).
 Shift+drag draws a line, Ctrl+drag a box, Ctrl+Shift+click flood fills,
 and a line close to a multiple of 45° snaps to it (a nearly square box to a square); hold Alt to snap always.
 Middle click or Alt+click picks up the material under the mouse. Tab
-switches the brush between circle, square and triangle (its outline follows the cells it covers); scroll or [ ]
+switches the brush between circle, square and triangle (it sits on the cell under the mouse, and its outline follows the cells it covers); scroll or [ ]
 resizes it (Shift+scroll: width only, Ctrl+scroll: height only). Ctrl+C or
 Ctrl+X with nothing selected lets you drag a box to copy or cut; Ctrl+V
 pastes (click to place, R turns, Shift+R and Ctrl+Shift+R mirror,
@@ -119,7 +120,9 @@ signal is on, with a ring when flipped. Drag from a sensor to a device (or
 the other way) to link them. Click a wire to flip it, right-click a wire
 to cut it (or right-click a sensor or device to cut all of its wires),
 and click a switch to turn it on or off. A wire joins whole stretches: all
-the connected cells of the sensor, and of the device. The Signals scene
+the connected cells of the sensor, and of the device. Copying or moving a
+selection takes its wires along (a copy wired to something outside it is
+wired to the same thing). The Signals scene
 shows each kind.
 
 Z opens a zoom window (click to lock it, then draw inside it). Everything

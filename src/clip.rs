@@ -2,6 +2,7 @@
 //! paste, move, turn and mirror.
 
 use crate::mat::{self, EMPTY, Mat};
+use crate::signals::End;
 use crate::world::World;
 
 #[derive(Clone)]
@@ -13,6 +14,16 @@ pub struct Clip {
     pub aux: Vec<u16>,
     pub fuel: Vec<f32>,
     pub latent: Vec<f32>,
+    /// Wires with an end in it: (from, to, flipped).
+    pub links: Vec<(Wend, Wend, bool)>,
+}
+
+/// One end of a wire in a clip: a cell of it, or something outside it
+/// (copies are wired to the same thing).
+#[derive(Clone, Copy, Debug)]
+pub enum Wend {
+    In(usize),
+    Out(End),
 }
 
 /// A region of the world (cells, inclusive start, exclusive end).
@@ -54,7 +65,17 @@ fn turns(m: Mat) -> bool {
 impl Clip {
     pub fn copy(w: &World, r: Region) -> Clip {
         let n = r.w * r.h;
-        let mut c = Clip { w: r.w, h: r.h, mat: vec![EMPTY; n], t: vec![0.0; n], aux: vec![0; n], fuel: vec![1.0; n], latent: vec![0.0; n] };
+        let mut c = Clip { w: r.w, h: r.h, mat: vec![EMPTY; n], t: vec![0.0; n], aux: vec![0; n], fuel: vec![1.0; n], latent: vec![0.0; n], links: Vec::new() };
+        let inside = |e: End| {
+            let (x, y) = (e.cell as usize % w.w, e.cell as usize / w.w);
+            if e.layer == w.edit && r.contains(x, y) { Wend::In((y - r.y) * r.w + (x - r.x)) } else { Wend::Out(e) }
+        };
+        for l in &w.links {
+            let (a, b) = (inside(l.from), inside(l.to));
+            if matches!(a, Wend::In(_)) || matches!(b, Wend::In(_)) {
+                c.links.push((a, b, l.flip));
+            }
+        }
         for y in 0..r.h {
             for x in 0..r.w {
                 let (wx, wy) = (r.x + x, r.y + y);
@@ -85,10 +106,13 @@ impl Clip {
     }
 
     fn remap(&mut self, nw: usize, nh: usize, from: impl Fn(usize, usize) -> usize, dir: impl Fn(u16) -> u16) {
-        let mut c = Clip { w: nw, h: nh, mat: vec![EMPTY; nw * nh], t: vec![0.0; nw * nh], aux: vec![0; nw * nh], fuel: vec![1.0; nw * nh], latent: vec![0.0; nw * nh] };
+        let mut c = Clip { w: nw, h: nh, mat: vec![EMPTY; nw * nh], t: vec![0.0; nw * nh], aux: vec![0; nw * nh], fuel: vec![1.0; nw * nh], latent: vec![0.0; nw * nh], links: Vec::new() };
+        // Where each old cell went (for the wires' ends).
+        let mut to = vec![0; nw * nh];
         for y in 0..nh {
             for x in 0..nw {
                 let (k, s) = (y * nw + x, from(x, y));
+                to[s] = k;
                 c.mat[k] = self.mat[s];
                 c.t[k] = self.t[s];
                 c.aux[k] = if turns(self.mat[s]) { dir(self.aux[s] & 3) } else { self.aux[s] };
@@ -96,6 +120,11 @@ impl Clip {
                 c.latent[k] = self.latent[s];
             }
         }
+        let moved = |e: Wend| match e {
+            Wend::In(k) => Wend::In(to[k]),
+            o => o,
+        };
+        c.links = self.links.iter().map(|&(a, b, f)| (moved(a), moved(b), f)).collect();
         *self = c;
     }
 
@@ -151,6 +180,23 @@ impl Clip {
                 w.latent[i] = self.latent[k];
             }
         }
+        // Its wires, between the new cells (or to what they were wired to
+        // outside it).
+        let at = |w: &World, e: Wend| match e {
+            Wend::In(k) => {
+                let (wx, wy) = (x0 + (k % self.w) as i32, y0 + (k / self.w) as i32);
+                (wx >= 0 && wy >= 0 && (wx as usize) < w.w && (wy as usize) < w.h).then(|| End { layer: w.edit, cell: w.idx(wx as usize, wy as usize) as u32 })
+            }
+            Wend::Out(e) => Some(e),
+        };
+        for &(a, b, flip) in &self.links {
+            if let (Some(a), Some(b)) = (at(w, a), at(w, b))
+                && w.link(a, b).is_ok()
+                && let Some(l) = w.links.last_mut()
+            {
+                l.flip = flip;
+            }
+        }
         let (cx0, cy0) = (x0.max(0) as usize, y0.max(0) as usize);
         let cx1 = ((x0 + self.w as i32).max(0) as usize).min(w.w);
         let cy1 = ((y0 + self.h as i32).max(0) as usize).min(w.h);
@@ -176,8 +222,13 @@ impl Clip {
     }
 }
 
-/// Clear everything in a region.
+/// Clear everything in a region (and the wires to what was in it).
 pub fn clear(w: &mut World, r: Region) {
+    let edit = w.edit;
+    let gone = |e: End| e.layer == edit && r.contains(e.cell as usize % w.w, e.cell as usize / w.w);
+    let keep: Vec<bool> = w.links.iter().map(|l| !gone(l.from) && !gone(l.to)).collect();
+    let mut k = keep.iter();
+    w.links.retain(|_| *k.next().unwrap());
     for y in r.y..(r.y + r.h).min(w.h) {
         for x in r.x..(r.x + r.w).min(w.w) {
             let i = w.idx(x, y);
