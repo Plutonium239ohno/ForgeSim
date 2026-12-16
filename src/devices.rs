@@ -2,13 +2,14 @@
 //! drains, pumps. Fans and turbines act on the gas (in air.rs).
 
 use crate::mat::{self, *};
+use crate::signals::OFF;
 use crate::world::World;
 
 /// Directions for fans and pumps: right, down, left, up.
 pub const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
 pub fn is_device(m: Mat) -> bool {
-    (HEATER..=TURBINE).contains(&m) || m == SPARK
+    (HEATER..=TURBINE).contains(&m) || (SPARK..=VALVE_OPEN).contains(&m)
 }
 
 /// Things a spawner can copy and a drain can take.
@@ -28,7 +29,8 @@ fn sparks(w: &mut World) {
         if w.mat[i] != SPARK {
             continue;
         }
-        if w.aux[i] > 0 {
+        // The low bits count down how long it shows lit.
+        if w.aux[i] & 0xff > 0 {
             w.aux[i] -= 1;
         }
         let (x, y) = (i % w.w, i / w.w);
@@ -47,7 +49,7 @@ fn sparks(w: &mut World) {
         }
         stack.push(s);
         while let Some(i) = stack.pop() {
-            w.aux[i] = 6;
+            w.aux[i] = (w.aux[i] & !0xff) | 6;
             let (x, y) = (i % w.w, i / w.w);
             for (dx, dy) in DIRS {
                 let Some(j) = w.nb(x, y, dx, dy) else { continue };
@@ -82,7 +84,7 @@ fn sparks(w: &mut World) {
 pub fn hold(w: &mut World) {
     for i in 0..w.mat.len() {
         let m = w.mat[i];
-        if m == HEATER || m == COOLER {
+        if (m == HEATER || m == COOLER) && w.aux[i] & OFF == 0 {
             w.t[i] = w.aux[i].max(1) as f32;
         }
     }
@@ -91,10 +93,13 @@ pub fn hold(w: &mut World) {
 pub fn step(w: &mut World, _dt: f32, _dh: f32) {
     let n = w.mat.len();
     let frame = w.frame;
+    crate::signals::step(w);
     sparks(w);
+    crate::signals::valves(w);
     for i in 0..n {
         let m = w.mat[i];
-        if !is_device(m) {
+        // Switched off by a signal: idle.
+        if !is_device(m) || w.aux[i] & OFF != 0 {
             continue;
         }
         let (x, y) = (i % w.w, i / w.w);

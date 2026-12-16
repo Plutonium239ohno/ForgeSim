@@ -72,6 +72,8 @@ fn heat_map(t: f32) -> [f32; 3] {
 /// stripes, turbines a hatch, spawners a hint of what they make.
 fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
     let (x, y) = ((i % w.w) as i32, (i / w.w) as i32);
+    // Switched off by a signal: dimmed.
+    let c = if forge_sim::signals::is_switched(w.mat[i]) && !matches!(d, Device::Spark | Device::Valve) && w.aux[i] & forge_sim::signals::OFF != 0 { c.map(|v| v * 0.5) } else { c };
     match d {
         Device::Fan | Device::Pump => {
             let (dx, dy) = forge_sim::devices::DIRS[(w.aux[i] & 3) as usize];
@@ -92,15 +94,31 @@ fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
         }
         Device::Spark => {
             // A dashed wire; bright for a moment when it fires.
-            let lit = w.aux[i] > 0;
+            let lit = w.aux[i] & 0xff > 0;
             let f = if lit { 1.5 } else if (x + y).rem_euclid(3) == 0 { 0.6 } else { 0.9 };
             c.map(|v| (v * f).min(1.0))
+        }
+        Device::Contact | Device::Switch | Device::Clock => sensor_look(x, y, d, c),
+        Device::Valve => {
+            // Bars; an open valve shows only a faint frame of them.
+            let bar = (x + y).rem_euclid(3) == 0;
+            if w.mat[i] == mat::VALVE_OPEN { c.map(|v| v * if bar { 0.8 } else { 0.35 }) } else { c.map(|v| v * if bar { 0.6 } else { 1.0 }) }
         }
         Device::Detector | Device::Heater | Device::Cooler | Device::Drain | Device::Spawner => {
             let edge = (x + y).rem_euclid(2) == 0;
             c.map(|v| v * if edge { 1.0 } else { 0.85 })
         }
     }
+}
+
+/// Sensors' patterns (their light is in `solid_rgb`).
+fn sensor_look(x: i32, y: i32, d: Device, c: [f32; 3]) -> [f32; 3] {
+    let f = match d {
+        Device::Contact => if (x + y).rem_euclid(2) == 0 { 1.0 } else { 0.85 },
+        Device::Clock => if (x - y).rem_euclid(3) == 0 { 0.8 } else { 1.0 },
+        _ => 1.0,
+    };
+    c.map(|v| v * f)
 }
 
 /// Colour of a solid cell (material m, extra aux) at temperature t, as
@@ -118,6 +136,11 @@ fn solid_rgb(w: &World, m: mat::Mat, aux: u16, t: f32, shade: u8, view: View) ->
         View::Normal => {
             let v = 0.9 + 0.2 * (shade as f32 / 255.0);
             let c = k.map(|k| (k as f32 / 255.0 * v).min(1.0));
+            // Sensors: bright while on, dim while off.
+            if forge_sim::signals::is_sensor(m) {
+                let on = forge_sim::signals::lit(m, aux);
+                return if on { c.map(|v| (v * 1.25 + 0.25).min(1.0)) } else { c.map(|v| v * 0.6) };
+            }
             let g = glow(t) * eps.max(0.4).sqrt();
             if g > 0.0 {
                 let b = blackbody(t);

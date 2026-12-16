@@ -106,6 +106,14 @@ pub enum Device {
     Spark,
     /// Turned by gas flowing through it (power out).
     Turbine,
+    /// On while a moving object touches it.
+    Contact,
+    /// Clicked on and off.
+    Switch,
+    /// On and off by turns.
+    Clock,
+    /// Opens while it's on.
+    Valve,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -252,6 +260,16 @@ pub const ALCOHOL_VAPOUR: Mat = ALCOHOL + 1;
 /// Spark plug: a wire that sparks along its length when a moving object
 /// touches it.
 pub const SPARK: Mat = ALCOHOL + 2;
+/// Signals (see signals.rs): sensors that switch devices linked to them.
+/// A contact: on while a moving object touches or passes over it.
+pub const CONTACT: Mat = ALCOHOL + 3;
+/// A switch: clicked on and off (with the wire tool).
+pub const SWITCH: Mat = ALCOHOL + 4;
+/// A clock: on half of every period (its aux, in steps).
+pub const CLOCK: Mat = ALCOHOL + 5;
+/// A valve: a wall that opens (to gas, liquids and powders) while it's on.
+pub const VALVE: Mat = ALCOHOL + 6;
+pub const VALVE_OPEN: Mat = ALCOHOL + 7;
 
 /// Solids that come powdered too (paint with Powdered on), and the name
 /// of the powder.
@@ -580,7 +598,7 @@ fn build() -> Vec<Material> {
     add(COOLER, dev("Cooler", [70, 150, 226], Device::Cooler, 50.0, false, "stays at its set temperature"));
     add(SPAWNER, dev("Spawner", [60, 196, 120], Device::Spawner, 1.0, false, "keeps making whatever first touches it"));
     add(DRAIN, dev("Drain", [96, 48, 128], Device::Drain, 1.0, false, "removes what touches it"));
-    add(DETECTOR, dev("Detector", [226, 206, 80], Device::Detector, 50.0, false, "reads the temperature where it is"));
+    add(DETECTOR, dev("Heat sensor", [226, 206, 80], Device::Detector, 50.0, false, "reads the temperature where it is; on above the temperature it's set to (link it with the wire tool, W)"));
     add(FAN, dev("Fan", [150, 170, 192], Device::Fan, 1.0, true, "blows gas the way it was drawn"));
     add(PUMP, dev("Pump", [86, 116, 200], Device::Pump, 1.0, false, "moves liquids and powders the way it was drawn"));
     add(TURBINE, dev("Turbine", [182, 178, 120], Device::Turbine, 1.0, true, "turned by gas flowing through: power"));
@@ -765,7 +783,15 @@ fn build() -> Vec<Material> {
     });
     v.push(Material {
         k: 50.0,
-        ..dev("Spark plug", [236, 226, 150], Device::Spark, 50.0, false, "sparks along its whole length when a moving object touches it: run it from a cam on a flywheel to the cylinder head, and it fires each time the cam comes round")
+        ..dev("Spark plug", [236, 226, 150], Device::Spark, 50.0, false, "sparks when a moving object touches it, or when a sensor linked to it comes on (wire tool, W)")
+    });
+    v.push(dev("Contact", [120, 220, 170], Device::Contact, 50.0, false, "on while a moving object touches or passes over it (they pass over it): link it to a device with the wire tool (W). Goes on parts layers too"));
+    v.push(dev("Switch", [220, 120, 120], Device::Switch, 50.0, false, "click it with the wire tool (W) to turn it on and off; link it to devices to control them. Goes on parts layers too"));
+    v.push(dev("Clock", [160, 140, 230], Device::Clock, 50.0, false, "on for half of every period, set when painted: link it to devices to run them by turns. Goes on parts layers too"));
+    v.push(dev("Valve", [150, 120, 90], Device::Valve, 30.0, false, "a wall that opens while a sensor linked to it is on (wire tool, W): gas, liquids and powders pass"));
+    v.push(Material {
+        group: Group::Hidden,
+        ..dev("Valve (open)", [190, 160, 120], Device::Valve, 30.0, true, "an open valve")
     });
     v
 }

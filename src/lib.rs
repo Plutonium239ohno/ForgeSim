@@ -15,5 +15,6 @@ pub mod chem;
 pub mod devices;
 pub mod scenes;
 pub mod save;
+pub mod signals;
 pub mod clip;
 pub mod bodies;

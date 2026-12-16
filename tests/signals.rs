@@ -1,0 +1,177 @@
+//! Signals: sensors, virtual wires, valves; pistons on any line.
+use forge_sim::bodies;
+use forge_sim::mat::*;
+use forge_sim::signals::{End, OFF};
+use forge_sim::world::{Brush, Edges, Settings, World};
+
+fn world(w: usize, h: usize) -> World {
+    let mut s = Settings::default();
+    s.edges = Edges::Solid;
+    World::new(w, h, s, 5)
+}
+
+fn run(w: &mut World, steps: usize) {
+    for _ in 0..steps {
+        w.step(1.0 / 60.0);
+    }
+}
+
+fn fill(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, aux: u16) {
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = w.idx(x, y);
+            w.set_aux(i, m, 293.0, aux);
+        }
+    }
+}
+
+fn end(w: &World, layer: u8, x: usize, y: usize) -> End {
+    End { layer, cell: w.idx(x, y) as u32 }
+}
+
+#[test]
+fn a_switch_runs_a_heater() {
+    let mut w = world(40, 40);
+    fill(&mut w, 5, 5, 8, 8, SWITCH, 0);
+    fill(&mut w, 20, 20, 24, 24, HEATER, 900);
+    w.link(end(&w, 0, 6, 6), end(&w, 0, 21, 21)).unwrap();
+    run(&mut w, 30);
+    let h = w.idx(22, 22);
+    assert!(w.aux[h] & OFF != 0, "switch off: the heater is off");
+    assert!(w.t[h] < 600.0, "and doesn't hold its heat: {}", w.t[h]);
+    let s = end(&w, 0, 5, 5);
+    for c in w.stretch(s) {
+        w.set_aux_of(c, 1);
+    }
+    run(&mut w, 2);
+    assert!(w.aux[h] & OFF == 0);
+    assert!((w.t[h] - 900.0).abs() < 1.0, "switch on: it holds 900 K: {}", w.t[h]);
+    // A flipped wire: on while the switch is off.
+    w.links[0].flip = true;
+    run(&mut w, 2);
+    assert!(w.aux[h] & OFF != 0);
+}
+
+#[test]
+fn linking_needs_a_sensor_and_a_device_and_wires_save() {
+    let mut w = world(40, 40);
+    fill(&mut w, 5, 5, 8, 8, CLOCK, 20);
+    fill(&mut w, 20, 5, 24, 8, FAN, 0);
+    fill(&mut w, 5, 20, 8, 24, STONE, 0);
+    assert!(w.link(end(&w, 0, 5, 20), end(&w, 0, 21, 6)).is_err(), "stone isn't a sensor");
+    // Either way round: from the device to the sensor is the same wire.
+    w.link(end(&w, 0, 21, 6), end(&w, 0, 6, 6)).unwrap();
+    assert_eq!(w.links[0].from, end(&w, 0, 6, 6));
+    assert!(w.link(end(&w, 0, 7, 7), end(&w, 0, 23, 7)).is_err(), "already linked");
+    // A clock of 20 steps: the fan runs half the time.
+    let f = w.idx(22, 6);
+    let mut on = 0;
+    for _ in 0..40 {
+        run(&mut w, 1);
+        on += (w.aux[f] & OFF == 0) as u32;
+    }
+    assert!((18..=22).contains(&on), "on half the time: {on}/40");
+    let p = std::env::temp_dir().join(format!("forge-signals-{}.forge", std::process::id()));
+    forge_sim::save::save(&w, &p).unwrap();
+    let v = forge_sim::save::load(&p, 1).unwrap();
+    std::fs::remove_file(&p).ok();
+    assert_eq!(v.links, w.links);
+    let s = w.snapshot();
+    w.links.clear();
+    assert!(w.restore(&s));
+    assert_eq!(w.links.len(), 1);
+    // Erase the clock: the wire goes, and the fan runs again.
+    for c in w.stretch(end(&w, 0, 5, 5)) {
+        w.clear_cell(c.cell as usize);
+    }
+    run(&mut w, 2);
+    assert!(w.links.is_empty());
+    assert!(w.aux[f] & OFF == 0);
+}
+
+#[test]
+fn a_contact_on_a_parts_layer_feels_a_passing_object() {
+    let mut w = world(60, 80);
+    // A block on parts layer 1 falls past a contact on that layer (it
+    // passes over it) to a floor.
+    w.edit = 1;
+    w.paint_rect((0.0, 70.0), (59.0, 79.0), &Brush::of(GLASS));
+    w.paint_rect((30.0, 40.0), (30.0, 40.0), &Brush::of(CONTACT));
+    w.paint_rect((26.0, 10.0), (34.0, 16.0), &Brush::of(COPPER));
+    let c = bodies::piece(&w, w.idx(28, 12)).unwrap();
+    bodies::make(&mut w, &c).unwrap();
+    w.edit = 0;
+    fill(&mut w, 2, 2, 4, 4, FAN, 0);
+    w.link(end(&w, 1, 30, 40), end(&w, 0, 2, 2)).unwrap();
+    let f = w.idx(3, 3);
+    let mut seen_on = false;
+    for _ in 0..200 {
+        run(&mut w, 1);
+        seen_on |= w.aux[f] & OFF == 0;
+    }
+    assert!(seen_on, "the contact came on as the block went by");
+    assert_eq!(w.layers[0].mat[w.idx(30, 40)], CONTACT, "and is still there");
+    let b = &w.bodies.list[0];
+    assert!(b.pos.y > 60.0, "the block fell past it to the floor: {:?}", b.pos);
+    assert!(w.aux[f] & OFF != 0, "nothing touching now: off");
+}
+
+#[test]
+fn a_valve_holds_water_until_opened() {
+    let mut w = world(40, 60);
+    // A tank with a valve for its floor.
+    fill(&mut w, 10, 10, 12, 30, STONE, 0);
+    fill(&mut w, 28, 10, 30, 30, STONE, 0);
+    fill(&mut w, 10, 30, 30, 32, VALVE, 0);
+    fill(&mut w, 12, 20, 28, 30, WATER, 0);
+    fill(&mut w, 2, 2, 4, 4, SWITCH, 0);
+    w.link(end(&w, 0, 2, 2), end(&w, 0, 15, 30)).unwrap();
+    let below = |w: &World| (32..60).flat_map(|y| (0..40).map(move |x| (x, y))).filter(|&(x, y)| w.mat[w.idx(x, y)] == WATER).count();
+    run(&mut w, 60);
+    assert_eq!(below(&w), 0, "closed: it holds");
+    assert!(w.mat[w.idx(20, 31)] == VALVE);
+    for c in w.stretch(end(&w, 0, 2, 2)) {
+        w.set_aux_of(c, 1);
+    }
+    run(&mut w, 120);
+    assert!(w.mat[w.idx(20, 31)] == VALVE_OPEN);
+    assert!(below(&w) > 50, "open: the water drains through: {}", below(&w));
+}
+
+#[test]
+fn a_piston_slides_along_its_line() {
+    let mut w = world(80, 80);
+    fill(&mut w, 0, 74, 80, 80, STONE, 0);
+    fill(&mut w, 20, 10, 26, 16, IRON, 0);
+    let id = bodies::make(&mut w, &(10..16).flat_map(|y| (20..26).map(move |x| (x, y))).map(|(x, y)| y * 80 + x).collect::<Vec<_>>()).unwrap();
+    let b = w.bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+    b.upright = true;
+    b.slide = std::f32::consts::FRAC_PI_4;
+    let start = b.pos;
+    run(&mut w, 40);
+    let b = w.bodies.get(id).unwrap();
+    let (dx, dy) = (b.pos.x - start.x, b.pos.y - start.y);
+    assert!(dy > 3.0, "it fell: {dx} {dy}");
+    assert!((dx - dy).abs() < 0.05 * dy, "along its 45° line: {dx} {dy}");
+    assert!(b.angle.abs() < 1e-4, "without turning");
+    // Saved and loaded, it keeps its line.
+    let p = std::env::temp_dir().join(format!("forge-slide-{}.forge", std::process::id()));
+    forge_sim::save::save(&w, &p).unwrap();
+    let v = forge_sim::save::load(&p, 1).unwrap();
+    std::fs::remove_file(&p).ok();
+    assert!((v.bodies.list[0].slide - std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+}
+
+#[test]
+fn the_signals_scene_is_wired() {
+    let mut w = World::new(778, 450, Settings::default(), 5);
+    forge_sim::scenes::load(&mut w, 9);
+    assert_eq!(w.links.len(), 4, "all four wires found their ends");
+    let fan = w.links[3].to.cell as usize;
+    assert_eq!(w.mat[fan], FAN);
+    assert!(w.aux[fan] & OFF == 0 || w.frame <= 1);
+    run(&mut w, 2);
+    assert!(w.aux[fan] & OFF != 0, "the fan waits for the block");
+    run(&mut w, 240);
+    assert!(w.aux[fan] & OFF == 0, "the block slid down onto the contact: {:?}", w.bodies.list[0].pos);
+}

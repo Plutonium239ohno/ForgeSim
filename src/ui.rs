@@ -28,6 +28,8 @@ pub enum Mode {
     Cool,
     /// Putting in (and taking out) axles.
     Axle,
+    /// Virtual wires from sensors to devices.
+    Wire,
 }
 
 /// What the mechanics tool's click does (Tab changes it).
@@ -37,15 +39,18 @@ pub enum Mech {
     Move,
     Axle,
     Motor,
+    /// Drag along the line a piston should slide on.
+    Slide,
 }
 
 impl Mech {
-    pub const ALL: [Mech; 3] = [Mech::Move, Mech::Axle, Mech::Motor];
+    pub const ALL: [Mech; 4] = [Mech::Move, Mech::Axle, Mech::Motor, Mech::Slide];
     pub fn name(self) -> &'static str {
         match self {
             Mech::Move => "Move",
             Mech::Axle => "Axle",
             Mech::Motor => "Motor",
+            Mech::Slide => "Slide",
         }
     }
 }
@@ -83,6 +88,10 @@ pub struct App {
     pub powdered: bool,
     pub replace: bool,
     pub heater_t: f32,
+    /// A heat sensor comes on above this (K).
+    pub sensor_t: f32,
+    /// A clock's period (s).
+    pub clock_s: f32,
     pub cooler_t: f32,
     /// Fan / pump direction (0 right, 1 down, 2 left, 3 up).
     pub dir: u8,
@@ -134,6 +143,8 @@ impl App {
             powdered: false,
             replace: false,
             heater_t: 1273.15,
+            sensor_t: 373.15,
+            clock_s: 1.0,
             cooler_t: 253.15,
             dir: 0,
             heat_rate: 600.0,
@@ -185,6 +196,9 @@ impl App {
             mat::HEATER => self.heater_t as u16,
             mat::COOLER => self.cooler_t as u16,
             mat::FAN | mat::PUMP => self.dir as u16,
+            mat::DETECTOR => self.sensor_t as u16,
+            // In steps (60 a second).
+            mat::CLOCK => (self.clock_s * 60.0).round().clamp(2.0, 30000.0) as u16,
             _ => 0,
         }
     }
@@ -324,6 +338,7 @@ enum Icon {
     Heat,
     Cool,
     Axle,
+    Wire,
     Menu,
     Arrow(u8),
     Group(Group),
@@ -376,6 +391,17 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                 stroke(vec2(cx, cy) + d * s * 0.3, vec2(cx, cy) + d * s, 1.3, c);
             }
             disc(cx, cy, s * 0.3, c);
+        }
+        Icon::Wire => {
+            // Two blocks and a curved wire between them.
+            let (a, b) = (vec2(cx - s * 0.8, cy + s * 0.55), vec2(cx + s * 0.8, cy - s * 0.55));
+            draw_rectangle(a.x - s * 0.3, a.y - s * 0.3, s * 0.6, s * 0.6, c);
+            draw_rectangle(b.x - s * 0.3, b.y - s * 0.3, s * 0.6, s * 0.6, c);
+            let n = 8;
+            for k in 0..n {
+                let q = |t: f32| vec2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t - (t * (1.0 - t)) * s * 1.6);
+                stroke(q(k as f32 / n as f32), q((k + 1) as f32 / n as f32), 1.3, c);
+            }
         }
         Icon::Menu => {
             for k in -1..=1 {
@@ -656,7 +682,7 @@ fn group_y(g: usize) -> f32 {
 }
 
 /// Tools: material swatch, erase/heat/cool/axles.
-const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 4.0 * (BTN + 2.0) + 10.0;
+const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 5.0 * (BTN + 2.0) + 10.0;
 
 /// How tall the options under a category's list are.
 fn options_h(app: &App, g: Group) -> f32 {
@@ -664,7 +690,7 @@ fn options_h(app: &App, g: Group) -> f32 {
         Group::Metals => 48.0,
         Group::Solids => 26.0,
         Group::Devices => match app.material {
-            mat::HEATER | mat::COOLER => 38.0,
+            mat::HEATER | mat::COOLER | mat::DETECTOR | mat::CLOCK => 38.0,
             mat::FAN | mat::PUMP => 34.0,
             mat::SPAWNER => 22.0,
             _ => 0.0,
@@ -746,6 +772,7 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         Mode::Heat => "Heat".into(),
         Mode::Cool => "Cool".into(),
         Mode::Axle => format!("Mechanics · {}", app.mech.name()),
+        Mode::Wire => "Wires".into(),
     };
     let mut parts = vec![what];
     if app.right != EMPTY {
@@ -757,10 +784,13 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
                 Mech::Move => "drag a solid to pick it up and carry it · scroll turns it · right-click: fix in place",
                 Mech::Axle => "click to put one in, click one to take it out",
                 Mech::Motor => "click to put one in (or on an axle) · scroll over it: speed · click one to take it out",
+                Mech::Slide => "drag across an object the way it should slide (a piston) · click one to let it turn freely again",
             }
             .into(),
         );
-        parts.push("Tab: move / axle / motor".into());
+        parts.push("Tab: move / axle / motor / slide".into());
+    } else if app.mode == Mode::Wire {
+        parts.push("drag from a sensor to a device to link them · click a wire to flip it, right-click to cut it · click a switch".into());
     } else if app.select {
         parts.push("select: drag a box".into());
     } else {
@@ -813,6 +843,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
             Mode::Erase => Icon::Erase,
             Mode::Heat => Icon::Heat,
             Mode::Axle => Icon::Axle,
+            Mode::Wire => Icon::Wire,
             _ => Icon::Cool,
         };
         rrect(sw.x, sw.y, sw.w, sw.h, 5.0, Color::new(0.07, 0.075, 0.1, 0.85));
@@ -839,7 +870,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
         c.tip(r, &[tip]);
         hit
     };
-    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Mechanics  J")] {
+    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Mechanics  J"), (Mode::Wire, Icon::Wire, "Wires  W: link sensors to devices")] {
         if btn(c, ic, app.mode == m, tip) {
             app.mode = if app.mode == m { Mode::Paint } else { m };
             app.select = false;
@@ -942,6 +973,12 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
             mat::HEATER => {
                 c.slider("Holds", &mut app.heater_t, 300.0, 3500.0, false, ft);
             }
+            mat::DETECTOR => {
+                c.slider("On above", &mut app.sensor_t, 250.0, 3000.0, false, ft);
+            }
+            mat::CLOCK => {
+                c.slider("Every", &mut app.clock_s, 0.1, 20.0, true, |v| format!("{v:.2} s"));
+            }
             mat::COOLER => {
                 c.slider("Holds", &mut app.cooler_t, 4.0, 290.0, false, ft);
             }
@@ -966,7 +1003,7 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
 
 // ---------------------------------------------------------------- menu
 
-const KEYS: [(&str, &str); 31] = [
+const KEYS: [(&str, &str); 32] = [
     ("Esc", "this menu"),
     ("1 – 7", "material categories"),
     ("Left / right mouse", "draw / erase (right-click a material to set)"),
@@ -989,8 +1026,9 @@ const KEYS: [(&str, &str); 31] = [
     ("R", "turn the selection or paste"),
     ("Shift+R, Ctrl+Shift+R", "mirror it"),
     ("M", "make it move / fix it"),
-    ("Shift+M", "a piston (slides up and down)"),
-    ("J", "mechanics (Tab: move, axle, motor)"),
+    ("Shift+M", "a piston (J, Slide: set its line)"),
+    ("J", "mechanics (Tab: move, axle, motor, slide)"),
+    ("W", "wires: link sensors to devices"),
     ("Ctrl+S", "save"),
     ("Delete", "clear (or delete the selection)"),
     ("G E A", "gravity, edges, atmosphere"),

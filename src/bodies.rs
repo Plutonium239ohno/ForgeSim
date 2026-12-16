@@ -107,8 +107,11 @@ pub struct Body {
     force: V2,
     torque: f32,
     drag: f32,
-    /// Slides but never turns (a piston, a slide).
+    /// Slides but never turns (a piston, a slide)...
     pub upright: bool,
+    /// ...along this line (radians from straight down: 0 up and down,
+    /// π/2 across).
+    pub slide: f32,
     /// The layer it's on (0: the world): it meets only what's on it.
     pub layer: u8,
     /// Sealed gas spaces it borders: (space, push per pascal (m², summed
@@ -334,6 +337,7 @@ pub fn make(w: &mut World, cells: &[usize]) -> Option<u16> {
         torque: 0.0,
         drag: 0.0,
         upright: false,
+        slide: 0.0,
         layer,
         gas: Vec::new(),
     };
@@ -946,26 +950,47 @@ fn forces(w: &mut World) {
 struct St {
     pos: V2,
     angle: f32,
-    /// Inverse mass across and up/down (a piston can't move across).
-    im: V2,
+    /// Inverse mass, and the line a piston slides along (it can't move
+    /// any other way).
+    im: f32,
+    axis: Option<V2>,
     ii: f32,
 }
 
 fn apply(s: &mut St, r: V2, p: V2, sign: f32) {
-    s.pos = s.pos.add(v2(p.x * s.im.x, p.y * s.im.y).mul(sign));
+    s.pos = s.pos.add(along(s.axis, p).mul(s.im * sign));
     s.angle += sign * r.cross(p) * s.ii;
 }
 
 fn weight(s: &St, r: V2, n: V2) -> f32 {
     let c = r.cross(n);
-    n.x * n.x * s.im.x + n.y * n.y * s.im.y + c * c * s.ii
+    lin_weight(s.axis, n) * s.im + c * c * s.ii
 }
 
-/// Inverse mass of a body as (across, up/down): a piston (upright body)
-/// slides only straight up and down, as if in a guide.
-fn inv_mass(b: &Body) -> V2 {
-    let m = 1.0 / b.mass;
-    if b.upright { v2(0.0, m) } else { v2(m, m) }
+impl Body {
+    /// The line a piston slides along (a unit vector), or None: free.
+    pub fn axis(&self) -> Option<V2> {
+        self.upright.then(|| v2(self.slide.sin(), self.slide.cos()))
+    }
+}
+
+/// The part of a push `p` along a piston's line (all of it if free).
+#[inline]
+fn along(axis: Option<V2>, p: V2) -> V2 {
+    match axis {
+        Some(a) => a.mul(a.dot(p)),
+        None => p,
+    }
+}
+
+/// How much of a push along unit `n` moves a body (as a share of a free
+/// one's).
+#[inline]
+fn lin_weight(axis: Option<V2>, n: V2) -> f32 {
+    match axis {
+        Some(a) => a.dot(n).powi(2),
+        None => 1.0,
+    }
 }
 
 /// The push of the sealed gas on each body, with the bodies where they are
@@ -1105,8 +1130,8 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
             }
             let (gf, gt) = push[k];
             b.vel = b.vel.add(b.force.add(gf).mul(h / (b.mass * DX)));
-            if b.upright {
-                b.vel.x = 0.0;
+            if let Some(a) = b.axis() {
+                b.vel = along(Some(a), b.vel);
             } else {
                 b.omega += h * (b.torque + gt) / (b.inertia * DX * DX);
             }
@@ -1131,7 +1156,8 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
             .map(|b| St {
                 pos: b.pos,
                 angle: b.angle,
-                im: if still(b.id) { v2(0.0, 0.0) } else { inv_mass(b) },
+                im: if still(b.id) { 0.0 } else { 1.0 / b.mass },
+                axis: b.axis(),
                 ii: if b.upright || still(b.id) { 0.0 } else { 1.0 / b.inertia },
             })
             .collect();
@@ -1201,23 +1227,18 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
                 continue;
             }
             let ii = |k: usize| if list[k].upright { 0.0 } else { 1.0 / list[k].inertia };
-            let lin = |k: usize| {
-                let m = inv_mass(&list[k]);
-                t.n.x * t.n.x * m.x + t.n.y * t.n.y * m.y
-            };
+            let lin = |k: usize| lin_weight(list[k].axis(), t.n) / list[k].mass;
             let wa = lin(t.a) + t.ra.cross(t.n).powi(2) * ii(t.a);
             let wb = t.b.map_or(0.0, |k| lin(k) + t.rb.cross(t.n).powi(2) * ii(k));
             let (iia, iib) = (ii(t.a), t.b.map_or(0.0, ii));
             let j = vn / (wa + wb);
             let (ra, rb) = (t.ra, t.rb);
-            let (ma, mb) = (inv_mass(&list[t.a]), t.b.map(|k| inv_mass(&list[k])));
             let ba = &mut list[t.a];
-            ba.vel = ba.vel.sub(v2(t.n.x * ma.x, t.n.y * ma.y).mul(j));
+            ba.vel = ba.vel.sub(along(ba.axis(), t.n).mul(j / ba.mass));
             ba.omega -= ra.cross(t.n) * j * iia;
             if let Some(k) = t.b {
                 let bb = &mut list[k];
-                let mb = mb.unwrap();
-                bb.vel = bb.vel.add(v2(t.n.x * mb.x, t.n.y * mb.y).mul(j));
+                bb.vel = bb.vel.add(along(bb.axis(), t.n).mul(j / bb.mass));
                 bb.omega += rb.cross(t.n) * j * iib;
             }
         }
@@ -1417,6 +1438,7 @@ fn obstacle(
         let b = l.body[i];
         return match b {
             _ if b == me => None,
+            0 if crate::signals::passed_over(l.mat[i]) => None,
             0 if l.mat[i] != EMPTY => Some((0, false)),
             0 => None,
             _ if joined(me, b) => None,
@@ -1435,8 +1457,9 @@ fn obstacle(
         };
     }
     match mat::get(w.mat[i]).kind {
-        // Bodies pass over spark plug wire (a cam brushing its contact).
-        _ if w.mat[i] == mat::SPARK => None,
+        // Bodies pass over spark plug wire and contacts (a cam brushing
+        // them).
+        _ if crate::signals::passed_over(w.mat[i]) => None,
         Kind::Solid => Some((0, false)),
         Kind::Powder => Some((0, true)),
         _ => None,
@@ -1618,6 +1641,9 @@ fn restamp(w: &mut World) {
             let l = &mut w.layers[b.layer as usize - 1];
             for (i, k) in cand {
                 if l.mat[i] != EMPTY {
+                    if l.mat[i] == mat::CONTACT && l.body[i] == 0 {
+                        w.contact_hits.push(crate::signals::hit(b.layer, i));
+                    }
                     continue;
                 }
                 let c = &b.cells[k];
@@ -1632,6 +1658,9 @@ fn restamp(w: &mut World) {
         for (i, k) in cand {
             if w.mat[i] == mat::SPARK {
                 w.spark_hits.push(i as u32);
+            }
+            if w.mat[i] == mat::CONTACT {
+                w.contact_hits.push(crate::signals::hit(0, i));
             }
             if w.body[i] != 0 || is_solid_static(w, i) {
                 // Another body, or the world: it's in the way (the contacts
@@ -1845,7 +1874,11 @@ pub fn write(b: &Bodies, o: &mut Vec<u8>) {
         ] {
             f(o, v);
         }
-        o.push(x.upright as u8 | (x.layer << 1));
+        let tilted = x.upright && x.slide != 0.0;
+        o.push(x.upright as u8 | (x.layer << 1) | (tilted as u8) << 4);
+        if tilted {
+            f(o, x.slide);
+        }
         o.extend_from_slice(&(x.cells.len() as u32).to_le_bytes());
         for c in &x.cells {
             o.extend_from_slice(&(c.ix as i16).to_le_bytes());
@@ -1888,7 +1921,8 @@ pub fn read(r: &mut &[u8]) -> Option<Bodies> {
             *x = f32_(r)?;
         }
         let flags = take(r, 1)?[0];
-        let (up, layer) = (flags & 1 != 0, ((flags >> 1) as usize).min(crate::world::LAYERS - 1) as u8);
+        let (up, layer) = (flags & 1 != 0, (((flags >> 1) & 7) as usize).min(crate::world::LAYERS - 1) as u8);
+        let slide = if flags & 16 != 0 { f32_(r)? } else { 0.0 };
         let nc = u32_(r)? as usize;
         let mut cells = Vec::with_capacity(nc.min(1 << 20));
         for _ in 0..nc {
@@ -1934,6 +1968,7 @@ pub fn read(r: &mut &[u8]) -> Option<Bodies> {
             torque: 0.0,
             drag: 0.0,
             upright: up,
+            slide,
             layer,
             gas: Vec::new(),
         };

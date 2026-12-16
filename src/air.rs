@@ -116,7 +116,7 @@ fn refresh_open(w: &mut World, dt: f32) -> Spans {
                 let powder = o && mat::get(mt).kind == Kind::Powder;
                 // Freely through gas, slowly through a powder's gaps.
                 pc[k] = if !o { 0.0 } else if powder { 0.75 } else { 1.0 };
-                bc[k] = if !o { 0.0 } else if mt == FAN { 0.0 } else if powder { porous } else { 1.0 };
+                bc[k] = if !o { 0.0 } else if mt == FAN && wr.aux[i] & crate::signals::OFF == 0 { 0.0 } else if powder { porous } else { 1.0 };
                 if o && !act[tx] {
                     act[tx] = wr.u[i].abs() + wr.v[i].abs() > EPS_V
                         || (heat_on && (wr.t_gas_or_vapour(i) - amb).abs() > EPS_T)
@@ -331,7 +331,7 @@ pub fn step(w: &mut World, dt: f32) {
                         *u *= porous;
                         *v *= porous;
                     }
-                    if m == FAN {
+                    if m == FAN && wr.aux[i] & crate::signals::OFF == 0 {
                         let (dx, dy) = DIRS[(wr.aux[i] & 3) as usize];
                         *u = dx as f32 * FAN_SPEED;
                         *v = dy as f32 * FAN_SPEED;
@@ -386,7 +386,7 @@ pub fn step(w: &mut World, dt: f32) {
             for &(x0, x1) in spans_of(sp, y) {
                 for x in x0..x1 {
                     let i = y * width + x;
-                    if m[i] == FAN {
+                    if m[i] == FAN && aux[i] & crate::signals::OFF == 0 {
                         let (dx, dy) = DIRS[(aux[i] & 3) as usize];
                         ur[x] = dx as f32 * FAN_SPEED;
                         vr[x] = dy as f32 * FAN_SPEED;

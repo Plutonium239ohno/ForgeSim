@@ -5,7 +5,7 @@ use crate::devices::is_device;
 use crate::mat::*;
 use crate::world::World;
 
-pub const SCENES: [(&str, &str); 9] = [
+pub const SCENES: [(&str, &str); 10] = [
     ("Empty", "a clean world with a stone floor"),
     ("Coal hearth", "burning coal under a chimney, an iron bar over it: the draught pulls air in low"),
     ("Smelting pot", "copper in a crucible sunk in charcoal, air drawn in by the fire alone"),
@@ -15,6 +15,7 @@ pub const SCENES: [(&str, &str); 9] = [
     ("Ice and lava", "lava poured over ice, water and stone"),
     ("Charring", "wood heated in a sealed firebrick box: without air it chars, not burns"),
     ("Engine", "a two-stroke alcohol engine: a fan blows fuel and air in through the ports, the flywheel's cam fires the spark plug, the piston turns the flywheel"),
+    ("Signals", "sensors and virtual wires (W shows them): a switch opens a valve under a tank (click it with W), a clock runs a heater, a heat sensor keeps another heater near its set point, a contact feels a piston sliding down a slope"),
 ];
 
 /// Cells per centimetre.
@@ -28,6 +29,12 @@ struct Lay {
 impl Lay {
     /// Fill the box from (x0, y0) to (x1, y1) cm (x from the middle, y up
     /// from the ground).
+    fn cell(&self, w: &World, x: f32, y: f32) -> crate::signals::End {
+        let cx = (self.cx + x * CM).round().clamp(0.0, w.w as f32 - 1.0) as usize;
+        let cy = (self.g - y * CM).round().clamp(0.0, w.h as f32 - 1.0) as usize;
+        crate::signals::End { layer: 0, cell: w.idx(cx, cy) as u32 }
+    }
+
     fn rect(&self, w: &mut World, x0: f32, y0: f32, x1: f32, y1: f32, m: Mat, t: f32) {
         self.rect_aux(w, x0, y0, x1, y1, m, t, 0);
     }
@@ -142,6 +149,58 @@ pub fn load(w: &mut World, k: usize) {
         }
         8 => {
             engine(w, l.cx.round() as i32, l.g.round() as i32);
+        }
+        9 => {
+            // A tank of water with a valve for its floor, and the switch
+            // that opens it.
+            l.rect(w, -150.0, 30.0, -148.0, 70.0, BRICK, amb);
+            l.rect(w, -112.0, 30.0, -110.0, 70.0, BRICK, amb);
+            l.rect(w, -150.0, 28.0, -110.0, 30.0, VALVE, amb);
+            l.rect(w, -148.0, 30.0, -112.0, 55.0, WATER, amb);
+            l.rect(w, -150.0, 10.0, -148.0, 28.0, BRICK, amb);
+            l.rect(w, -112.0, 10.0, -110.0, 28.0, BRICK, amb);
+            l.rect(w, -100.0, 40.0, -96.0, 44.0, SWITCH, amb);
+            // A clock (every 2 s) and the heater it runs.
+            l.rect_aux(w, -70.0, 40.0, -66.0, 44.0, CLOCK, amb, 120);
+            l.rect_aux(w, -60.0, 10.0, -40.0, 14.0, HEATER, 1300.0, 1300);
+            // A thermostat: the heater runs while the sensor above it is
+            // below 500 °C (a flipped wire).
+            l.rect_aux(w, -20.0, 10.0, 0.0, 14.0, HEATER, 1300.0, 1300);
+            l.rect(w, -20.0, 14.0, 0.0, 16.0, STONE, amb);
+            l.rect_aux(w, -12.0, 16.0, -8.0, 18.0, DETECTOR, amb, 773);
+            // A block sliding down a slope (a piston on a 45° line) onto
+            // a contact, which runs a fan.
+            for k in 0..60 {
+                let x = 40.0 + k as f32 * 0.5;
+                l.rect(w, x, 0.0, x + 0.5, 60.0 - k as f32 * 0.5, BRICK, amb);
+            }
+            l.rect(w, 70.0, 0.0, 120.0, 30.0, BRICK, amb);
+            l.rect(w, 70.0, 30.0, 120.0, 31.0, CONTACT, amb);
+            l.rect_aux(w, 100.0, 60.0, 101.0, 70.0, FAN, amb, 2);
+            let switch = l.cell(w, -98.0, 42.0);
+            let valve = l.cell(w, -130.0, 29.0);
+            let _ = w.link(switch, valve);
+            let (clock, heater) = (l.cell(w, -68.0, 42.0), l.cell(w, -50.0, 12.0));
+            let _ = w.link(clock, heater);
+            let (sensor, heater2) = (l.cell(w, -10.0, 17.0), l.cell(w, -10.0, 12.0));
+            if w.link(sensor, heater2).is_ok()
+                && let Some(k) = w.links.last_mut()
+            {
+                k.flip = true;
+            }
+            let (contact, fan) = (l.cell(w, 95.0, 30.5), l.cell(w, 100.5, 65.0));
+            let _ = w.link(contact, fan);
+            // The block, on the slope.
+            l.rect(w, 44.0, 64.0, 52.0, 72.0, metal_solid(0), amb);
+            let i = l.cell(w, 48.0, 68.0).cell as usize;
+            if let Ok(c) = crate::bodies::piece(w, i)
+                && let Some(id) = crate::bodies::make(w, &c)
+                && let Some(b) = w.bodies.list.iter_mut().find(|b| b.id == id)
+            {
+                b.upright = true;
+                // Down the slope: right and down.
+                b.slide = std::f32::consts::FRAC_PI_4;
+            }
         }
         _ => {}
     }

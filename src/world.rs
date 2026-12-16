@@ -218,8 +218,18 @@ pub struct World {
     pub label: Vec<u32>,
     pub(crate) claim: Vec<u32>,
     pub(crate) claim_tick: u32,
-    /// Spark plug cells a moving body passed over this step.
+    /// Spark plug cells a moving body passed over (or a signal fired)
+    /// this step.
     pub(crate) spark_hits: Vec<u32>,
+    /// Contacts a moving body passed over this step (signals::hit).
+    pub(crate) contact_hits: Vec<u32>,
+    /// Virtual wires from sensors to devices.
+    pub links: Vec<crate::signals::Link>,
+    /// Device cells switched by a link last step.
+    pub(crate) switched: Vec<crate::signals::End>,
+    /// Sensor cells (found again after edits, and now and then).
+    pub(crate) sensors: Vec<crate::signals::End>,
+    pub(crate) sensors_at: Option<u32>,
     pub alloys: Alloys,
     pub settings: Settings,
     pub rng: Rng,
@@ -360,7 +370,7 @@ impl Layer {
 
 /// Can this go on a parts layer? Solids (not devices).
 pub fn part_ok(m: Mat) -> bool {
-    m != EMPTY && mat::get(m).kind == Kind::Solid && mat::get(m).device.is_none()
+    m != EMPTY && mat::get(m).kind == Kind::Solid && (mat::get(m).device.is_none() || crate::signals::on_parts(m))
 }
 
 /// A saved state, for undo.
@@ -380,6 +390,7 @@ pub struct Snapshot {
     body: Vec<(u32, u16)>,
     bodies: crate::bodies::Bodies,
     layers: Vec<Vec<(u32, Mat, u16, f32, u16)>>,
+    links: Vec<crate::signals::Link>,
 }
 
 fn sparse(v: &[f32], usual: f32) -> Vec<(u32, f32)> {
@@ -432,6 +443,11 @@ impl World {
             claim: vec![0; n],
             claim_tick: 0,
             spark_hits: Vec::new(),
+            contact_hits: Vec::new(),
+            links: Vec::new(),
+            switched: Vec::new(),
+            sensors: Vec::new(),
+            sensors_at: None,
             alloys: Alloys::default(),
             settings,
             rng,
@@ -473,6 +489,13 @@ impl World {
             }
         }
         out.edit = self.edit;
+        // Links keep their cells (moved with the ground).
+        let dy = nh as i64 - self.h as i64;
+        let moved = |e: crate::signals::End| {
+            let (x, y) = ((e.cell as usize % self.w) as i64, (e.cell as usize / self.w) as i64 + dy);
+            (x < nw as i64 && y >= 0 && y < nh as i64).then(|| crate::signals::End { layer: e.layer, cell: (y as usize * nw + x as usize) as u32 })
+        };
+        out.links = self.links.iter().filter_map(|l| Some(crate::signals::Link { from: moved(l.from)?, to: moved(l.to)?, flip: l.flip })).collect();
         out.bodies = self.bodies.clone();
         crate::bodies::shift(&mut out.bodies, 0.0, nh as f32 - self.h as f32);
         crate::bodies::reindex(&mut out);
@@ -495,6 +518,7 @@ impl World {
             body: self.body.iter().enumerate().filter(|(_, b)| **b != 0).map(|(i, &b)| (i as u32, b)).collect(),
             bodies: self.bodies.clone(),
             layers: self.layers.iter().map(|l| l.cells()).collect(),
+            links: self.links.clone(),
         }
     }
 
@@ -529,6 +553,9 @@ impl World {
             self.body[i as usize] = b;
         }
         self.bodies = s.bodies.clone();
+        self.links = s.links.clone();
+        self.switched.clear();
+        self.sensors_at = None;
         let amb = self.settings.ambient;
         for (l, c) in self.layers.iter_mut().zip(&s.layers) {
             l.set_cells(c, amb);
@@ -771,6 +798,7 @@ impl World {
     }
 
     pub fn set_aux(&mut self, i: usize, m: Mat, temp: f32, aux: u16) {
+        self.sensors_at = None;
         self.body[i] = 0;
         self.mat[i] = m;
         self.t[i] = temp;
@@ -796,6 +824,7 @@ impl World {
 
     /// Paint one cell (of the layer being edited).
     pub fn paint_cell(&mut self, i: usize, b: &Brush) {
+        self.sensors_at = None;
         if self.edit > 0 {
             let amb = self.settings.ambient;
             let l = &mut self.layers[self.edit as usize - 1];
@@ -960,6 +989,8 @@ impl World {
         self.energy_out = 0.0;
         self.body.fill(0);
         self.bodies = Default::default();
+        self.links.clear();
+        self.switched.clear();
         for l in self.layers.iter_mut() {
             l.set_cells(&[], amb);
         }

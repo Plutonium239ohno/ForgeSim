@@ -44,14 +44,25 @@ its own temperature, or the gas of the world's atmosphere.
   (detonate: a fireball, brittle solids shattered to powder, loose things
   thrown, other charges set off), thermite, and fuse.
 - **Devices** (fans and pumps show arrows): heaters and coolers (held at a set temperature), spawners,
-  drains, detectors (show the temperature), fans and pumps (with a
+  drains, fans and pumps (with a
   direction; a line of pumps is a pipe), turbines (power from gas flow),
-  spark plugs (a moving object brushing a plug's wire sparks all of it).
+  spark plugs (a moving object brushing a plug's wire sparks all of it),
+  valves (a wall that opens to gas, liquids and powders).
+- **Signals**: sensors switch devices through virtual wires, which take up
+  no cells and block nothing. Sensors: contacts (on while a moving object
+  touches or passes over one; moving objects pass over them), switches
+  (click them with the wire tool), clocks (on half of every period) and
+  heat sensors (on above a set temperature; they also show it). A device
+  with wires runs while any of them is on, and a device without wires runs
+  all the time. A spark plug fires as its signal comes on. A flipped wire
+  is on while its sensor is off, so a heat sensor and a heater make a
+  thermostat. Contacts, switches and clocks also go on parts layers.
 - **Alcohol** (ethanol) and its vapour: boils at 78 °C, burns with a clean
   flame; mixed with air the vapour burns as a flame front.
 - **Moving solid objects**: select solids and press M and they become one
   rigid object that falls, slides, tips, floats and rests on things (Shift+M
-  makes a piston, which slides straight up and down without turning).
+  makes a piston, which slides along a line without turning: up and down
+  unless you set another with the mechanics tool's Slide mode).
   Axles (J) pin an object to the world or two objects together; a motor
   axle drives it round. Objects are drawn whole at their exact place and
   angle. Parts layers keep linkages from touching what they pass over.
@@ -74,7 +85,7 @@ right mouse erases (or draws the material you right-clicked in a list).
 Shift+drag draws a line, Ctrl+drag a box, Ctrl+Shift+click flood fills,
 and a line close to a multiple of 45° snaps to it (a nearly square box to a square); hold Alt to snap always.
 Middle click or Alt+click picks up the material under the mouse. Tab
-switches the brush between circle, square and triangle; scroll or [ ]
+switches the brush between circle, square and triangle (its outline follows the cells it covers); scroll or [ ]
 resizes it (Shift+scroll: width only, Ctrl+scroll: height only). Ctrl+C or
 Ctrl+X with nothing selected lets you drag a box to copy or cut; Ctrl+V
 pastes (click to place, R turns, Shift+R and Ctrl+Shift+R mirror,
@@ -91,14 +102,25 @@ a crankcase and a piston and only meet them at its axles. Axles join
 moving objects across layers. Layers other than the one you're on are
 dimmed while you edit a parts layer.
 
-**Mechanics** (J) has three modes (Tab switches). **Move**: drag a solid to
+**Mechanics** (J) has four modes (Tab switches). **Move**: drag a solid to
 pick it up and carry it (a fixed piece of one material starts moving),
 scroll or R to turn it while held, right-click to fix it in place again;
 works paused too. **Axle**: click to put an axle through what's there
 (pinned to the world, or joining two objects, on any layers), click one
 to take it out. **Motor**: the same, or click an axle to make it a motor;
-scroll over a motor to set its speed. M makes the piece under the mouse,
-or a selection, move (Shift+M: a piston).
+scroll over a motor to set its speed. **Slide**: drag across an object the
+way it should slide, and it becomes a piston on that line (the drag snaps
+to 5°, and to 45° when close, or always with Alt). Click a piston to let
+it turn freely again. M makes the piece under the mouse, or a selection,
+move (Shift+M: a piston).
+
+**Wires** (W, or the wire button) shows the virtual wires: lit while their
+signal is on, with a ring when flipped. Drag from a sensor to a device (or
+the other way) to link them. Click a wire to flip it, right-click a wire
+to cut it (or right-click a sensor or device to cut all of its wires),
+and click a switch to turn it on or off. A wire joins whole stretches: all
+the connected cells of the sensor, and of the device. The Signals scene
+shows each kind.
 
 Z opens a zoom window (click to lock it, then draw inside it). Everything
 else is in the menu on **Esc**: world settings (gravity, edges,
@@ -113,7 +135,7 @@ Saves go to `~/.local/share/forge-sim/saves`.
 |---|---|---|---|
 | Esc | menu | Ctrl+Z / Ctrl+Y | undo / redo |
 | 1–7 | material categories | Ctrl+C X V | copy, cut, paste |
-| Shift+drag | line (Alt: 45°) | R | turn the selection / paste |
+| Shift+drag | line (snaps near 45°; Alt: always) | R | turn the selection / paste |
 | Ctrl+drag | box (Alt: square) | Shift+R, Ctrl+Shift+R | mirror it |
 | Ctrl+Shift+click | flood fill | S | select |
 | Middle / Alt+click | pick up a material | Ctrl+S | save |
@@ -125,6 +147,7 @@ Saves go to `~/.local/share/forge-sim/saves`.
 | - = | slower / faster | F3 | frame rate |
 | X H C | erase, heat, cool | Ctrl+Q | quit |
 | M, Shift+M | make it move (piston) / fix it | J | mechanics (Tab: mode) |
+| W | wires: link sensors to devices | | |
 | Z | zoom window | Ctrl+A | select everything |
 
 ## Plan

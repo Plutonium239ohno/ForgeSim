@@ -110,6 +110,15 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             o.extend_from_slice(&b.to_le_bytes());
         }
     }
+    // Virtual wires.
+    o.extend_from_slice(&(w.links.len() as u32).to_le_bytes());
+    for l in &w.links {
+        for e in [l.from, l.to] {
+            o.push(e.layer);
+            o.extend_from_slice(&e.cell.to_le_bytes());
+        }
+        o.push(l.flip as u8);
+    }
     std::fs::write(path, o)
 }
 
@@ -219,6 +228,21 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
                 }
                 if let Some(l) = w.layers.get_mut(k) {
                     l.set_cells(&cells, amb);
+                }
+            }
+            if !r.0.is_empty() {
+                use crate::signals::{End, Link};
+                let nk = r.u32()? as usize;
+                for _ in 0..nk.min(1 << 20) {
+                    let mut end = || -> io::Result<End> {
+                        let layer = r.take(1)?[0];
+                        Ok(End { layer: layer.min(crate::world::LAYERS as u8 - 1), cell: r.u32()? })
+                    };
+                    let (from, to) = (end()?, end()?);
+                    let flip = r.take(1)?[0] != 0;
+                    if (from.cell as usize) < n && (to.cell as usize) < n {
+                        w.links.push(Link { from, to, flip });
+                    }
                 }
             }
         }

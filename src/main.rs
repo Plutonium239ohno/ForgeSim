@@ -8,6 +8,7 @@ use forge_sim::bodies;
 use forge_sim::clip::{self, Clip, Region};
 use forge_sim::mat::{self, EMPTY};
 use forge_sim::save;
+use forge_sim::signals;
 use forge_sim::scenes;
 use forge_sim::world::{Atmosphere, Brush, Edges, Gravity, Settings, Snapshot, World};
 use macroquad::prelude::*;
@@ -191,14 +192,18 @@ fn ghost_texture(c: &Clip) -> Texture2D {
 fn dashed_rect(r: Rect, c: Color, px: f32) {
     let edges = [(vec2(r.x, r.y), vec2(r.x + r.w, r.y)), (vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h)), (vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)), (vec2(r.x, r.y + r.h), vec2(r.x, r.y))];
     for (a, b) in edges {
-        let len = a.distance(b);
-        let d = (b - a).normalize_or_zero();
-        let mut t = 0.0;
-        while t < len {
-            let e = (t + 5.0 * px).min(len);
-            draw_line(a.x + d.x * t, a.y + d.y * t, a.x + d.x * e, a.y + d.y * e, px, c);
-            t += 9.0 * px;
-        }
+        dashed_line(a, b, px, c);
+    }
+}
+
+fn dashed_line(a: Vec2, b: Vec2, px: f32, c: Color) {
+    let len = a.distance(b);
+    let d = (b - a).normalize_or_zero();
+    let mut t = 0.0;
+    while t < len {
+        let e = (t + 5.0 * px).min(len);
+        draw_line(a.x + d.x * t, a.y + d.y * t, a.x + d.x * e, a.y + d.y * e, px, c);
+        t += 9.0 * px;
     }
 }
 
@@ -509,6 +514,15 @@ async fn main() {
     if let Some(l) = env("FORGE_LAYER").and_then(|s| s.parse::<u8>().ok()) {
         w.edit = l.min(forge_sim::world::LAYERS as u8 - 1);
     }
+    // Dev: FORGE_MODE=wire or slide starts with that tool.
+    match env("FORGE_MODE").as_deref() {
+        Some("wire") => app.mode = Mode::Wire,
+        Some("slide") => {
+            app.mode = Mode::Axle;
+            app.mech = Mech::Slide;
+        }
+        _ => {}
+    }
     if let Some(g) = env("FORGE_GROUP").and_then(|s| s.parse::<usize>().ok()) {
         app.open = Some(g.min(mat::GROUPS.len() - 1));
     }
@@ -532,6 +546,8 @@ async fn main() {
     let mut drag_from: Option<(Vec2, bool, Drag)> = None; // line/box start, right button
     let (mut ctrl_at, mut z_plain) = (-1.0f64, false);
     let mut drag_end = Vec2::ZERO; // where a line/box ends (after snapping)
+    let mut wire_from: Option<signals::End> = None; // a wire being drawn
+    let mut slide_from: Option<Vec2> = None; // a piston's line being drawn
     let mut step_debt = 0.0f32;
     let mut pending_size: Option<((usize, usize), u32)> = None;
     let mut labels: Vec<Label> = Vec::new();
@@ -696,6 +712,7 @@ async fn main() {
                             w.bodies.grab = Some(bodies::Grab { id: b.id, at: b.to_local(p), to: p, angle: b.angle });
                         }
                     }
+                    Mech::Slide => slide_from = Some(cell),
                     Mech::Axle | Mech::Motor => {
                         let motor = app.mech == Mech::Motor;
                         if let Some(k) = bodies::axle_near(&w, p, 1.5) {
@@ -772,6 +789,103 @@ async fn main() {
                 }
             }
         }
+        // Slide: on release, what was under the press slides along the
+        // line dragged (a click lets a piston turn freely again).
+        if let Some(a) = slide_from
+            && !left
+        {
+            slide_from = None;
+            let i = w.idx((a.x.max(0.0) as usize).min(w.w - 1), (a.y.max(0.0) as usize).min(w.h - 1));
+            let d = slide_vec(cell - a, alt);
+            let mut id = w.body_on(w.edit, i);
+            if id == 0 && d.length() > 2.0 {
+                match bodies::piece(&w, i) {
+                    Ok(c) => id = bodies::make(&mut w, &c).unwrap_or(0),
+                    Err("not a solid") => {}
+                    Err(e) => app.say(format!("That piece is {e}: select it (S) and press M first")),
+                }
+            }
+            if let Some(b) = w.bodies.list.iter_mut().find(|b| b.id == id && id != 0) {
+                if d.length() > 2.0 {
+                    b.upright = true;
+                    b.slide = d.x.atan2(d.y).rem_euclid(std::f32::consts::PI);
+                    app.say(format!("Piston: slides at {}° (no turning)", angle_deg(d) % 180));
+                } else if b.upright {
+                    b.upright = false;
+                    app.say("Free to turn again");
+                } else {
+                    app.say("Drag across it the way it should slide");
+                }
+            } else if d.length() <= 2.0 {
+                app.say("Drag across a solid the way it should slide");
+            }
+        }
+        // ---- Wires (W): link sensors to devices ----
+        let wires = app.mode == Mode::Wire && !selecting;
+        if wires && !app.menu {
+            let here = in_world.then(|| wire_end(&w, cell_u));
+            if is_mouse_button_pressed(MouseButton::Left) && in_world {
+                match here.flatten() {
+                    Some(e) => wire_from = Some(e),
+                    None => {
+                        if let Some(k) = link_near(&w, cell, 1.5) {
+                            history.save(&w);
+                            w.links[k].flip = !w.links[k].flip;
+                            app.say(if w.links[k].flip { "Flipped: on while its sensor is off" } else { "On while its sensor is on" });
+                        }
+                    }
+                }
+            }
+            if is_mouse_button_pressed(MouseButton::Right) && in_world {
+                if let Some(k) = link_near(&w, cell, 1.5) {
+                    history.save(&w);
+                    w.links.remove(k);
+                    app.say("Wire cut");
+                } else if let Some(e) = here.flatten() {
+                    let s = w.stretch(e);
+                    let before = w.links.len();
+                    history.save(&w);
+                    w.links.retain(|l| !s.contains(&l.from) && !s.contains(&l.to));
+                    let n = before - w.links.len();
+                    if n > 0 {
+                        app.say(format!("Cut {n} wire{}", if n == 1 { "" } else { "s" }));
+                    }
+                }
+            }
+            if let Some(a) = wire_from
+                && !left
+            {
+                wire_from = None;
+                let s = w.stretch(a);
+                match here.flatten() {
+                    Some(b) if s.contains(&b) => {
+                        if w.mat_at(a) == mat::SWITCH {
+                            history.save(&w);
+                            let on = w.aux_of(a) & 1 == 0;
+                            for c in s {
+                                w.set_aux_of(c, on as u16);
+                            }
+                            app.say(if on { "Switched on" } else { "Switched off" });
+                        } else {
+                            app.say(wire_hint(w.mat_at(a)));
+                        }
+                    }
+                    Some(b) => {
+                        history.save(&w);
+                        match w.link(a, b) {
+                            Ok(()) => app.say("Linked  (click the wire to flip it, right-click to cut it)"),
+                            Err(e) => {
+                                history.undo.pop();
+                                app.say(format!("Can't: {e}"));
+                            }
+                        }
+                    }
+                    None => app.say("Let go over a device to link it"),
+                }
+            }
+        } else {
+            wire_from = None;
+        }
         // Carrying: the held point follows the mouse; scroll (or R) turns it.
         if axles && left && let Some(g) = &mut w.bodies.grab {
             g.to = bodies::v2(cell.x.clamp(0.0, w.w as f32), cell.y.clamp(0.0, w.h as f32));
@@ -796,7 +910,7 @@ async fn main() {
             let m = w.mat_on(w.edit, w.idx(cell_u.0, cell_u.1));
             let msg = app.sample(m);
             app.say(msg);
-        } else if pressed && in_world && !selecting && !axles {
+        } else if pressed && in_world && !selecting && !axles && !wires {
             history.save(&w);
             if right || !heat_mode {
                 if ctrl && shift {
@@ -809,7 +923,7 @@ async fn main() {
                 }
             }
         }
-        let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles && !(ctrl && shift) && !(alt && !app.menu);
+        let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles && !wires && !(ctrl && shift) && !(alt && !app.menu);
         if painting {
             let from = last_cell.unwrap_or(cell);
             if heat_mode && !right {
@@ -943,6 +1057,29 @@ async fn main() {
                     dashed_rect(r, accent, px);
                 }
             }
+            // Wires: shown while the wire tool is on.
+            if app.mode == Mode::Wire {
+                let lit_of = |e: signals::End| w.stretch(e).iter().any(|&c| signals::lit(w.mat_at(c), w.aux_of(c)));
+                for l in &w.links {
+                    let (a, b) = (end_pos(&w, l.from) * CELL_PX, end_pos(&w, l.to) * CELL_PX);
+                    let on = lit_of(l.from) != l.flip;
+                    let col = if on { Color::new(1.0, 0.85, 0.3, 0.95) } else { Color::new(0.75, 0.78, 0.85, 0.7) };
+                    draw_line(a.x, a.y, b.x, b.y, 1.5 * px, col);
+                    draw_circle(a.x, a.y, 2.2 * px, col);
+                    let d = (b - a).normalize_or_zero();
+                    let n = vec2(-d.y, d.x);
+                    let tip = b - d * 3.0 * px;
+                    draw_triangle(tip, tip - d * 6.0 * px + n * 3.5 * px, tip - d * 6.0 * px - n * 3.5 * px, col);
+                    if l.flip {
+                        let m = (a + b) * 0.5;
+                        draw_circle_lines(m.x, m.y, 3.5 * px, 1.2 * px, col);
+                    }
+                }
+                if let Some(e) = wire_from {
+                    let a = end_pos(&w, e) * CELL_PX;
+                    draw_line(a.x, a.y, pt.x, pt.y, 1.5 * px, Color::new(1.0, 0.85, 0.35, 0.9));
+                }
+            }
             // Tool preview.
             if (in_world || drag_from.is_some()) && !sel.active(&app) {
                 let k = mat::get(app.paint_material()).color;
@@ -950,12 +1087,12 @@ async fn main() {
                     Mode::Heat => Color::new(1.0, 0.5, 0.3, 0.8),
                     Mode::Cool => Color::new(0.4, 0.7, 1.0, 0.8),
                     Mode::Erase => Color::new(1.0, 0.4, 0.4, 0.7),
-                    Mode::Axle => Color::new(1.0, 0.85, 0.35, 0.9),
+                    Mode::Axle | Mode::Wire => Color::new(1.0, 0.85, 0.35, 0.9),
                     Mode::Paint => Color::from_rgba(k[0].max(90), k[1].max(90), k[2].max(90), 220),
                 };
                 let c = if right { Color::new(1.0, 0.4, 0.4, 0.7) } else { c };
                 let (rx, ry) = (app.brush * CELL_PX, app.brush_y * CELL_PX);
-                let ring = |p: Vec2| draw_tip(p, app.tip, rx, ry, px, c);
+                let ring = |p: Vec2| draw_cells_outline(p / CELL_PX, app.tip, app.brush, app.brush_y, px, c);
                 match drag_from.map(|d| (d.0, d.2)) {
                     Some((s, Drag::Line)) => {
                         let (a, b) = (s * CELL_PX, drag_end * CELL_PX);
@@ -964,11 +1101,11 @@ async fn main() {
                         ring(b);
                     }
                     Some((s, Drag::Rect)) => {
-                        let a = s * CELL_PX;
-                        let pt = drag_end * CELL_PX;
-                        let (x0, y0) = (a.x.min(pt.x), a.y.min(pt.y));
-                        draw_rectangle(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), Color::new(c.r, c.g, c.b, 0.25));
-                        draw_rectangle_lines(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), px, c);
+                        // The cells it will fill.
+                        let (lo, hi) = (s.min(drag_end).floor(), s.max(drag_end).floor() + Vec2::ONE);
+                        let (a, b) = (lo * CELL_PX, hi * CELL_PX);
+                        draw_rectangle(a.x, a.y, b.x - a.x, b.y - a.y, Color::new(c.r, c.g, c.b, 0.25));
+                        draw_rectangle_lines(a.x, a.y, b.x - a.x, b.y - a.y, px, c);
                     }
                     None if app.mode == Mode::Axle => {
                         for &i in &lit {
@@ -978,6 +1115,24 @@ async fn main() {
                         let near = bodies::axle_near(&w, bodies::v2(pt.x / CELL_PX, pt.y / CELL_PX), 1.5);
                         match app.mech {
                             Mech::Move => draw_circle(pt.x, pt.y, 1.5 * px, c),
+                            Mech::Slide => {
+                                // The pistons' lines; the one being drawn.
+                                for b in &w.bodies.list {
+                                    if let Some(a) = b.axis() {
+                                        let r = (b.size().0.max(b.size().1) as f32 * 0.5 + 6.0) * CELL_PX;
+                                        let (q, d) = (vec2(b.pos.x, b.pos.y) * CELL_PX, vec2(a.x, a.y) * r);
+                                        dashed_line(q - d, q + d, px, Color::new(c.r, c.g, c.b, 0.6));
+                                    }
+                                }
+                                if let Some(a) = slide_from {
+                                    let d = slide_vec(cell - a, alt);
+                                    let (p0, p1) = (a * CELL_PX, (a + d) * CELL_PX);
+                                    draw_line(p0.x, p0.y, p1.x, p1.y, 1.5 * px, c);
+                                    draw_circle(p0.x, p0.y, 2.0 * px, c);
+                                } else {
+                                    draw_circle_lines(pt.x, pt.y, 3.0 * px, px, c);
+                                }
+                            }
                             _ => {
                                 // Where an axle would go (it takes what's
                                 // within 1.6 cells); red: a click takes the
@@ -1000,6 +1155,15 @@ async fn main() {
                             draw_line(q.x * CELL_PX, q.y * CELL_PX, g.to.x * CELL_PX, g.to.y * CELL_PX, px, c);
                             draw_circle(q.x * CELL_PX, q.y * CELL_PX, 2.0 * px, c);
                         }
+                    }
+                    None if app.mode == Mode::Wire => {
+                        if let Some(e) = wire_end(&w, cell_u) {
+                            for c2 in w.stretch(e) {
+                                let q = end_pos(&w, c2) * CELL_PX;
+                                draw_rectangle(q.x - CELL_PX * 0.5, q.y - CELL_PX * 0.5, CELL_PX, CELL_PX, Color::new(1.0, 0.85, 0.35, 0.25));
+                            }
+                        }
+                        draw_circle_lines(pt.x, pt.y, 3.0 * px, px, c);
                     }
                     // Ctrl+Shift: a fill; Ctrl: a box's corner.
                     None if ctrl && shift && !heat_mode => draw_circle(pt.x, pt.y, 3.0 * px, c),
@@ -1248,6 +1412,10 @@ async fn main() {
             if is_key_pressed(KeyCode::J) {
                 app.mode = if app.mode == Mode::Axle { Mode::Paint } else { Mode::Axle };
             }
+            if is_key_pressed(KeyCode::W) && !ctrl {
+                app.mode = if app.mode == Mode::Wire { Mode::Paint } else { Mode::Wire };
+                app.select = false;
+            }
             if is_key_pressed(KeyCode::O) {
                 app.replace = !app.replace;
                 app.say(if app.replace { "Painting over things" } else { "Painting only into empty space" });
@@ -1257,7 +1425,8 @@ async fn main() {
             }
             if is_key_pressed(KeyCode::Tab) && app.mode == Mode::Axle {
                 let k = Mech::ALL.iter().position(|&x| x == app.mech).unwrap_or(0);
-                app.mech = Mech::ALL[if shift { (k + 2) % 3 } else { (k + 1) % 3 }];
+                let n = Mech::ALL.len();
+                app.mech = Mech::ALL[if shift { (k + n - 1) % n } else { (k + 1) % n }];
             } else if is_key_pressed(KeyCode::Tab) {
                 // Tab: the brush's shape (as in TPT).
                 let k = Tip::ALL.iter().position(|&x| x == app.tip).unwrap_or(0);
@@ -1434,11 +1603,25 @@ fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
         v.push(format!("burning: {:.0} % left", w.fuel[i] * 100.0));
     }
     match m {
-        mat::SPAWNER => v.push(if w.aux[i] == 0 { "makes: (touch it with something)".into() } else { format!("makes {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
-        mat::HEATER | mat::COOLER => v.push(format!("holds {}", app.fmt_t(w.aux[i] as f32))),
+        mat::SPAWNER => v.push(if w.aux[i] & 0xff == 0 { "makes: (touch it with something)".into() } else { format!("makes {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
+        mat::HEATER | mat::COOLER => v.push(format!("holds {}", app.fmt_t((w.aux[i] & !signals::OFF) as f32))),
+        mat::DETECTOR => v.push(format!("on above {}", app.fmt_t((w.aux[i] & !signals::LIT) as f32))),
+        mat::CLOCK => v.push(format!("every {:.2} s", (w.aux[i] & !signals::LIT) as f32 / 60.0)),
+        mat::VALVE => v.push("closed".into()),
+        mat::VALVE_OPEN => v.push("open".into()),
         mat::FAN | mat::PUMP => v.push(["→", "↓", "←", "↑"][(w.aux[i] & 3) as usize].to_string()),
         mat::TURBINE => v.push(fmt_power(w.power[i])),
         _ => {}
+    }
+    if signals::is_sensor(m) {
+        v.push(if signals::lit(m, w.aux[i]) { "on".into() } else { "off".into() });
+    }
+    if signals::is_switched(m) && w.aux[i] & signals::OFF != 0 && !matches!(m, mat::SPARK | mat::VALVE | mat::VALVE_OPEN) {
+        v.push("switched off".into());
+    }
+    let wired = w.links.iter().filter(|l| l.from.cell as usize == i || l.to.cell as usize == i).count();
+    if wired > 0 {
+        v.push(format!("{wired} wire{}", if wired == 1 { "" } else { "s" }));
     }
     if let Some(b) = w.bodies.get(w.body_on(w.edit, i)) {
         let mut l = String::from(if b.upright { "piston" } else { "moving object" });
@@ -1530,20 +1713,96 @@ fn draw_arrow_arc(p: Vec2, r: f32, px: f32, c: Color) {
 }
 
 /// A brush's outline at p (radii in px).
-fn draw_tip(p: Vec2, tip: forge_sim::world::Tip, rx: f32, ry: f32, px: f32, c: Color) {
-    use forge_sim::world::Tip;
-    match tip {
-        Tip::Circle => {
-            let n = 48;
-            for k in 0..n {
-                let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
-                draw_line(p.x + a0.cos() * rx, p.y + a0.sin() * ry, p.x + a1.cos() * rx, p.y + a1.sin() * ry, px, c);
-            }
+
+/// The sensor or device under the mouse for the wire tool: on the layer
+/// being edited first, then the world, then the other layers.
+fn wire_end(w: &World, c: (usize, usize)) -> Option<signals::End> {
+    let i = w.idx(c.0, c.1);
+    let mut order = vec![w.edit, 0];
+    order.extend(1..forge_sim::world::LAYERS as u8);
+    order.into_iter().find_map(|layer| {
+        let m = w.mat_on(layer, i);
+        ((signals::is_sensor(m) || signals::is_switched(m)) && w.body_on(layer, i) == 0).then_some(signals::End { layer, cell: i as u32 })
+    })
+}
+
+/// A cell's centre (in cells).
+fn end_pos(w: &World, e: signals::End) -> Vec2 {
+    vec2((e.cell as usize % w.w) as f32 + 0.5, (e.cell as usize / w.w) as f32 + 0.5)
+}
+
+/// The wire passing nearest p (within r cells).
+fn link_near(w: &World, p: Vec2, r: f32) -> Option<usize> {
+    let dist = |a: Vec2, b: Vec2| {
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+        (a + ab * t - p).length()
+    };
+    w.links
+        .iter()
+        .enumerate()
+        .map(|(k, l)| (k, dist(end_pos(w, l.from), end_pos(w, l.to))))
+        .filter(|&(_, d)| d <= r)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|x| x.0)
+}
+
+fn wire_hint(m: mat::Mat) -> String {
+    if signals::is_sensor(m) {
+        format!("{}: drag from it to a device to link them", mat::get(m).name)
+    } else {
+        format!("{}: drag from a sensor (contact, switch, clock, heat sensor) to it", mat::get(m).name)
+    }
+}
+
+/// A piston's line as dragged: to 5° (near a multiple of 45°, or with
+/// Alt: to it).
+fn slide_vec(d: Vec2, alt: bool) -> Vec2 {
+    let fine = snap_vec(d, 5f32.to_radians());
+    let q = snap_vec(d, std::f32::consts::FRAC_PI_4);
+    if alt || (q - d).length() <= d.length() * 0.07 { q } else { fine }
+}
+
+/// Angle of d in whole degrees, counter-clockwise from the right (screen
+/// y is down).
+fn angle_deg(d: Vec2) -> i32 {
+    (-d.y).atan2(d.x).to_degrees().rem_euclid(360.0).round() as i32 % 360
+}
+
+/// The outline of the cells a brush at p (in cells) covers, drawn along
+/// the grid.
+fn draw_cells_outline(p: Vec2, tip: Tip, rx: f32, ry: f32, px: f32, c: Color) {
+    let (rx, ry) = (rx.max(0.5), ry.max(0.5));
+    let (x0, x1) = ((p.x - rx).floor() as i32, (p.x + rx).ceil() as i32);
+    let (y0, y1) = ((p.y - ry).floor() as i32, (p.y + ry).ceil() as i32);
+    let (wd, ht) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let mut inside = vec![false; wd * ht];
+    for y in 0..ht {
+        for x in 0..wd {
+            let (dx, dy) = ((x0 + x as i32) as f32 + 0.5 - p.x, (y0 + y as i32) as f32 + 0.5 - p.y);
+            inside[y * wd + x] = tip.inside(dx, dy, rx, ry).is_some();
         }
-        Tip::Square => draw_rectangle_lines(p.x - rx, p.y - ry, 2.0 * rx, 2.0 * ry, px, c),
-        Tip::Triangle => {
-            let (t, l, r) = (vec2(p.x, p.y - ry), vec2(p.x - rx, p.y + ry), vec2(p.x + rx, p.y + ry));
-            draw_triangle_lines(t, l, r, px, c);
+    }
+    let at = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < wd && (y as usize) < ht && inside[y as usize * wd + x as usize];
+    let s = CELL_PX;
+    for y in 0..ht as i32 {
+        for x in 0..wd as i32 {
+            if !at(x, y) {
+                continue;
+            }
+            let (gx, gy) = ((x0 + x) as f32 * s, (y0 + y) as f32 * s);
+            if !at(x - 1, y) {
+                draw_line(gx, gy, gx, gy + s, px, c);
+            }
+            if !at(x + 1, y) {
+                draw_line(gx + s, gy, gx + s, gy + s, px, c);
+            }
+            if !at(x, y - 1) {
+                draw_line(gx, gy, gx + s, gy, px, c);
+            }
+            if !at(x, y + 1) {
+                draw_line(gx, gy + s, gx + s, gy + s, px, c);
+            }
         }
     }
 }
