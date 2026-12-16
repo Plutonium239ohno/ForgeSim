@@ -134,9 +134,19 @@ pub struct Bodies {
     /// Sealed gas spaces this step, by label: pressure (atm) and volume
     /// (m³); volume 0 for open ones.
     pub regions: Vec<(f32, f32)>,
-    /// Being dragged with the mouse: body, the layout point held, and the
-    /// world point (cells) it's pulled towards. Not saved.
-    pub grab: Option<(u16, V2, V2)>,
+    /// Held with the mouse. Not saved.
+    pub grab: Option<Grab>,
+}
+
+/// A body held with the mouse: its layout point `at` is carried to world
+/// point `to` (cells), the body turned to `angle`; one on an axle only
+/// has `at` pulled towards `to` (so it turns on the axle).
+#[derive(Clone, Copy, Debug)]
+pub struct Grab {
+    pub id: u16,
+    pub at: V2,
+    pub to: V2,
+    pub angle: f32,
 }
 
 impl Body {
@@ -358,11 +368,20 @@ pub fn piece(w: &World, i: usize) -> Result<Vec<usize>, &'static str> {
 /// The motor axle nearest world point p, within r cells (index into
 /// `joints`).
 pub fn motor_near(w: &World, p: V2, r: f32) -> Option<usize> {
+    near(w, p, r, true)
+}
+
+/// The axle (or motor) nearest world point p, within r cells.
+pub fn axle_near(w: &World, p: V2, r: f32) -> Option<usize> {
+    near(w, p, r, false)
+}
+
+fn near(w: &World, p: V2, r: f32, motors: bool) -> Option<usize> {
     w.bodies
         .joints
         .iter()
         .enumerate()
-        .filter(|(_, j)| j.motor.is_some())
+        .filter(|(_, j)| !motors || j.motor.is_some())
         .filter_map(|(k, j)| Some((k, w.bodies.joint_points(j)?.0.sub(p).len())))
         .filter(|&(_, d)| d <= r)
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -457,7 +476,7 @@ pub fn release(w: &mut World, id: u16) {
     }
     w.bodies.list.retain(|b| b.id != id);
     w.bodies.joints.retain(|j| j.a != id && j.b != id);
-    if w.bodies.grab.is_some_and(|g| g.0 == id) {
+    if w.bodies.grab.is_some_and(|g| g.id == id) {
         w.bodies.grab = None;
     }
 }
@@ -474,9 +493,32 @@ pub fn step(w: &mut World, dt: f32) {
     }
     pressure(w);
     forces(w);
-    let dv = solve(w, dt);
+    let dv = solve(w, dt, false);
     adiabatic(w, &dv);
     restamp(w);
+}
+
+/// While paused: only the held body moves (to the mouse, kept out of
+/// things); everything else stays as it is.
+pub fn step_held(w: &mut World, dt: f32) {
+    let Some(g) = w.bodies.grab else { return };
+    sync(w);
+    if w.bodies.get(g.id).is_none() {
+        return;
+    }
+    forces(w);
+    solve(w, dt, true);
+    restamp(w);
+    for b in w.bodies.list.iter_mut() {
+        b.vel = v2(0.0, 0.0);
+        b.omega = 0.0;
+    }
+}
+
+/// a − b as an angle in (−π, π].
+fn ang_diff(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(std::f32::consts::TAU);
+    if d > std::f32::consts::PI { d - std::f32::consts::TAU } else { d }
 }
 
 /// The gas in each sealed space warms as bodies squeeze it and cools as
@@ -894,9 +936,12 @@ fn gas_push(list: &[Body], start: &[(V2, f32)], regions: &[(f32, f32)], amb: f32
 
 /// Move the bodies through one step; returns how much each sealed gas space
 /// grew (m³; negative: squeezed).
-fn solve(w: &mut World, dt: f32) -> Vec<f32> {
+fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
     let mut list = std::mem::take(&mut w.bodies.list);
-    let regions = std::mem::take(&mut w.bodies.regions);
+    // Frozen (paused, one body held): no gas pushes.
+    let regions = if frozen { Vec::new() } else { std::mem::take(&mut w.bodies.regions) };
+    let grab = w.bodies.grab;
+    let still = |id: u16| frozen && grab.is_none_or(|g| g.id != id);
     let amb = if w.settings.atmosphere.is_vacuum() { 0.0 } else { 1.0 };
     // Keep angles small (a wheel turning for minutes would otherwise lose
     // the precision to tell one substep's turn from the next).
@@ -917,10 +962,14 @@ fn solve(w: &mut World, dt: f32) -> Vec<f32> {
             v + om * b.reach()
         })
         .fold(0.0, f32::max);
+    // A held body may be carried fast.
+    let fastest = match grab.and_then(|g| Some((g, list.iter().find(|b| b.id == g.id)?))) {
+        Some((g, b)) => fastest.max(b.to_world(g.at).sub(g.to).len() / dt + ang_diff(g.angle, b.angle).abs() * b.reach() / dt),
+        None => fastest,
+    };
     let substeps = ((fastest * dt / MAX_STEP).ceil() as usize).clamp(MIN_SUBSTEPS, MAX_SUBSTEPS);
     let h = dt / substeps as f32;
     let joints = w.bodies.joints.clone();
-    let grab = w.bodies.grab;
     let idx = |id: u16, list: &[Body]| list.iter().position(|b| b.id == id);
     let ji: Vec<(usize, Option<usize>)> = joints
         .iter()
@@ -949,6 +998,11 @@ fn solve(w: &mut World, dt: f32) -> Vec<f32> {
         for (k, b) in list.iter_mut().enumerate() {
             b.prev_pos = b.pos;
             b.prev_angle = b.angle;
+            if still(b.id) {
+                b.vel = v2(0.0, 0.0);
+                b.omega = 0.0;
+                continue;
+            }
             let (gf, gt) = push[k];
             b.vel = b.vel.add(b.force.add(gf).mul(h / (b.mass * DX)));
             if b.upright {
@@ -977,26 +1031,40 @@ fn solve(w: &mut World, dt: f32) -> Vec<f32> {
             .map(|b| St {
                 pos: b.pos,
                 angle: b.angle,
-                im: inv_mass(b),
-                ii: if b.upright { 0.0 } else { 1.0 / b.inertia },
+                im: if still(b.id) { v2(0.0, 0.0) } else { inv_mass(b) },
+                ii: if b.upright || still(b.id) { 0.0 } else { 1.0 / b.inertia },
             })
             .collect();
         // Axles and contacts, in turns (each pass undoes a little of the
         // other's work, so a few rounds settle both).
-        if let Some((id, lq, target)) = grab
-            && let Some(k) = idx(id, &list)
+        // Held with the mouse: carried (at most MAX_STEP a substep, so it
+        // can't jump through a wall; the contacts after have the last word).
+        if let Some(g) = grab
+            && let Some(k) = idx(g.id, &list)
         {
-            // A soft spring to the mouse (the axles and contacts after it
-            // have the last word).
-            let p = list[k].to_world_at(lq, st[k].pos, st[k].angle);
-            let d = p.sub(target);
-            let c = d.len();
-            if c > 1e-4 {
-                let n = d.mul(1.0 / c);
-                let r = p.sub(st[k].pos);
-                let wsum = weight(&st[k], r, n);
-                let pull = (c * 0.2).min(1.5);
-                apply(&mut st[k], r, n.mul(-pull / wsum.max(1e-12)), 1.0);
+            let b = &list[k];
+            let pinned = joints.iter().any(|j| j.a == g.id || j.b == g.id);
+            if pinned || b.upright {
+                // Pull the held point towards the mouse.
+                let p = b.to_world_at(g.at, st[k].pos, st[k].angle);
+                let d = g.to.sub(p);
+                let c = d.len();
+                if c > 1e-4 {
+                    let n = d.mul(1.0 / c);
+                    let r = p.sub(st[k].pos);
+                    let wsum = weight(&st[k], r, n);
+                    apply(&mut st[k], r, n.mul(c.min(MAX_STEP) / wsum.max(1e-12)), 1.0);
+                }
+            } else {
+                let turn = ang_diff(g.angle, b.prev_angle);
+                let reach = reach[k].max(1.0);
+                let angle = b.prev_angle + turn.clamp(-MAX_STEP / reach, MAX_STEP / reach);
+                // Where the centre goes for the held point to be at `to`.
+                let pos = g.to.sub(g.at.sub(b.com).rot(angle));
+                let d = pos.sub(b.prev_pos);
+                let l = d.len();
+                st[k].pos = b.prev_pos.add(if l > MAX_STEP { d.mul(MAX_STEP / l) } else { d });
+                st[k].angle = angle;
             }
         }
         let mut touching: Vec<Touch> = Vec::new();
@@ -1012,8 +1080,8 @@ fn solve(w: &mut World, dt: f32) -> Vec<f32> {
             b.angle = st[k].angle;
             b.vel = b.pos.sub(b.prev_pos).mul(1.0 / h);
             b.omega = if b.upright { 0.0 } else { (b.angle - b.prev_angle) / h };
-            // Held by the mouse: it doesn't swing about.
-            if grab.is_some_and(|g| g.0 == b.id) {
+            // Held on an axle: it doesn't swing about.
+            if grab.is_some_and(|g| g.id == b.id) && joints.iter().any(|j| j.a == b.id || j.b == b.id) {
                 b.vel = b.vel.mul(1.0 - (6.0 * h).min(0.5));
                 b.omega *= 1.0 - (6.0 * h).min(0.5);
             }
@@ -1067,7 +1135,9 @@ fn solve(w: &mut World, dt: f32) -> Vec<f32> {
     }
     let dv = volume_change(&list, &start, regions.len());
     w.bodies.list = list;
-    w.bodies.regions = regions;
+    if !frozen {
+        w.bodies.regions = regions;
+    }
     dv
 }
 

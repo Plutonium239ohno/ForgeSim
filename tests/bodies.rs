@@ -294,17 +294,53 @@ fn a_click_picks_up_the_piece_and_dragging_pulls_it() {
     assert!(bodies::piece(&w, w.idx(5, 75)).is_err());
     let id = bodies::make(&mut w, &c).unwrap();
     assert!(bodies::piece(&w, w.idx(35, 65)).is_err(), "already moving");
-    // Hold its top corner and pull it up and across.
+    // Hold its top corner and carry it up and across, turned a quarter.
     let b = w.bodies.get(id).unwrap();
-    let lq = b.to_local(v2(30.5, 60.5));
-    w.bodies.grab = Some((id, lq, v2(20.0, 30.0)));
-    run(&mut w, 120);
+    let at = b.to_local(v2(30.5, 60.5));
+    let to = v2(20.0, 30.0);
+    w.bodies.grab = Some(bodies::Grab { id, at, to, angle: std::f32::consts::FRAC_PI_2 });
+    run(&mut w, 60);
     let b = w.bodies.get(id).unwrap();
-    let q = b.to_world(lq);
-    assert!(q.sub(v2(20.0, 30.0)).len() < 3.0, "held point follows the mouse: {q:?}");
+    assert!(b.to_world(at).sub(to).len() < 0.3, "held point is at the mouse: {:?}", b.to_world(at));
+    assert!((b.angle - std::f32::consts::FRAC_PI_2).abs() < 0.02, "turned: {}", b.angle);
+    assert_eq!(count(&w, IRON), 100, "carried whole");
+    // Carried into the floor: it stays on top of it.
+    w.bodies.grab.as_mut().unwrap().to = v2(20.0, 75.0);
+    run(&mut w, 60);
+    let b = w.bodies.get(id).unwrap();
+    assert!(b.stamped.iter().all(|&(i, _)| (i as usize) / 80 < 70), "kept out of the floor");
+    // Paused: only the held body moves.
+    w.bodies.grab.as_mut().unwrap().to = v2(50.0, 30.0);
+    for _ in 0..60 {
+        bodies::step_held(&mut w, 1.0 / 60.0);
+    }
+    let b = w.bodies.get(id).unwrap();
+    assert!(b.to_world(at).sub(v2(50.0, 30.0)).len() < 0.3, "carried while paused: {:?}", b.to_world(at));
     // Let go: it falls back down.
     w.bodies.grab = None;
     run(&mut w, 180);
     let b = w.bodies.get(id).unwrap();
     assert!(b.pos.y > 55.0, "fell when let go: {:?}", b.pos);
+}
+
+#[test]
+fn dragging_a_pinned_bar_turns_it_on_its_axle() {
+    let mut w = world(80, 80);
+    fill(&mut w, 40, 10, 70, 13, IRON, 293.0);
+    let id = {
+        let c = cells(&w, 40, 10, 70, 13);
+        bodies::make(&mut w, &c)
+    }
+    .unwrap();
+    assert_eq!(bodies::add_axle(&mut w, v2(41.5, 11.5), None), 1);
+    // Hold its far end and pull it straight down below the pin.
+    let b = w.bodies.get(id).unwrap();
+    let at = b.to_local(v2(68.5, 11.5));
+    w.bodies.grab = Some(bodies::Grab { id, at, to: v2(41.5, 50.0), angle: 0.0 });
+    run(&mut w, 120);
+    let b = w.bodies.get(id).unwrap();
+    let q = b.to_world(at);
+    let (pa, pb) = w.bodies.joint_points(&w.bodies.joints[0]).unwrap();
+    assert!(pa.sub(pb).len() < 0.5, "stayed on its axle");
+    assert!((q.x - 41.5).abs() < 1.5 && q.y > 36.0, "hangs towards the mouse: {q:?}");
 }

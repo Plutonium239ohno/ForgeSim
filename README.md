@@ -72,12 +72,14 @@ categories: click one (or press 1–7) to open its list (with Molten and
 Powdered switches for metals and solids). Tab changes the drawing tool:
 brush, line, box, fill, select. Z opens a zoom window (click to lock it,
 then draw inside it). Select a region to copy, cut, paste (Ctrl+C X V),
-drag it, turn it (R) or mirror it (H). The mechanics tool (J) makes
-things move: click a solid and the whole piece of that material sets
-moving (drag to pull it about); Shift+click puts an axle through it,
-Ctrl+click a motor (scroll over a motor to set its speed); right-click
-takes an axle out, or fixes the object in place again. M does the same
-to the piece under the mouse, or to a selection (Shift+M: a piston).
+drag it, turn it (R) or mirror it (H). The mechanics tool (J) has three modes (Tab
+switches): **Move**: drag a solid to pick it up and carry it (a fixed
+piece of one material starts moving), scroll or R to turn it while held,
+right-click to fix it in place again; works paused too. **Axle**: click
+to put an axle through what's there (pinned to the world, or joining two
+objects), click one to take it out. **Motor**: the same, or click an
+axle to make it a motor; scroll over a motor to set its speed. M makes
+the piece under the mouse, or a selection, move (Shift+M: a piston).
 Everything else is in the menu on
 **Esc**: world settings (gravity, edges, atmosphere, ambient temperature),
 scenes, saves, drawing and display options, the key list, and Quit.
@@ -100,7 +102,7 @@ Saves go to `~/.local/share/forge-sim/saves`.
 | X H C | erase, heat, cool | O | paint over things |
 | Right mouse | erase | F3 | frame rate |
 | Shift, Ctrl | snap drawing to 45°, 15° | Ctrl+Q | quit |
-| M, Shift+M | make it move (piston) / fix it | J | mechanics |
+| M, Shift+M | make it move (piston) / fix it | J | mechanics (Tab: mode) |
 
 ## Plan
 

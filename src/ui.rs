@@ -53,6 +53,26 @@ pub enum Mode {
     Axle,
 }
 
+/// What the mechanics tool's click does (Tab changes it).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mech {
+    /// Pick things up (a fixed piece starts moving) and put them down.
+    Move,
+    Axle,
+    Motor,
+}
+
+impl Mech {
+    pub const ALL: [Mech; 3] = [Mech::Move, Mech::Axle, Mech::Motor];
+    pub fn name(self) -> &'static str {
+        match self {
+            Mech::Move => "Move",
+            Mech::Axle => "Axle",
+            Mech::Motor => "Motor",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     World,
@@ -68,6 +88,7 @@ const TABS: [(Tab, &str); 6] = [(Tab::World, "World"), (Tab::Scenes, "Scenes"), 
 pub struct App {
     pub shape: Shape,
     pub mode: Mode,
+    pub mech: Mech,
     /// Square brush (else round).
     pub square: bool,
     /// Brush radius (cells).
@@ -121,6 +142,7 @@ impl App {
         App {
             shape: Shape::Brush,
             mode: Mode::Paint,
+            mech: Mech::Move,
             square: false,
             brush: 6.0,
             material: mat::SAND,
@@ -703,13 +725,20 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         Mode::Erase => "Erase".into(),
         Mode::Heat => "Heat".into(),
         Mode::Cool => "Cool".into(),
-        Mode::Axle => "Mechanics".into(),
+        Mode::Axle => format!("Mechanics · {}", app.mech.name()),
     };
     let shape = app.shape.name();
     let mut parts = vec![what];
     if app.mode == Mode::Axle {
-        parts.pop();
-        parts.push("Mechanics: click a solid to set it moving, drag to pull · Shift+click axle · Ctrl+click motor (scroll: speed) · right-click remove / fix".into());
+        parts.push(
+            match app.mech {
+                Mech::Move => "drag a solid to pick it up and carry it · scroll turns it · right-click: fix in place",
+                Mech::Axle => "click to put one in, click one to take it out",
+                Mech::Motor => "click to put one in (or on an axle) · scroll over it: speed · click one to take it out",
+            }
+            .into(),
+        );
+        parts.push("Tab: move / axle / motor".into());
     } else if matches!(app.shape, Shape::Fill | Shape::Rect | Shape::Select) {
         parts.push(shape.into());
     } else {
@@ -901,7 +930,7 @@ const KEYS: [(&str, &str); 27] = [
     ("H, Shift+H", "mirror the selection"),
     ("M", "make it move / fix it (mouse or selection)"),
     ("Shift+M", "a piston (slides up and down)"),
-    ("J", "mechanics: move, drag, axles, motors"),
+    ("J", "mechanics (Tab: move, axle, motor)"),
     ("Ctrl+S", "save"),
     ("Delete", "clear (or delete the selection)"),
     ("G E A", "gravity, edges, atmosphere"),

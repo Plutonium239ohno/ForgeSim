@@ -14,7 +14,7 @@ use macroquad::prelude::*;
 use render::{Canvas, View};
 use sim_core::gui::{Gui, col};
 use std::time::Instant;
-use ui::{App, Mode, Shape, Tab};
+use ui::{App, Mech, Mode, Shape, Tab};
 
 /// Screen pixels per cell.
 const CELL_PX: f32 = 2.0;
@@ -581,6 +581,8 @@ async fn main() {
         let wheel = mouse_wheel().1;
         if wheel != 0.0 && !app.menu && (zoom.state == ZoomState::Aiming || in_window) {
             zoom.factor = (zoom.factor * if wheel > 0.0 { 1.25 } else { 0.8 }).clamp(1.5, 24.0);
+        } else if wheel != 0.0 && w.bodies.grab.is_some() {
+            // Turning what's carried (below).
         } else if wheel != 0.0 && in_world && !app.menu && app.mode == Mode::Axle && let Some(k) = bodies::motor_near(&w, bodies::v2(cell.x, cell.y), 3.0) {
             // Scrolling over a motor: its speed (through nought: the other way).
             let m = w.bodies.joints[k].motor.get_or_insert(0.0);
@@ -621,53 +623,70 @@ async fn main() {
                 sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
             }
         }
-        // ---- Mechanics (J): make things move, drag them, axles ----
+        // ---- Mechanics (J): move things, axles, motors ----
         let axles = app.mode == Mode::Axle && !selecting;
         if axles && in_world && !app.menu {
             let p = bodies::v2(cell.x, cell.y);
             let i = w.idx(cell_u.0, cell_u.1);
             if is_mouse_button_pressed(MouseButton::Left) {
                 history.save(&w);
-                if shift || ctrl {
-                    // An axle (Ctrl: a motor). A fixed piece there starts
-                    // moving first.
-                    let motor = if ctrl { Some(6.0) } else { None };
-                    if w.body[i] == 0
-                        && let Ok(c) = bodies::piece(&w, i)
-                    {
-                        bodies::make(&mut w, &c);
-                    }
-                    let what = if ctrl { "Motor" } else { "Axle" };
-                    match bodies::add_axle(&mut w, p, motor) {
-                        0 => app.say("No solid here to put an axle through"),
-                        1 => app.say(format!("{what}: held to the world{}", if ctrl { " (scroll over it: speed)" } else { ", free to turn" })),
-                        _ => app.say(format!("{what} joining the two")),
-                    }
-                } else if w.body[i] != 0 {
-                    let id = w.body[i];
-                    if let Some(b) = w.bodies.get(id) {
-                        w.bodies.grab = Some((id, b.to_local(p), p));
-                    }
-                } else {
-                    match bodies::piece(&w, i) {
-                        Ok(c) => {
-                            if let Some(id) = bodies::make(&mut w, &c) {
-                                app.say(format!("Moving: {} cells  (drag it · Shift+click: axle · right-click: fix it)", c.len()));
-                                if let Some(b) = w.bodies.get(id) {
-                                    w.bodies.grab = Some((id, b.to_local(p), p));
+                match app.mech {
+                    Mech::Move => {
+                        // Pick it up (a fixed piece starts moving).
+                        let id = if w.body[i] != 0 {
+                            Some(w.body[i])
+                        } else {
+                            match bodies::piece(&w, i) {
+                                Ok(c) => {
+                                    let id = bodies::make(&mut w, &c);
+                                    app.say(format!("Moving: {} cells  (right-click: fix it in place)", c.len()));
+                                    id
+                                }
+                                Err("not a solid") => None,
+                                Err(e) => {
+                                    app.say(format!("That piece is {e}: select it (S) and press M, or draw it in another material"));
+                                    None
                                 }
                             }
+                        };
+                        if let Some(b) = id.and_then(|id| w.bodies.get(id)) {
+                            w.bodies.grab = Some(bodies::Grab { id: b.id, at: b.to_local(p), to: p, angle: b.angle });
                         }
-                        Err("not a solid") => app.say("Click a solid to make it move"),
-                        Err(e) => app.say(format!("That piece is {e}: select it (S) and press M, or draw it in another material")),
+                    }
+                    Mech::Axle | Mech::Motor => {
+                        let motor = app.mech == Mech::Motor;
+                        if let Some(k) = bodies::axle_near(&w, p, 1.5) {
+                            // One here already: an axle becomes a motor (with the
+                            // motor tool), else it comes out.
+                            let j = &mut w.bodies.joints[k];
+                            if motor && j.motor.is_none() {
+                                j.motor = Some(6.0);
+                                app.say("Now a motor  (scroll over it: speed)");
+                            } else {
+                                w.bodies.joints.remove(k);
+                                app.say(if motor { "Motor taken out" } else { "Axle taken out" });
+                            }
+                        } else {
+                            if w.body[i] == 0
+                                && let Ok(c) = bodies::piece(&w, i)
+                            {
+                                bodies::make(&mut w, &c);
+                            }
+                            let what = if motor { "Motor" } else { "Axle" };
+                            match bodies::add_axle(&mut w, p, motor.then_some(6.0)) {
+                                0 => app.say(format!("Click on a solid to put a{} {} through it", if motor { "" } else { "n" }, what.to_lowercase())),
+                                1 => app.say(format!("{what}: held to the world{}", if motor { "  (scroll over it: speed)" } else { ", free to turn" })),
+                                _ => app.say(format!("{what} joining the two")),
+                            }
+                        }
                     }
                 }
             }
             if is_mouse_button_pressed(MouseButton::Right) {
                 history.save(&w);
-                let n = bodies::remove_axles(&mut w, p, 2.5);
+                let n = if app.mech == Mech::Move { 0 } else { bodies::remove_axles(&mut w, p, 2.5) };
                 if n > 0 {
-                    app.say(format!("Removed {n} axle{}", if n == 1 { "" } else { "s" }));
+                    app.say(format!("Took out {n} axle{}", if n == 1 { "" } else { "s" }));
                 } else if w.body[i] != 0 {
                     let id = w.body[i];
                     bodies::release(&mut w, id);
@@ -675,9 +694,19 @@ async fn main() {
                 }
             }
         }
-        // Dragging: the held point follows the mouse.
+        // Carrying: the held point follows the mouse; scroll (or R) turns it.
         if axles && left && let Some(g) = &mut w.bodies.grab {
-            g.2 = bodies::v2(cell.x.clamp(0.0, w.w as f32), cell.y.clamp(0.0, w.h as f32));
+            g.to = bodies::v2(cell.x.clamp(0.0, w.w as f32), cell.y.clamp(0.0, w.h as f32));
+            let step = 15f32.to_radians();
+            if wheel != 0.0 {
+                g.angle += if wheel > 0.0 { step } else { -step };
+            }
+            if is_key_pressed(KeyCode::R) {
+                g.angle += if shift { -std::f32::consts::FRAC_PI_2 } else { std::f32::consts::FRAC_PI_2 };
+            }
+            if app.paused {
+                bodies::step_held(&mut w, 1.0 / 60.0);
+            }
         } else {
             w.bodies.grab = None;
         }
@@ -803,7 +832,7 @@ async fn main() {
         // Things drawn on the world (main view, and again magnified).
         // Mechanics: what's under the mouse (the object, or the piece a
         // click would set moving).
-        let lit: Vec<usize> = if axles && in_world && w.bodies.grab.is_none() {
+        let lit: Vec<usize> = if axles && in_world && app.mech == Mech::Move && w.bodies.grab.is_none() {
             let i = w.idx(cell_u.0, cell_u.1);
             if w.body[i] != 0 {
                 w.bodies.get(w.body[i]).map(|b| b.stamped.iter().map(|&(i, _)| i as usize).collect()).unwrap_or_default()
@@ -876,21 +905,29 @@ async fn main() {
                             let (x, y) = ((i % w.w) as f32 * CELL_PX, (i / w.w) as f32 * CELL_PX);
                             draw_rectangle(x, y, CELL_PX, CELL_PX, Color::new(1.0, 0.85, 0.35, 0.16));
                         }
-                        if shift || ctrl {
-                            // Where an axle would go (it takes what's
-                            // within 1.6 cells).
-                            let r = 1.6 * CELL_PX;
-                            draw_circle_lines(pt.x, pt.y, r, px, c);
-                            draw_line(pt.x - r * 0.5, pt.y, pt.x + r * 0.5, pt.y, px, c);
-                            draw_line(pt.x, pt.y - r * 0.5, pt.x, pt.y + r * 0.5, px, c);
-                        } else {
-                            draw_circle(pt.x, pt.y, 1.5 * px, c);
+                        let near = bodies::axle_near(&w, bodies::v2(pt.x / CELL_PX, pt.y / CELL_PX), 1.5);
+                        match app.mech {
+                            Mech::Move => draw_circle(pt.x, pt.y, 1.5 * px, c),
+                            _ => {
+                                // Where an axle would go (it takes what's
+                                // within 1.6 cells); red: a click takes the
+                                // one there out.
+                                let out = near.is_some_and(|k| app.mech == Mech::Axle || w.bodies.joints[k].motor.is_some());
+                                let c = if out { Color::new(1.0, 0.4, 0.4, 0.9) } else { c };
+                                let r = 1.6 * CELL_PX;
+                                draw_circle_lines(pt.x, pt.y, r, px, c);
+                                draw_line(pt.x - r * 0.5, pt.y, pt.x + r * 0.5, pt.y, px, c);
+                                draw_line(pt.x, pt.y - r * 0.5, pt.x, pt.y + r * 0.5, px, c);
+                                if app.mech == Mech::Motor && !out {
+                                    draw_arrow_arc(pt, r * 1.5, px, c);
+                                }
+                            }
                         }
-                        if let Some((id, lq, t)) = w.bodies.grab
-                            && let Some(b) = w.bodies.get(id)
+                        if let Some(g) = w.bodies.grab
+                            && let Some(b) = w.bodies.get(g.id)
                         {
-                            let q = b.to_world(lq);
-                            draw_line(q.x * CELL_PX, q.y * CELL_PX, t.x * CELL_PX, t.y * CELL_PX, px, c);
+                            let q = b.to_world(g.at);
+                            draw_line(q.x * CELL_PX, q.y * CELL_PX, g.to.x * CELL_PX, g.to.y * CELL_PX, px, c);
                             draw_circle(q.x * CELL_PX, q.y * CELL_PX, 2.0 * px, c);
                         }
                     }
@@ -1147,7 +1184,10 @@ async fn main() {
             if is_key_pressed(KeyCode::U) {
                 app.celsius = !app.celsius;
             }
-            if is_key_pressed(KeyCode::Tab) {
+            if is_key_pressed(KeyCode::Tab) && app.mode == Mode::Axle {
+                let k = Mech::ALL.iter().position(|&x| x == app.mech).unwrap_or(0);
+                app.mech = Mech::ALL[if shift { (k + 2) % 3 } else { (k + 1) % 3 }];
+            } else if is_key_pressed(KeyCode::Tab) {
                 // Tab: the next drawing shape (Shift: the one before).
                 let k = Shape::ALL.iter().position(|&x| x == app.shape).unwrap_or(0);
                 let n = Shape::ALL.len();
@@ -1192,6 +1232,9 @@ async fn main() {
                 app.speed = (app.speed * 2.0).min(4.0);
             }
             for (k, s) in [(KeyCode::B, Shape::Brush), (KeyCode::L, Shape::Line), (KeyCode::R, Shape::Rect), (KeyCode::F, Shape::Fill)] {
+                if w.bodies.grab.is_some() {
+                    break;
+                }
                 if is_key_pressed(k) && !(sel_on && k == KeyCode::R) {
                     app.shape = s;
                 }
@@ -1379,4 +1422,19 @@ fn snap_vec(d: Vec2, step: f32) -> Vec2 {
     }
     let a = (d.y.atan2(d.x) / step).round() * step;
     vec2(a.cos(), a.sin()) * d.length()
+}
+
+/// A clockwise arc with an arrowhead round `p` (the motor tool's cursor).
+fn draw_arrow_arc(p: Vec2, r: f32, px: f32, c: Color) {
+    let q = |a: f32| p + vec2(a.cos(), a.sin()) * r;
+    let n = 10;
+    for k in 0..n {
+        let (a0, a1) = (k as f32 / n as f32 * 4.5, (k + 1) as f32 / n as f32 * 4.5);
+        draw_line(q(a0).x, q(a0).y, q(a1).x, q(a1).y, px, c);
+    }
+    let tip = q(4.5);
+    let along = vec2(-(4.5f32).sin(), (4.5f32).cos());
+    let out = vec2((4.5f32).cos(), (4.5f32).sin());
+    let h = 3.0 * px;
+    draw_triangle(tip + along * h, tip - along * h * 0.3 + out * h, tip - along * h * 0.3 - out * h, c);
 }
