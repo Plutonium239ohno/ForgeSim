@@ -97,6 +97,19 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         put(&mut o, &b.to_le_bytes())?;
     }
     crate::bodies::write(&w.bodies, &mut o);
+    // Parts layers: their cells.
+    o.push(w.layers.len() as u8);
+    for l in &w.layers {
+        let cells = l.cells();
+        o.extend_from_slice(&(cells.len() as u32).to_le_bytes());
+        for (i, m, a, t, b) in cells {
+            o.extend_from_slice(&i.to_le_bytes());
+            o.push(m);
+            o.extend_from_slice(&a.to_le_bytes());
+            o.extend_from_slice(&t.to_le_bytes());
+            o.extend_from_slice(&b.to_le_bytes());
+        }
+    }
     std::fs::write(path, o)
 }
 
@@ -187,6 +200,28 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
         }
         let mut rest = r.0;
         w.bodies = crate::bodies::read(&mut rest).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad moving objects"))?;
+        let mut r = Rd(rest);
+        if !r.0.is_empty() {
+            let nl = r.take(1)?[0] as usize;
+            let amb = w.settings.ambient;
+            for k in 0..nl {
+                let nc = r.u32()? as usize;
+                let mut cells = Vec::with_capacity(nc.min(n));
+                for _ in 0..nc {
+                    let i = r.u32()?;
+                    let m = r.take(1)?[0];
+                    let a = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
+                    let t = r.f32()?;
+                    let b = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
+                    if m < count {
+                        cells.push((i, m, a, t, b));
+                    }
+                }
+                if let Some(l) = w.layers.get_mut(k) {
+                    l.set_cells(&cells, amb);
+                }
+            }
+        }
         crate::bodies::reindex(&mut w);
         for i in 0..n {
             w.gd[i] = w.settings.ambient / w.t_gas_or_vapour(i).max(1.0);

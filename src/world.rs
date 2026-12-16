@@ -199,6 +199,10 @@ pub struct World {
     /// Which body each cell belongs to (0: none).
     pub body: Vec<u16>,
     pub bodies: crate::bodies::Bodies,
+    /// The parts layers (1.., after the world).
+    pub layers: Vec<Layer>,
+    /// The layer painting goes to (0: the world).
+    pub edit: u8,
     /// Gas pressure (atm) and amount of gas (cells' worth at ambient) in
     /// each open cell: sealed spaces hold their own pressure.
     pub pr: Vec<f32>,
@@ -224,6 +228,64 @@ pub struct World {
     pub energy_out: f64,
 }
 
+/// A brush's shape (Tab changes it, as in TPT).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tip {
+    Circle,
+    Square,
+    /// Point up.
+    Triangle,
+}
+
+impl Tip {
+    pub const ALL: [Tip; 3] = [Tip::Circle, Tip::Square, Tip::Triangle];
+    pub fn name(self) -> &'static str {
+        match self {
+            Tip::Circle => "circle",
+            Tip::Square => "square",
+            Tip::Triangle => "triangle",
+        }
+    }
+    /// Is (dx, dy) from the centre inside, with radii (rx, ry)? And how
+    /// near the middle (1 at the centre, 0 at the edge).
+    pub fn inside(self, dx: f32, dy: f32, rx: f32, ry: f32) -> Option<f32> {
+        let (u, v) = (dx / rx, dy / ry);
+        let f = match self {
+            Tip::Circle => 1.0 - (u * u + v * v),
+            Tip::Square => 1.0 - u.abs().max(v.abs()).powi(2),
+            // Apex at the top (v = −1), base along the bottom (v = 1).
+            Tip::Triangle => {
+                if v.abs() > 1.0 {
+                    return None;
+                }
+                let half = (v + 1.0) * 0.5;
+                if u.abs() > half + 1e-4 {
+                    return None;
+                }
+                1.0 - v.abs().max(if half > 0.0 { u.abs() / half } else { 0.0 })
+            }
+        };
+        (f >= -1e-4).then_some(f.max(0.0))
+    }
+}
+
+/// A brush: its shape and radii (cells).
+#[derive(Clone, Copy, Debug)]
+pub struct Pen {
+    pub tip: Tip,
+    pub rx: f32,
+    pub ry: f32,
+}
+
+impl Pen {
+    pub fn round(r: f32) -> Pen {
+        Pen { tip: Tip::Circle, rx: r, ry: r }
+    }
+    fn of(r: f32, square: bool) -> Pen {
+        Pen { tip: if square { Tip::Square } else { Tip::Circle }, rx: r, ry: r }
+    }
+}
+
 /// What a paint stroke puts down.
 #[derive(Clone, Copy, Debug)]
 pub struct Brush {
@@ -246,6 +308,57 @@ impl Brush {
     }
 }
 
+/// How many layers: the world (0), then parts layers.
+pub const LAYERS: usize = 4;
+
+/// A parts layer: solids only, fixed or moving, with no heat, air or
+/// fluids. Nothing on one layer touches anything on another; axles join
+/// moving objects across layers.
+#[derive(Clone)]
+pub struct Layer {
+    pub mat: Vec<Mat>,
+    pub aux: Vec<u16>,
+    pub t: Vec<f32>,
+    /// Which body each cell belongs to (0: none).
+    pub body: Vec<u16>,
+    /// Bumped whenever its fixed cells change (for drawing).
+    pub rev: u32,
+}
+
+impl Layer {
+    pub fn new(n: usize, ambient: f32) -> Layer {
+        Layer { mat: vec![EMPTY; n], aux: vec![0; n], t: vec![ambient; n], body: vec![0; n], rev: 1 }
+    }
+    pub fn clear_cell(&mut self, i: usize) {
+        self.mat[i] = EMPTY;
+        self.aux[i] = 0;
+        self.body[i] = 0;
+        self.rev = self.rev.wrapping_add(1);
+    }
+    /// Its non-empty cells: (cell, material, aux, temperature, body).
+    pub fn cells(&self) -> Vec<(u32, Mat, u16, f32, u16)> {
+        (0..self.mat.len()).filter(|&i| self.mat[i] != EMPTY).map(|i| (i as u32, self.mat[i], self.aux[i], self.t[i], self.body[i])).collect()
+    }
+    pub fn set_cells(&mut self, cells: &[(u32, Mat, u16, f32, u16)], ambient: f32) {
+        self.mat.fill(EMPTY);
+        self.aux.fill(0);
+        self.t.fill(ambient);
+        self.body.fill(0);
+        for &(i, m, a, t, b) in cells {
+            let i = i as usize;
+            if i < self.mat.len() {
+                (self.mat[i], self.aux[i], self.t[i], self.body[i]) = (m, a, t, b);
+            }
+        }
+        self.rev = self.rev.wrapping_add(1);
+    }
+}
+
+/// Can this go on a parts layer? Solids (not devices).
+pub fn part_ok(m: Mat) -> bool {
+    m != EMPTY && mat::get(m).kind == Kind::Solid && mat::get(m).device.is_none()
+}
+
 /// A saved state, for undo.
 pub struct Snapshot {
     w: usize,
@@ -262,6 +375,7 @@ pub struct Snapshot {
     time: f64,
     body: Vec<(u32, u16)>,
     bodies: crate::bodies::Bodies,
+    layers: Vec<Vec<(u32, Mat, u16, f32, u16)>>,
 }
 
 fn sparse(v: &[f32], usual: f32) -> Vec<(u32, f32)> {
@@ -302,6 +416,8 @@ impl World {
             nb_buf: Vec::new(),
             body: vec![0; n],
             bodies: Default::default(),
+            layers: (1..LAYERS).map(|_| Layer::new(n, settings.ambient)).collect(),
+            edit: 0,
             pr: vec![1.0; n],
             gd: vec![1.0; n],
             open_prev: vec![true; n],
@@ -342,8 +458,15 @@ impl World {
                 out.u[b] = self.u[a];
                 out.v[b] = self.v[a];
                 out.body[b] = self.body[a];
+                for (lo, li) in out.layers.iter_mut().zip(&self.layers) {
+                    lo.mat[b] = li.mat[a];
+                    lo.aux[b] = li.aux[a];
+                    lo.t[b] = li.t[a];
+                    lo.body[b] = li.body[a];
+                }
             }
         }
+        out.edit = self.edit;
         out.bodies = self.bodies.clone();
         crate::bodies::shift(&mut out.bodies, 0.0, nh as f32 - self.h as f32);
         crate::bodies::reindex(&mut out);
@@ -365,6 +488,7 @@ impl World {
             time: self.time,
             body: self.body.iter().enumerate().filter(|(_, b)| **b != 0).map(|(i, &b)| (i as u32, b)).collect(),
             bodies: self.bodies.clone(),
+            layers: self.layers.iter().map(|l| l.cells()).collect(),
         }
     }
 
@@ -399,6 +523,10 @@ impl World {
             self.body[i as usize] = b;
         }
         self.bodies = s.bodies.clone();
+        let amb = self.settings.ambient;
+        for (l, c) in self.layers.iter_mut().zip(&s.layers) {
+            l.set_cells(c, amb);
+        }
         crate::bodies::reindex(self);
         self.pr.fill(1.0);
         self.open_prev.fill(true);
@@ -407,6 +535,16 @@ impl World {
             self.gd[i] = self.settings.ambient / self.t_gas_or_vapour(i).max(1.0);
         }
         true
+    }
+
+    /// What's in cell i of a layer (0: the world).
+    pub fn mat_on(&self, layer: u8, i: usize) -> Mat {
+        if layer == 0 { self.mat[i] } else { self.layers[layer as usize - 1].mat[i] }
+    }
+
+    /// Which body has cell i of a layer (0: none).
+    pub fn body_on(&self, layer: u8, i: usize) -> u16 {
+        if layer == 0 { self.body[i] } else { self.layers[layer as usize - 1].body[i] }
     }
 
     #[inline]
@@ -650,8 +788,23 @@ impl World {
         self.aux[i] = 0;
     }
 
-    /// Paint one cell.
+    /// Paint one cell (of the layer being edited).
     pub fn paint_cell(&mut self, i: usize, b: &Brush) {
+        if self.edit > 0 {
+            let amb = self.settings.ambient;
+            let l = &mut self.layers[self.edit as usize - 1];
+            if b.mat == EMPTY {
+                if l.mat[i] != EMPTY {
+                    l.clear_cell(i);
+                }
+            } else if part_ok(b.mat) && (l.mat[i] == EMPTY || (b.replace && l.body[i] == 0)) && !(l.mat[i] == b.mat && l.aux[i] == b.aux) {
+                l.mat[i] = b.mat;
+                l.aux[i] = b.aux;
+                l.t[i] = b.temp.unwrap_or(amb);
+                l.rev = l.rev.wrapping_add(1);
+            }
+            return;
+        }
         let m = b.mat;
         if m == EMPTY {
             if self.mat[i] != EMPTY {
@@ -672,26 +825,28 @@ impl World {
         self.set_aux(i, m, temp, b.aux);
     }
 
-    /// Cells covered by a brush (disc or square of radius r) at (cx, cy).
-    fn stamp(&self, cx: f32, cy: f32, r: f32, square: bool, mut f: impl FnMut(usize, f32)) {
-        let r = r.max(0.5);
-        let r2 = r * r;
-        let (x0, x1) = ((cx - r).floor().max(0.0) as usize, ((cx + r).ceil().max(0.0) as usize).min(self.w));
-        let (y0, y1) = ((cy - r).floor().max(0.0) as usize, ((cy + r).ceil().max(0.0) as usize).min(self.h));
+    /// Cells covered by a brush at (cx, cy), and how near its middle.
+    pub fn stamp(&self, cx: f32, cy: f32, pen: Pen, mut f: impl FnMut(usize, f32)) {
+        let (rx, ry) = (pen.rx.max(0.5), pen.ry.max(0.5));
+        let (x0, x1) = ((cx - rx).floor().max(0.0) as usize, ((cx + rx).ceil().max(0.0) as usize).min(self.w));
+        let (y0, y1) = ((cy - ry).floor().max(0.0) as usize, ((cy + ry).ceil().max(0.0) as usize).min(self.h));
         for y in y0..y1 {
             for x in x0..x1 {
                 let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                let d2 = if square { dx.abs().max(dy.abs()).powi(2) } else { dx * dx + dy * dy };
-                if d2 <= r2 {
-                    f(y * self.w + x, 1.0 - d2 / r2);
+                if let Some(k) = pen.tip.inside(dx, dy, rx, ry) {
+                    f(y * self.w + x, k);
                 }
             }
         }
     }
 
     pub fn paint(&mut self, cx: f32, cy: f32, r: f32, square: bool, b: &Brush) {
+        self.paint_pen(cx, cy, Pen::of(r, square), b);
+    }
+
+    pub fn paint_pen(&mut self, cx: f32, cy: f32, pen: Pen, b: &Brush) {
         let mut cells = Vec::new();
-        self.stamp(cx, cy, r, square, |i, _| cells.push(i));
+        self.stamp(cx, cy, pen, |i, _| cells.push(i));
         for i in cells {
             self.paint_cell(i, b);
         }
@@ -699,11 +854,15 @@ impl World {
 
     /// Paint along a line (a brush dragged from a to b).
     pub fn paint_line(&mut self, a: (f32, f32), b: (f32, f32), r: f32, square: bool, brush: &Brush) {
+        self.paint_line_pen(a, b, Pen::of(r, square), brush);
+    }
+
+    pub fn paint_line_pen(&mut self, a: (f32, f32), b: (f32, f32), pen: Pen, brush: &Brush) {
         let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-        let n = (len / (r * 0.5).max(0.5)).ceil().max(1.0) as usize;
+        let n = (len / (pen.rx.min(pen.ry) * 0.5).max(0.5)).ceil().max(1.0) as usize;
         for s in 0..=n {
             let f = s as f32 / n as f32;
-            self.paint(a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, r, square, brush);
+            self.paint_pen(a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, pen, brush);
         }
     }
 
@@ -726,7 +885,7 @@ impl World {
             return;
         }
         let start = self.idx(x, y);
-        let target = self.mat[start];
+        let target = self.mat_on(self.edit, start);
         if target == brush.mat {
             return;
         }
@@ -740,7 +899,7 @@ impl World {
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 if let Some(j) = self.nb(cx, cy, dx, dy)
                     && !seen[j]
-                    && self.mat[j] == target
+                    && self.mat_on(self.edit, j) == target
                 {
                     seen[j] = true;
                     stack.push(j);
@@ -751,8 +910,16 @@ impl World {
 
     /// Heat (rate > 0) or cool a brush area, by `rate` K/s at its centre.
     pub fn heat_brush(&mut self, cx: f32, cy: f32, r: f32, square: bool, rate: f32, dt: f32) {
+        self.heat_pen(cx, cy, Pen::of(r, square), rate, dt);
+    }
+
+    pub fn heat_pen(&mut self, cx: f32, cy: f32, pen: Pen, rate: f32, dt: f32) {
+        if self.edit > 0 {
+            return;
+        }
+        let square = pen.tip == Tip::Square;
         let mut cells = Vec::new();
-        self.stamp(cx, cy, r, square, |i, f| cells.push((i, f)));
+        self.stamp(cx, cy, pen, |i, f| cells.push((i, f)));
         let gas = self.gas_active();
         for (i, f) in cells {
             let dk = rate * if square { 1.0 } else { f } * dt;
@@ -787,6 +954,9 @@ impl World {
         self.energy_out = 0.0;
         self.body.fill(0);
         self.bodies = Default::default();
+        for l in self.layers.iter_mut() {
+            l.set_cells(&[], amb);
+        }
         self.pr.fill(1.0);
         self.gd.fill(1.0);
         self.open_prev.fill(true);

@@ -14,7 +14,8 @@ use macroquad::prelude::*;
 use render::{Canvas, View};
 use sim_core::gui::{Gui, col};
 use std::time::Instant;
-use ui::{App, Mech, Mode, Shape, Tab};
+use ui::{App, Mech, Mode, Tab};
+use forge_sim::world::Tip;
 
 /// Screen pixels per cell.
 const CELL_PX: f32 = 2.0;
@@ -137,6 +138,13 @@ struct Floating {
     drag: bool,
 }
 
+/// What a Shift or Ctrl drag puts down.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Line,
+    Rect,
+}
+
 #[derive(Default)]
 struct Sel {
     region: Option<Region>,
@@ -147,11 +155,13 @@ struct Sel {
     /// See-through picture of what's carried, and which version of it.
     ghost: Option<(Texture2D, u64)>,
     version: u64,
+    /// Ctrl+C / X with nothing picked: done to the box dragged next.
+    after: Option<SelOp>,
 }
 
 impl Sel {
     fn active(&self, app: &App) -> bool {
-        app.shape == Shape::Select || self.floating.is_some()
+        app.select || self.floating.is_some()
     }
     fn carry(&mut self, f: Floating) {
         self.floating = Some(f);
@@ -209,7 +219,10 @@ fn sel_mouse(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App,
                 history.save(w);
                 sel.carry(Floating { origin: None, drag: false, ..f });
             } else if f.origin.is_none() {
+                // A paste put down: back to drawing (as in TPT).
                 app.say("Placed");
+                sel.region = None;
+                app.select = false;
             }
         }
         return;
@@ -238,16 +251,23 @@ fn sel_mouse(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App,
                 app.say("Nothing in that box");
             }
         }
+        // Ctrl+C / X then a box: copied (cut), and back to drawing.
+        if let Some(op) = sel.after.take()
+            && sel.region.is_some()
+        {
+            sel_op(w, sel, history, app, op, c);
+            sel.region = None;
+            app.select = false;
+        }
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum SelOp {
     Copy,
     Cut,
     Paste,
     Delete,
-    TurnCw,
     TurnCcw,
     FlipX,
     FlipY,
@@ -257,7 +277,6 @@ enum SelOp {
 
 fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op: SelOp, c: (usize, usize)) {
     let change = |clip: &mut Clip| match op {
-        SelOp::TurnCw => clip.rotate_cw(),
         SelOp::TurnCcw => clip.rotate_ccw(),
         SelOp::FlipX => clip.flip_x(),
         SelOp::FlipY => clip.flip_y(),
@@ -266,12 +285,12 @@ fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op
     // Carrying something: change it as it's carried.
     if sel.floating.is_some() {
         match op {
-            SelOp::TurnCw | SelOp::TurnCcw | SelOp::FlipX | SelOp::FlipY => {
+            SelOp::TurnCcw | SelOp::FlipX | SelOp::FlipY => {
                 let f = sel.floating.as_mut().unwrap();
                 let (cw, ch) = (f.clip.w as i32, f.clip.h as i32);
                 change(&mut f.clip);
                 // Turn about the middle of what's carried.
-                if matches!(op, SelOp::TurnCw | SelOp::TurnCcw) {
+                if op == SelOp::TurnCcw {
                     f.grab = (f.grab.0 + (cw - ch) / 2, f.grab.1 + (ch - cw) / 2);
                 }
                 sel.changed();
@@ -294,7 +313,10 @@ fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op
     match op {
         SelOp::Copy | SelOp::Cut => {
             let Some(r) = sel.region else {
-                app.say("Select something first (S or Tab: drag a box)");
+                // As in TPT: drag out what to copy (cut) next.
+                app.select = true;
+                sel.after = Some(op);
+                app.say(if op == SelOp::Cut { "Drag a box to cut" } else { "Drag a box to copy" });
                 return;
             };
             let clip = Clip::copy(w, r);
@@ -311,8 +333,8 @@ fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op
         SelOp::Paste => match sel.clipboard.clone() {
             Some(clip) => {
                 history.save(w);
-                app.shape = Shape::Select;
-                app.say("Click to place (Shift-click: more), R turns, H mirrors, Esc cancels");
+                app.select = true;
+                app.say("Click to place (Shift+click: more) · R turns · Shift+R, Ctrl+Shift+R mirror · right-click cancels");
                 let grab = (-(clip.w as i32) / 2, -(clip.h as i32) / 2);
                 sel.region = None;
                 sel.carry(Floating { clip, grab, origin: None, drag: false });
@@ -326,7 +348,7 @@ fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op
                 app.say("Deleted");
             }
         }
-        SelOp::TurnCw | SelOp::TurnCcw | SelOp::FlipX | SelOp::FlipY => {
+        SelOp::TurnCcw | SelOp::FlipX | SelOp::FlipY => {
             // Change it where it is: lift, change, put back about its middle.
             let Some(r) = sel.region else { return };
             history.save(w);
@@ -338,7 +360,7 @@ fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op
             sel.region = clip::hug(w, placed).or(Some(placed));
         }
         SelOp::All => {
-            app.shape = Shape::Select;
+            app.select = true;
             sel.region = clip::hug(w, Region { x: 0, y: 0, w: w.w, h: w.h });
         }
         SelOp::Cancel => sel.region = None,
@@ -484,6 +506,9 @@ async fn main() {
         Some("keys") => app.open_menu(Some(Tab::Keys)),
         _ => {}
     }
+    if let Some(l) = env("FORGE_LAYER").and_then(|s| s.parse::<u8>().ok()) {
+        w.edit = l.min(forge_sim::world::LAYERS as u8 - 1);
+    }
     if let Some(g) = env("FORGE_GROUP").and_then(|s| s.parse::<usize>().ok()) {
         app.open = Some(g.min(mat::GROUPS.len() - 1));
     }
@@ -504,11 +529,9 @@ async fn main() {
     let mut frame: u64 = 0;
     let mut history = History::default();
     let mut last_cell: Option<Vec2> = None;
-    let mut drag_from: Option<(Vec2, bool)> = None; // line/box start, right button
+    let mut drag_from: Option<(Vec2, bool, Drag)> = None; // line/box start, right button
     let (mut ctrl_at, mut z_plain) = (-1.0f64, false);
     let mut drag_end = Vec2::ZERO; // where a line/box ends (after snapping)
-    // A snapped brush stroke: where it started, and its direction once chosen.
-    let mut stroke: Option<(Vec2, Option<Vec2>)> = None;
     let mut step_debt = 0.0f32;
     let mut pending_size: Option<((usize, usize), u32)> = None;
     let mut labels: Vec<Label> = Vec::new();
@@ -574,8 +597,9 @@ async fn main() {
         let cell_u = (cell.x.clamp(0.0, w.w as f32 - 1.0) as usize, cell.y.clamp(0.0, w.h as f32 - 1.0) as usize);
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-        // Angle snapping while drawing: Shift to 45°, Ctrl to 15°.
-        let snap = if shift { Some(std::f32::consts::FRAC_PI_4) } else if ctrl { Some(std::f32::consts::PI / 12.0) } else { None };
+        let alt = is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt);
+        // As in TPT: Alt snaps a line to 45° (a box to a square).
+        let snap = alt.then_some(std::f32::consts::FRAC_PI_4);
 
         // ---- Mouse: tools ----
         let wheel = mouse_wheel().1;
@@ -593,14 +617,28 @@ async fn main() {
                 _ => format!("Motor: {:.0} rpm {}", (m * 60.0 / std::f32::consts::TAU).abs(), if m > 0.0 { "clockwise" } else { "anticlockwise" }),
             });
         } else if wheel != 0.0 && in_world && !app.menu {
-            app.brush = (app.brush * if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }).clamp(0.5, 40.0);
+            // As in TPT: Shift: across only, Ctrl: up and down only.
+            let grow = |r: f32| {
+                let step = if r < 2.0 { 0.5 } else { (r * 0.1).ceil() };
+                (r + if wheel > 0.0 { step } else { -step }).clamp(0.5, 60.0)
+            };
+            if !ctrl {
+                app.brush = grow(app.brush);
+            }
+            if !shift {
+                app.brush_y = grow(app.brush_y);
+            }
         }
         let left = is_mouse_button_down(MouseButton::Left);
         let right = is_mouse_button_down(MouseButton::Right);
         let pressed = is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right);
         let heat_mode = matches!(app.mode, Mode::Heat | Mode::Cool);
-        let brush = |app: &App, erase: bool| -> Brush {
-            if erase || app.mode == Mode::Erase {
+        // Left: the picked material (or tool); right: the right-hand one
+        // (as in TPT; erasing unless one is set).
+        let brush = |app: &App, right: bool| -> Brush {
+            if right && app.right != EMPTY {
+                Brush { mat: app.right, aux: 0, replace: app.replace, patchy: false, temp: None }
+            } else if right || app.mode == Mode::Erase {
                 Brush::erase()
             } else {
                 let m = app.paint_material();
@@ -620,6 +658,11 @@ async fn main() {
                 sel_mouse(&mut w, &mut sel, &mut history, &mut app, cell_u, p, released, shift);
             }
             if is_mouse_button_pressed(MouseButton::Right) && in_world {
+                if sel.region.is_none() && sel.floating.is_none() {
+                    // Nothing picked: back to drawing.
+                    app.select = false;
+                    sel.after = None;
+                }
                 sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
             }
         }
@@ -633,8 +676,8 @@ async fn main() {
                 match app.mech {
                     Mech::Move => {
                         // Pick it up (a fixed piece starts moving).
-                        let id = if w.body[i] != 0 {
-                            Some(w.body[i])
+                        let id = if w.body_on(w.edit, i) != 0 {
+                            Some(w.body_on(w.edit, i))
                         } else {
                             match bodies::piece(&w, i) {
                                 Ok(c) => {
@@ -671,7 +714,7 @@ async fn main() {
                             // clicked, and one of another material it
                             // meets there (so a click on the seam joins
                             // the two).
-                            if w.body[i] == 0
+                            if w.body_on(w.edit, i) == 0
                                 && let Ok(c) = bodies::piece(&w, i)
                             {
                                 bodies::make(&mut w, &c);
@@ -692,14 +735,14 @@ async fn main() {
                                 v
                             };
                             let moving = |w: &World| {
-                                let mut ids: Vec<u16> = near(w).iter().map(|&j| w.body[j]).filter(|&b| b != 0).collect();
+                                let mut ids: Vec<u16> = near(w).iter().map(|&j| w.body_on(w.edit, j)).filter(|&b| b != 0).collect();
                                 ids.sort();
                                 ids.dedup();
                                 ids.len()
                             };
                             if moving(&w) < 2 {
                                 for j in near(&w) {
-                                    if w.body[j] == 0
+                                    if w.body_on(w.edit, j) == 0
                                         && let Ok(c) = bodies::piece(&w, j)
                                     {
                                         bodies::make(&mut w, &c);
@@ -722,8 +765,8 @@ async fn main() {
                 let n = if app.mech == Mech::Move { 0 } else { bodies::remove_axles(&mut w, p, 2.5) };
                 if n > 0 {
                     app.say(format!("Took out {n} axle{}", if n == 1 { "" } else { "s" }));
-                } else if w.body[i] != 0 {
-                    let id = w.body[i];
+                } else if w.body_on(w.edit, i) != 0 {
+                    let id = w.body_on(w.edit, i);
                     bodies::release(&mut w, id);
                     app.say("Fixed in place");
                 }
@@ -745,78 +788,67 @@ async fn main() {
         } else {
             w.bodies.grab = None;
         }
-        if pressed && in_world && !selecting && !axles {
+        // ---- Drawing, as in TPT ----
+        // Shift+drag: a line; Ctrl+drag: a box; Ctrl+Shift+click: flood
+        // fill; middle click or Alt+click: pick up what's under the mouse.
+        let middle = is_mouse_button_pressed(MouseButton::Middle);
+        if in_world && !app.menu && (middle || (alt && is_mouse_button_pressed(MouseButton::Left) && !shift && !ctrl)) {
+            let m = w.mat_on(w.edit, w.idx(cell_u.0, cell_u.1));
+            let msg = app.sample(m);
+            app.say(msg);
+        } else if pressed && in_world && !selecting && !axles {
             history.save(&w);
             if right || !heat_mode {
-                match app.shape {
-                    Shape::Line | Shape::Rect => drag_from = Some((cell, right)),
-                    Shape::Fill => {
-                        let b = brush(&app, right);
-                        w.fill(cell.x as usize, cell.y as usize, &b);
-                    }
-                    Shape::Brush | Shape::Select => {}
+                if ctrl && shift {
+                    let b = brush(&app, right);
+                    w.fill(cell_u.0, cell_u.1, &b);
+                } else if ctrl {
+                    drag_from = Some((cell, right, Drag::Rect));
+                } else if shift {
+                    drag_from = Some((cell, right, Drag::Line));
                 }
             }
         }
-        let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles;
-        // Snapped stroke: held to a straight line from where it started (or
-        // where the key went down), at the first snapped angle it heads off in.
-        let mut cell = cell;
-        match (painting, snap) {
-            (true, Some(step)) => {
-                let (a, dir) = stroke.get_or_insert((last_cell.unwrap_or(cell), None));
-                let d = cell - *a;
-                if dir.is_none() && d.length() > 2.0 {
-                    *dir = Some(snap_vec(d, step).normalize());
-                }
-                cell = match dir {
-                    Some(u) => *a + *u * d.dot(*u),
-                    None => *a,
-                }
-                .clamp(Vec2::ZERO, vec2(w.w as f32 - 0.01, w.h as f32 - 0.01));
-            }
-            _ => stroke = None,
-        }
+        let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles && !(ctrl && shift) && !(alt && !app.menu);
         if painting {
             let from = last_cell.unwrap_or(cell);
             if heat_mode && !right {
                 let sign = if app.mode == Mode::Heat { 1.0 } else { -1.0 };
-                w.heat_brush(cell.x, cell.y, app.brush, app.square, sign * app.heat_rate, get_frame_time().min(0.05));
-            } else if app.shape == Shape::Brush {
+                w.heat_pen(cell.x, cell.y, app.pen(), sign * app.heat_rate, get_frame_time().min(0.05));
+            } else {
                 let mut b = brush(&app, right);
                 b.patchy = !app.replace;
-                w.paint_line((from.x, from.y), (cell.x, cell.y), app.brush, app.square, &b);
+                w.paint_line_pen((from.x, from.y), (cell.x, cell.y), app.pen(), &b);
             }
             last_cell = Some(cell);
         } else {
             last_cell = None;
         }
         // Line / box: put down on release.
-        if let Some((start, erase)) = drag_from {
+        if let Some((start, erase, kind)) = drag_from {
             let lim = vec2(w.w as f32 - 0.01, w.h as f32 - 0.01);
             let mut end = cell.clamp(Vec2::ZERO, lim);
             if let Some(step) = snap {
                 let d = end - start;
-                end = match app.shape {
-                    Shape::Line => start + snap_vec(d, step),
-                    // A box snaps to a square.
-                    _ => start + vec2(d.x.signum(), d.y.signum()) * d.x.abs().max(d.y.abs()),
+                end = match kind {
+                    Drag::Line => start + snap_vec(d, step),
+                    Drag::Rect => start + vec2(d.x.signum(), d.y.signum()) * d.x.abs().max(d.y.abs()),
                 }
                 .clamp(Vec2::ZERO, lim);
             }
             drag_end = end;
             if !(left || right) {
                 let b = brush(&app, erase);
-                match app.shape {
-                    Shape::Line => w.paint_line((start.x, start.y), (end.x, end.y), app.brush, app.square, &b),
-                    _ => w.paint_rect((start.x, start.y), (end.x, end.y), &b),
+                match kind {
+                    Drag::Line => w.paint_line_pen((start.x, start.y), (end.x, end.y), app.pen(), &b),
+                    Drag::Rect => w.paint_rect((start.x, start.y), (end.x, end.y), &b),
                 }
                 drag_from = None;
             }
         }
 
-        // Leaving the Select tool: a paste is dropped, a move put back.
-        if app.shape != Shape::Select {
+        // Leaving selecting: a paste is dropped, a move put back.
+        if !app.select {
             if sel.floating.is_some() {
                 sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
             }
@@ -852,7 +884,7 @@ async fn main() {
         // ---- Draw ----
         clear_background(Color::from_rgba(8, 8, 11, 255));
         canvas.paint(&w, app.view);
-        canvas.draw(dest);
+        canvas.draw(&w, dest, w.edit);
         for l in &labels {
             let tw = gui.text_width(&l.text, 11.0);
             let (x, y) = ((l.at.x - tw * 0.5 - 3.0).max(0.0), (l.at.y - 17.0).max(0.0));
@@ -869,8 +901,8 @@ async fn main() {
         // click would set moving).
         let lit: Vec<usize> = if axles && in_world && app.mech == Mech::Move && w.bodies.grab.is_none() {
             let i = w.idx(cell_u.0, cell_u.1);
-            if w.body[i] != 0 {
-                w.bodies.get(w.body[i]).map(|b| b.stamped.iter().map(|&(i, _)| i as usize).collect()).unwrap_or_default()
+            if w.body_on(w.edit, i) != 0 {
+                w.bodies.get(w.body_on(w.edit, i)).map(|b| b.stamped.iter().map(|&(i, _)| i as usize).collect()).unwrap_or_default()
             } else {
                 bodies::piece(&w, i).unwrap_or_default()
             }
@@ -913,29 +945,23 @@ async fn main() {
                     Mode::Paint => Color::from_rgba(k[0].max(90), k[1].max(90), k[2].max(90), 220),
                 };
                 let c = if right { Color::new(1.0, 0.4, 0.4, 0.7) } else { c };
-                let r = app.brush * CELL_PX;
-                let ring = |p: Vec2| {
-                    if app.square {
-                        draw_rectangle_lines(p.x - r, p.y - r, 2.0 * r, 2.0 * r, px, c);
-                    } else {
-                        draw_circle_lines(p.x, p.y, r, px, c);
-                    }
-                };
-                match (drag_from, app.shape) {
-                    (Some((s, _)), Shape::Line) => {
+                let (rx, ry) = (app.brush * CELL_PX, app.brush_y * CELL_PX);
+                let ring = |p: Vec2| draw_tip(p, app.tip, rx, ry, px, c);
+                match drag_from.map(|d| (d.0, d.2)) {
+                    Some((s, Drag::Line)) => {
                         let (a, b) = (s * CELL_PX, drag_end * CELL_PX);
-                        draw_line(a.x, a.y, b.x, b.y, (2.0 * r).max(px), Color::new(c.r, c.g, c.b, 0.35));
+                        draw_line(a.x, a.y, b.x, b.y, (rx + ry).max(px), Color::new(c.r, c.g, c.b, 0.35));
                         ring(a);
                         ring(b);
                     }
-                    (Some((s, _)), _) => {
+                    Some((s, Drag::Rect)) => {
                         let a = s * CELL_PX;
                         let pt = drag_end * CELL_PX;
                         let (x0, y0) = (a.x.min(pt.x), a.y.min(pt.y));
                         draw_rectangle(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), Color::new(c.r, c.g, c.b, 0.25));
                         draw_rectangle_lines(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), px, c);
                     }
-                    _ if app.mode == Mode::Axle => {
+                    None if app.mode == Mode::Axle => {
                         for &i in &lit {
                             let (x, y) = ((i % w.w) as f32 * CELL_PX, (i / w.w) as f32 * CELL_PX);
                             draw_rectangle(x, y, CELL_PX, CELL_PX, Color::new(1.0, 0.85, 0.35, 0.16));
@@ -966,12 +992,13 @@ async fn main() {
                             draw_circle(q.x * CELL_PX, q.y * CELL_PX, 2.0 * px, c);
                         }
                     }
-                    (None, Shape::Fill) if !heat_mode => draw_circle(pt.x, pt.y, 3.0 * px, c),
-                    (None, Shape::Rect) if !heat_mode => {
+                    // Ctrl+Shift: a fill; Ctrl: a box's corner.
+                    None if ctrl && shift && !heat_mode => draw_circle(pt.x, pt.y, 3.0 * px, c),
+                    None if ctrl && !heat_mode => {
                         draw_line(pt.x - 6.0 * px, pt.y, pt.x + 6.0 * px, pt.y, px, c);
                         draw_line(pt.x, pt.y - 6.0 * px, pt.x, pt.y + 6.0 * px, px, c);
                     }
-                    _ => ring(if stroke.is_some() { cell * CELL_PX } else { pt }),
+                    _ => ring(pt),
                 }
             }
             // Axles: a hub on each (a motor's has an arrow round it).
@@ -1003,9 +1030,8 @@ async fn main() {
         overlays(1.0);
         // The snapped angle, by the cursor.
         let angle_of = |d: Vec2| (-d.y).atan2(d.x).to_degrees().rem_euclid(360.0).round() as i32 % 360;
-        let shown = match (drag_from, stroke) {
-            (Some((s, _)), _) if snap.is_some() && app.shape == Shape::Line && (drag_end - s).length() > 0.5 => Some(angle_of(drag_end - s)),
-            (None, Some((_, Some(u)))) => Some(angle_of(u)),
+        let shown = match drag_from {
+            Some((s, _, Drag::Line)) if snap.is_some() && (drag_end - s).length() > 0.5 => Some(angle_of(drag_end - s)),
             _ => None,
         };
         if let Some(deg) = shown {
@@ -1025,7 +1051,7 @@ async fn main() {
             draw_rectangle_lines(src.x, src.y, src.w, src.h, 1.0, frame_col);
             draw_rectangle(zdst.x, zdst.y, zdst.w, zdst.h, Color::from_rgba(8, 8, 11, 255));
             set_camera(&zoom.camera(zdst));
-            canvas.draw(dest);
+            canvas.draw(&w, dest, w.edit);
             overlays(1.0 / zoom.factor);
             set_default_camera();
             draw_rectangle_lines(zdst.x - 1.0, zdst.y - 1.0, zdst.w + 2.0, zdst.h + 2.0, 2.0, frame_col);
@@ -1129,14 +1155,18 @@ async fn main() {
         // Selections: Ctrl+V with any tool; the rest while selecting.
         if ctrl && !app.menu {
             for (key, op) in [(KeyCode::C, SelOp::Copy), (KeyCode::X, SelOp::Cut), (KeyCode::V, SelOp::Paste), (KeyCode::A, SelOp::All)] {
-                if is_key_pressed(key) && (sel_on || op == SelOp::Paste || op == SelOp::All) {
+                if is_key_pressed(key) {
                     sel_op(&mut w, &mut sel, &mut history, &mut app, op, cell_u);
                 }
             }
+            if shift && is_key_pressed(KeyCode::R) && sel_on {
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::FlipY, cell_u);
+            }
         }
         if sel_on && !ctrl {
+            // As in TPT: R turns anticlockwise, Shift+R mirrors left to right.
             if is_key_pressed(KeyCode::R) {
-                sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::TurnCcw } else { SelOp::TurnCw }, cell_u);
+                sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::FlipX } else { SelOp::TurnCcw }, cell_u);
             }
             if is_key_pressed(KeyCode::H) {
                 sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::FlipY } else { SelOp::FlipX }, cell_u);
@@ -1179,9 +1209,6 @@ async fn main() {
                     app.open = if app.open == Some(k) { None } else { Some(k) };
                 }
             }
-            if is_key_pressed(KeyCode::Q) {
-                app.square = !app.square;
-            }
             for (key, m) in [(KeyCode::X, Mode::Erase), (KeyCode::H, Mode::Heat), (KeyCode::C, Mode::Cool)] {
                 if is_key_pressed(key) && !(sel_on && key == KeyCode::H) {
                     app.mode = if app.mode == m { Mode::Paint } else { m };
@@ -1190,8 +1217,8 @@ async fn main() {
             if is_key_pressed(KeyCode::M) && in_world && !(sel_on && sel.region.is_some()) {
                 history.save(&w);
                 let i = w.idx(cell_u.0, cell_u.1);
-                if w.body[i] != 0 {
-                    let id = w.body[i];
+                if w.body_on(w.edit, i) != 0 {
+                    let id = w.body_on(w.edit, i);
                     bodies::release(&mut w, id);
                     app.say("Fixed in place");
                 } else {
@@ -1223,24 +1250,38 @@ async fn main() {
                 let k = Mech::ALL.iter().position(|&x| x == app.mech).unwrap_or(0);
                 app.mech = Mech::ALL[if shift { (k + 2) % 3 } else { (k + 1) % 3 }];
             } else if is_key_pressed(KeyCode::Tab) {
-                // Tab: the next drawing shape (Shift: the one before).
-                let k = Shape::ALL.iter().position(|&x| x == app.shape).unwrap_or(0);
-                let n = Shape::ALL.len();
-                app.shape = Shape::ALL[if shift { (k + n - 1) % n } else { (k + 1) % n }];
-                app.say(format!("Tool: {}", app.shape.name()));
+                // Tab: the brush's shape (as in TPT).
+                let k = Tip::ALL.iter().position(|&x| x == app.tip).unwrap_or(0);
+                app.tip = Tip::ALL[if shift { (k + 2) % 3 } else { (k + 1) % 3 }];
             }
             if is_key_pressed(KeyCode::S) {
-                app.shape = Shape::Select;
-                app.say("Select: drag a box");
+                app.select = !app.select;
+                sel.after = None;
+                if app.select {
+                    app.say("Select: drag a box  (right-click or S: back to drawing)");
+                }
+            }
+            if is_key_pressed(KeyCode::L) {
+                // The next layer (Shift: the one before).
+                let n = forge_sim::world::LAYERS as u8;
+                w.edit = if shift { (w.edit + n - 1) % n } else { (w.edit + 1) % n };
+                app.say(match w.edit {
+                    0 => "World layer".to_string(),
+                    k => format!("Parts layer {k}: solids only, touching nothing on other layers (axles join across)"),
+                });
             }
             if is_key_pressed(KeyCode::F3) {
                 app.show_fps = !app.show_fps;
             }
-            if is_key_pressed(KeyCode::Minus) {
-                app.brush = (app.brush / 1.2).max(0.5);
-            }
-            if is_key_pressed(KeyCode::Equal) {
-                app.brush = (app.brush * 1.2).min(40.0);
+            // [ ]: brush size (Alt: by one cell), as in TPT.
+            for (key, up) in [(KeyCode::LeftBracket, false), (KeyCode::RightBracket, true)] {
+                if is_key_pressed(key) {
+                    let f = |r: f32| {
+                        let step = if alt { 1.0 } else { (r * 0.2).max(1.0) };
+                        (r + if up { step } else { -step }).clamp(0.5, 60.0)
+                    };
+                    (app.brush, app.brush_y) = (f(app.brush), f(app.brush_y));
+                }
             }
             if is_key_pressed(KeyCode::Delete) && !sel_on {
                 history.save(&w);
@@ -1256,23 +1297,15 @@ async fn main() {
             if is_key_pressed(KeyCode::Space) {
                 app.paused = !app.paused;
             }
-            if is_key_pressed(KeyCode::Period) {
+            if is_key_pressed(KeyCode::F) || is_key_pressed(KeyCode::Period) {
                 app.step_once = true;
                 app.paused = true;
             }
-            if is_key_pressed(KeyCode::LeftBracket) {
+            if is_key_pressed(KeyCode::Minus) {
                 app.speed = (app.speed / 2.0).max(0.25);
             }
-            if is_key_pressed(KeyCode::RightBracket) {
+            if is_key_pressed(KeyCode::Equal) {
                 app.speed = (app.speed * 2.0).min(4.0);
-            }
-            for (k, s) in [(KeyCode::B, Shape::Brush), (KeyCode::L, Shape::Line), (KeyCode::R, Shape::Rect), (KeyCode::F, Shape::Fill)] {
-                if w.bodies.grab.is_some() {
-                    break;
-                }
-                if is_key_pressed(k) && !(sel_on && k == KeyCode::R) {
-                    app.shape = s;
-                }
             }
             if is_key_pressed(KeyCode::G) {
                 let k = Gravity::ALL.iter().position(|&g| g == w.settings.gravity).unwrap_or(0);
@@ -1331,8 +1364,21 @@ fn load_world(w: &mut World, history: &mut History, app: &mut App, p: &std::path
 
 /// What's in a cell, for the hover tooltip.
 fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
-    let m = w.mat[i];
     let mut v = Vec::new();
+    if w.edit > 0 {
+        // A parts layer: what's on it here.
+        let l = &w.layers[w.edit as usize - 1];
+        let m = l.mat[i];
+        if m == EMPTY {
+            return v;
+        }
+        v.push(mat::get(m).name.to_string());
+        if let Some(b) = w.bodies.get(l.body[i]) {
+            v.push(format!("moving object · {:.1} kg · {:.0} rpm", b.mass, b.rpm()));
+        }
+        return v;
+    }
+    let m = w.mat[i];
     let gas_line = || {
         if w.settings.atmosphere.is_vacuum() {
             "Vacuum".to_string()
@@ -1385,7 +1431,7 @@ fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
         mat::TURBINE => v.push(fmt_power(w.power[i])),
         _ => {}
     }
-    if let Some(b) = w.bodies.get(w.body[i]) {
+    if let Some(b) = w.bodies.get(w.body_on(w.edit, i)) {
         let mut l = String::from(if b.upright { "piston" } else { "moving object" });
         l += &format!(" · {:.2} kg", b.mass);
         let rpm = b.rpm();
@@ -1414,13 +1460,13 @@ fn make_body(w: &mut World, rg: Region, piston: bool) -> String {
     for y in rg.y..(rg.y + rg.h).min(w.h) {
         for x in rg.x..(rg.x + rg.w).min(w.w) {
             let i = w.idx(x, y);
-            let m = w.mat[i];
+            let m = w.mat_on(w.edit, i);
             if m == EMPTY {
                 continue;
             }
-            if w.body[i] != 0 {
-                if !ids.contains(&w.body[i]) {
-                    ids.push(w.body[i]);
+            if w.body_on(w.edit, i) != 0 {
+                if !ids.contains(&w.body_on(w.edit, i)) {
+                    ids.push(w.body_on(w.edit, i));
                 }
             } else if matches!(mat::get(m).kind, mat::Kind::Solid) && !forge_sim::devices::is_device(m) {
                 cells.push(i);
@@ -1472,4 +1518,23 @@ fn draw_arrow_arc(p: Vec2, r: f32, px: f32, c: Color) {
     let out = vec2((4.5f32).cos(), (4.5f32).sin());
     let h = 3.0 * px;
     draw_triangle(tip + along * h, tip - along * h * 0.3 + out * h, tip - along * h * 0.3 - out * h, c);
+}
+
+/// A brush's outline at p (radii in px).
+fn draw_tip(p: Vec2, tip: forge_sim::world::Tip, rx: f32, ry: f32, px: f32, c: Color) {
+    use forge_sim::world::Tip;
+    match tip {
+        Tip::Circle => {
+            let n = 48;
+            for k in 0..n {
+                let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                draw_line(p.x + a0.cos() * rx, p.y + a0.sin() * ry, p.x + a1.cos() * rx, p.y + a1.sin() * ry, px, c);
+            }
+        }
+        Tip::Square => draw_rectangle_lines(p.x - rx, p.y - ry, 2.0 * rx, 2.0 * ry, px, c),
+        Tip::Triangle => {
+            let (t, l, r) = (vec2(p.x, p.y - ry), vec2(p.x - rx, p.y + ry), vec2(p.x + rx, p.y + ry));
+            draw_triangle_lines(t, l, r, px, c);
+        }
+    }
 }

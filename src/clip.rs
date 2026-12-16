@@ -35,7 +35,7 @@ pub fn hug(w: &World, r: Region) -> Option<Region> {
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
     for y in r.y..(r.y + r.h).min(w.h) {
         for x in r.x..(r.x + r.w).min(w.w) {
-            if w.mat[w.idx(x, y)] != EMPTY {
+            if w.mat_on(w.edit, w.idx(x, y)) != EMPTY {
                 x0 = x0.min(x);
                 y0 = y0.min(y);
                 x1 = x1.max(x);
@@ -62,6 +62,14 @@ impl Clip {
                     continue;
                 }
                 let (i, k) = (w.idx(wx, wy), y * r.w + x);
+                if w.edit > 0 {
+                    // A parts layer.
+                    let l = &w.layers[w.edit as usize - 1];
+                    c.mat[k] = l.mat[i];
+                    c.t[k] = l.t[i];
+                    c.aux[k] = l.aux[i];
+                    continue;
+                }
                 c.mat[k] = w.mat[i];
                 c.t[k] = w.t[i];
                 c.aux[k] = w.aux[i];
@@ -128,6 +136,16 @@ impl Clip {
                     continue;
                 }
                 let i = w.idx(wx as usize, wy as usize);
+                if w.edit > 0 {
+                    // A parts layer takes solids only, and not over a
+                    // moving object.
+                    let l = &mut w.layers[w.edit as usize - 1];
+                    if crate::world::part_ok(m) && l.body[i] == 0 {
+                        (l.mat[i], l.t[i], l.aux[i]) = (m, self.t[k], self.aux[k]);
+                        l.rev = l.rev.wrapping_add(1);
+                    }
+                    continue;
+                }
                 w.set_aux(i, m, self.t[k], self.aux[k]);
                 w.fuel[i] = self.fuel[k];
                 w.latent[i] = self.latent[k];
@@ -163,7 +181,12 @@ pub fn clear(w: &mut World, r: Region) {
     for y in r.y..(r.y + r.h).min(w.h) {
         for x in r.x..(r.x + r.w).min(w.w) {
             let i = w.idx(x, y);
-            if w.mat[i] != EMPTY {
+            if w.edit > 0 {
+                let l = &mut w.layers[w.edit as usize - 1];
+                if l.mat[i] != EMPTY {
+                    l.clear_cell(i);
+                }
+            } else if w.mat[i] != EMPTY {
                 w.clear_cell(i);
             }
         }

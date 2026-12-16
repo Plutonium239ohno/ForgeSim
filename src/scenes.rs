@@ -299,12 +299,15 @@ pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
             let along = px * ux + py * uy;
             let across = (px * -uy + py * ux).abs();
             if along >= -2.0 && along <= len + 2.0 && across <= 2.0 {
+                // On parts layer 1: it passes over the piston, flywheel and
+                // crankcase without touching them (only its pins join it).
                 let i = w.idx(x as usize, y as usize);
-                // Where it overlaps the piston or flywheel, it's theirs.
-                if w.mat[i] == EMPTY {
-                    put(w, x, y, x + 1, y + 1, ALUMINIUM, 0);
-                    rod.push(i);
-                }
+                let amb = w.settings.ambient;
+                let l = &mut w.layers[0];
+                l.mat[i] = ALUMINIUM;
+                l.t[i] = amb;
+                l.rev = l.rev.wrapping_add(1);
+                rod.push(i);
             }
         }
     }
@@ -318,7 +321,11 @@ pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
     }
     let flywheel = bodies::make(w, &fw)?;
     let piston_id = bodies::make(w, &piston)?;
-    let rod_id = bodies::make(w, &rod)?;
+    let edit = w.edit;
+    w.edit = 1;
+    let rod_id = bodies::make(w, &rod);
+    w.edit = edit;
+    let rod_id = rod_id?;
     // Axles: flywheel to the world, rod to the flywheel (crank pin), rod to
     // the piston (gudgeon pin).
     let f = w.bodies.get(flywheel)?.clone();

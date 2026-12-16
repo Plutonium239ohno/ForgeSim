@@ -109,6 +109,8 @@ pub struct Body {
     drag: f32,
     /// Slides but never turns (a piston, a slide).
     pub upright: bool,
+    /// The layer it's on (0: the world): it meets only what's on it.
+    pub layer: u8,
     /// Sealed gas spaces it borders: (space, push per pascal (m², summed
     /// over its faces), turning per pascal (m³)).
     gas: Vec<(u32, V2, f32)>,
@@ -220,6 +222,11 @@ impl Body {
             + 0.71
     }
 
+    /// Its layout's size (cells): `cells` sit in 0..w × 0..h.
+    pub fn size(&self) -> (i32, i32) {
+        (self.lw, self.lh)
+    }
+
     /// Turning speed in revolutions per minute.
     pub fn rpm(&self) -> f32 {
         self.omega * 60.0 / std::f32::consts::TAU
@@ -253,6 +260,24 @@ fn is_solid_static(w: &World, i: usize) -> bool {
     w.body[i] == 0 && w.mat[i] != EMPTY && matches!(mat::get(w.mat[i]).kind, Kind::Solid)
 }
 
+/// A fixed solid cell on a layer.
+fn static_on(w: &World, layer: u8, i: usize) -> bool {
+    if layer == 0 {
+        is_solid_static(w, i)
+    } else {
+        let l = &w.layers[layer as usize - 1];
+        l.body[i] == 0 && l.mat[i] != EMPTY
+    }
+}
+
+fn set_body(w: &mut World, layer: u8, i: usize, id: u16) {
+    if layer == 0 {
+        w.body[i] = id;
+    } else {
+        w.layers[layer as usize - 1].body[i] = id;
+    }
+}
+
 fn gas_open(m: Mat) -> bool {
     mat::gas_open(m)
 }
@@ -271,10 +296,11 @@ pub const VAPOUR_GAS: f32 = 3.0;
 /// Make a body of these grid cells (the solid ones that aren't in a body
 /// yet). Returns its id.
 pub fn make(w: &mut World, cells: &[usize]) -> Option<u16> {
+    let layer = w.edit;
     let cells: Vec<usize> = cells
         .iter()
         .copied()
-        .filter(|&i| is_solid_static(w, i) && mat::get(w.mat[i]).device.is_none())
+        .filter(|&i| static_on(w, layer, i) && mat::get(w.mat_on(layer, i)).device.is_none())
         .collect();
     if cells.is_empty() {
         return None;
@@ -308,24 +334,31 @@ pub fn make(w: &mut World, cells: &[usize]) -> Option<u16> {
         torque: 0.0,
         drag: 0.0,
         upright: false,
+        layer,
         gas: Vec::new(),
     };
     for &i in &cells {
+        let (m, t, latent, fuel, aux) = if layer == 0 {
+            (w.mat[i], w.t[i], w.latent[i], w.fuel[i], w.aux[i])
+        } else {
+            let l = &w.layers[layer as usize - 1];
+            (l.mat[i], l.t[i], 0.0, 1.0, l.aux[i])
+        };
         b.cells.push(BCell {
             ix: (i % w.w - x0) as i32,
             iy: (i / w.w - y0) as i32,
-            mat: w.mat[i],
-            t: w.t[i],
-            latent: w.latent[i],
-            fuel: w.fuel[i],
-            aux: w.aux[i],
+            mat: m,
+            t,
+            latent,
+            fuel,
+            aux,
         });
     }
     b.rebuild();
     b.pos = v2(x0 as f32 + b.com.x, y0 as f32 + b.com.y);
     b.prev_pos = b.pos;
     for (k, &i) in cells.iter().enumerate() {
-        w.body[i] = id;
+        set_body(w, layer, i, id);
         b.stamped.push((i as u32, k as u32));
     }
     w.bodies.list.push(b);
@@ -339,9 +372,10 @@ pub const PIECE_MAX: usize = 8000;
 /// cells of the same material joined to it. Err: why it can't (not a
 /// solid, or joined to the edge or to too much).
 pub fn piece(w: &World, i: usize) -> Result<Vec<usize>, &'static str> {
-    let m = w.mat[i];
-    if !is_solid_static(w, i) || mat::get(m).device.is_some() {
-        return Err(if w.body[i] != 0 { "already moving" } else { "not a solid" });
+    let l = w.edit;
+    let m = w.mat_on(l, i);
+    if !static_on(w, l, i) || mat::get(m).device.is_some() {
+        return Err(if w.body_on(l, i) != 0 { "already moving" } else { "not a solid" });
     }
     let mut seen = vec![i];
     let mut stack = vec![i];
@@ -353,7 +387,7 @@ pub fn piece(w: &World, i: usize) -> Result<Vec<usize>, &'static str> {
         }
         for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
             let Some(j) = w.nb(x, y, dx, dy) else { continue };
-            if w.mat[j] == m && w.body[j] == 0 && mark.insert(j) {
+            if w.mat_on(l, j) == m && w.body_on(l, j) == 0 && mark.insert(j) {
                 if seen.len() >= PIECE_MAX {
                     return Err("too big");
                 }
@@ -406,16 +440,19 @@ pub fn add_axle(w: &mut World, p: V2, motor: Option<f32>) -> usize {
             if c.len() > 1.6 {
                 continue;
             }
-            let b = w.body[w.idx(x as usize, y as usize)];
-            if b != 0 && !found.contains(&b) {
-                found.push(b);
+            for l in 0..crate::world::LAYERS as u8 {
+                let b = w.body_on(l, w.idx(x as usize, y as usize));
+                if b != 0 && !found.contains(&b) {
+                    found.push(b);
+                }
             }
         }
     }
-    // Nearest first.
+    // On the layer being edited first, then nearest first.
     found.sort_by(|&a, &b| {
-        let d = |id: u16| w.bodies.get(id).map_or(f32::MAX, |x| x.pos.sub(p).len());
-        d(a).total_cmp(&d(b))
+        let d = |id: u16| w.bodies.get(id).map_or((true, f32::MAX), |x| (x.layer != w.edit, x.pos.sub(p).len()));
+        let (da, db) = (d(a), d(b));
+        da.0.cmp(&db.0).then(da.1.total_cmp(&db.1))
     });
     match found.len() {
         0 => 0,
@@ -473,6 +510,14 @@ pub fn release(w: &mut World, id: u16) {
         if w.body[i] == id {
             w.body[i] = 0;
         }
+    }
+    for l in w.layers.iter_mut() {
+        for b in l.body.iter_mut() {
+            if *b == id {
+                *b = 0;
+            }
+        }
+        l.rev = l.rev.wrapping_add(1);
     }
     w.bodies.list.retain(|b| b.id != id);
     w.bodies.joints.retain(|j| j.a != id && j.b != id);
@@ -578,6 +623,14 @@ fn sync(w: &mut World) {
         let mut any_dead = false;
         for &(i, k) in &b.stamped {
             let (i, k) = (i as usize, k as usize);
+            if b.layer > 0 {
+                // A parts layer: only erasing changes it.
+                if w.layers[b.layer as usize - 1].body[i] != b.id {
+                    dead[k] = true;
+                    any_dead = true;
+                }
+                continue;
+            }
             if w.body[i] != b.id {
                 // Painted over or erased.
                 dead[k] = true;
@@ -670,7 +723,7 @@ pub fn pressure(w: &mut World) {
     // Only the gas spaces that touch a body matter (and a space bigger
     // than SEALED_MAX is the room: open).
     let mut seeds: Vec<usize> = Vec::new();
-    for b in &w.bodies.list {
+    for b in w.bodies.list.iter().filter(|b| b.layer == 0) {
         for &(i, _) in &b.stamped {
             let i = i as usize;
             let (x, y) = (i % w.w, i / w.w);
@@ -829,6 +882,11 @@ fn forces(w: &mut World) {
         b.force = v2(gx, gy).mul(9.81 * b.mass);
         b.torque = 0.0;
         b.gas.clear();
+        if b.layer > 0 {
+            // A parts layer: no air or liquids.
+            b.drag = 0.0;
+            continue;
+        }
         let mut wet = 0.0;
         let mut faces = 0.0;
         for &(i, _) in &b.stamped {
@@ -1201,12 +1259,12 @@ fn solve_contacts(w: &World, list: &[Body], corners: &[Vec<V2>], st: &mut [St], 
                 let q = d.add(a.com);
                 let p = st[ka].pos.add(v2(d.x * cs - d.y * sn, d.x * sn + d.y * cs));
                     let (cx, cy) = (p.x.floor() as i32, p.y.floor() as i32);
-                    let Some((other, soft)) = obstacle(w, cx, cy, a.id, joined) else {
+                    let Some((other, soft)) = obstacle(w, cx, cy, a.id, joined, a.layer) else {
                         continue;
                     };
                     // Out of the obstacle cell by its nearest open side.
                     let p_was = a.to_world_at(q, a.prev_pos, a.prev_angle);
-                    let (n, out) = way_out(w, cx, cy, p, p_was, other, a.id, joined, st[ka].pos.sub(p));
+                    let (n, out) = way_out(w, cx, cy, p, p_was, other, a.id, joined, st[ka].pos.sub(p), a.layer);
                     let depth = (out.min(1.0) + 0.002) * if soft { 0.3 } else { 1.0 };
                     let ra = p.sub(st[ka].pos);
                     let ob = if other != 0 {
@@ -1296,6 +1354,7 @@ fn obstacle(
     y: i32,
     me: u16,
     joined: &dyn Fn(u16, u16) -> bool,
+    layer: u8,
 ) -> Option<(u16, bool)> {
     if x < 0 || y < 0 || x >= w.w as i32 || y >= w.h as i32 {
         return if w.settings.edges == Edges::Wrap {
@@ -1305,6 +1364,17 @@ fn obstacle(
         };
     }
     let i = w.idx(x as usize, y as usize);
+    if layer > 0 {
+        let l = &w.layers[layer as usize - 1];
+        let b = l.body[i];
+        return match b {
+            _ if b == me => None,
+            0 if l.mat[i] != EMPTY => Some((0, false)),
+            0 => None,
+            _ if joined(me, b) => None,
+            _ => Some((b, false)),
+        };
+    }
     let b = w.body[i];
     if b == me {
         return None;
@@ -1329,8 +1399,8 @@ fn obstacle(
 /// nearest of its sides that has free space beyond (a direction, and how
 /// far). Failing that, towards the free corners, or back into the body.
 #[allow(clippy::too_many_arguments)]
-fn way_out(w: &World, x: i32, y: i32, p: V2, p_was: V2, other: u16, me: u16, joined: &dyn Fn(u16, u16) -> bool, inward: V2) -> (V2, f32) {
-    let free = |dx: i32, dy: i32| match obstacle(w, x + dx, y + dy, me, joined) {
+fn way_out(w: &World, x: i32, y: i32, p: V2, p_was: V2, other: u16, me: u16, joined: &dyn Fn(u16, u16) -> bool, inward: V2, layer: u8) -> (V2, f32) {
+    let free = |dx: i32, dy: i32| match obstacle(w, x + dx, y + dy, me, joined, layer) {
         Some((o, _)) => !(o == other || other == 0),
         None => true,
     };
@@ -1355,7 +1425,7 @@ fn way_out(w: &World, x: i32, y: i32, p: V2, p_was: V2, other: u16, me: u16, joi
     if let Some(b) = best {
         return b;
     }
-    let n = open_dir(w, x, y, other, me, joined, inward);
+    let n = open_dir(w, x, y, other, me, joined, inward, layer);
     (n, 1.0)
 }
 
@@ -1368,6 +1438,7 @@ fn open_dir(
     me: u16,
     joined: &dyn Fn(u16, u16) -> bool,
     inward: V2,
+    layer: u8,
 ) -> V2 {
     let mut n = v2(0.0, 0.0);
     for (dx, dy) in [
@@ -1380,7 +1451,7 @@ fn open_dir(
         (-1, 1),
         (-1, -1),
     ] {
-        let blocked = match obstacle(w, x + dx, y + dy, me, joined) {
+        let blocked = match obstacle(w, x + dx, y + dy, me, joined, layer) {
             Some((o, _)) => o == other || other == 0,
             None => false,
         };
@@ -1419,6 +1490,18 @@ fn restamp(w: &mut World) {
     let mut vacated: Vec<usize> = Vec::new();
     let list = std::mem::take(&mut w.bodies.list);
     for b in &list {
+        if b.layer > 0 {
+            let l = &mut w.layers[b.layer as usize - 1];
+            for &(i, _) in &b.stamped {
+                let i = i as usize;
+                if l.body[i] == b.id {
+                    l.body[i] = 0;
+                    l.mat[i] = EMPTY;
+                    l.aux[i] = 0;
+                }
+            }
+            continue;
+        }
         for &(i, _) in &b.stamped {
             let i = i as usize;
             if w.body[i] == b.id {
@@ -1482,6 +1565,21 @@ fn restamp(w: &mut World) {
                     w.claim[i] = tick;
                 }
             }
+        }
+        if b.layer > 0 {
+            let l = &mut w.layers[b.layer as usize - 1];
+            for (i, k) in cand {
+                if l.mat[i] != EMPTY {
+                    continue;
+                }
+                let c = &b.cells[k];
+                l.mat[i] = c.mat;
+                l.aux[i] = c.aux;
+                l.t[i] = c.t;
+                l.body[i] = b.id;
+                b.stamped.push((i as u32, k as u32));
+            }
+            continue;
         }
         for (i, k) in cand {
             if w.mat[i] == mat::SPARK {
@@ -1652,19 +1750,23 @@ pub fn reindex(w: &mut World) {
     for b in list.iter_mut() {
         b.stamped.clear();
     }
-    for i in 0..w.body.len() {
-        let id = w.body[i];
-        if id == 0 {
-            continue;
-        }
-        let Some(b) = list.iter_mut().find(|b| b.id == id) else {
-            w.body[i] = 0;
-            continue;
-        };
-        let q = b.to_local(v2((i % w.w) as f32 + 0.5, (i / w.w) as f32 + 0.5));
-        match b.cell_at(q.x.floor() as i32, q.y.floor() as i32) {
-            Some(k) => b.stamped.push((i as u32, k as u32)),
-            None => w.body[i] = 0,
+    let ww = w.w;
+    for layer in 0..crate::world::LAYERS {
+        let grid = if layer == 0 { &mut w.body } else { &mut w.layers[layer - 1].body };
+        for i in 0..grid.len() {
+            let id = grid[i];
+            if id == 0 {
+                continue;
+            }
+            let Some(b) = list.iter_mut().find(|b| b.id == id && b.layer as usize == layer) else {
+                grid[i] = 0;
+                continue;
+            };
+            let q = b.to_local(v2((i % ww) as f32 + 0.5, (i / ww) as f32 + 0.5));
+            match b.cell_at(q.x.floor() as i32, q.y.floor() as i32) {
+                Some(k) => b.stamped.push((i as u32, k as u32)),
+                None => grid[i] = 0,
+            }
         }
     }
     w.bodies.list = list;
@@ -1695,7 +1797,7 @@ pub fn write(b: &Bodies, o: &mut Vec<u8>) {
         ] {
             f(o, v);
         }
-        o.push(x.upright as u8);
+        o.push(x.upright as u8 | (x.layer << 1));
         o.extend_from_slice(&(x.cells.len() as u32).to_le_bytes());
         for c in &x.cells {
             o.extend_from_slice(&(c.ix as i16).to_le_bytes());
@@ -1737,7 +1839,8 @@ pub fn read(r: &mut &[u8]) -> Option<Bodies> {
         for x in v.iter_mut() {
             *x = f32_(r)?;
         }
-        let up = take(r, 1)?[0] != 0;
+        let flags = take(r, 1)?[0];
+        let (up, layer) = (flags & 1 != 0, ((flags >> 1) as usize).min(crate::world::LAYERS - 1) as u8);
         let nc = u32_(r)? as usize;
         let mut cells = Vec::with_capacity(nc.min(1 << 20));
         for _ in 0..nc {
@@ -1783,6 +1886,7 @@ pub fn read(r: &mut &[u8]) -> Option<Bodies> {
             torque: 0.0,
             drag: 0.0,
             upright: up,
+            layer,
             gas: Vec::new(),
         };
         b.rebuild();

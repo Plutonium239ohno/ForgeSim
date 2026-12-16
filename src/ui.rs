@@ -3,9 +3,9 @@
 //! the top left, and a settings menu on Esc for everything else.
 
 use crate::render::View;
-use forge_sim::mat::{self, Group, Mat};
+use forge_sim::mat::{self, Group, Mat, EMPTY};
 use forge_sim::scenes;
-use forge_sim::world::{Atmosphere, Edges, Gravity, World};
+use forge_sim::world::{Atmosphere, Edges, Gravity, Pen, Tip, World};
 use macroquad::prelude::*;
 use sim_core::gui::{Gui, col};
 use std::f32::consts::{PI, TAU};
@@ -19,29 +19,6 @@ const ROW: f32 = 20.0;
 const FS: f32 = 13.0;
 const FS_S: f32 = 11.0;
 const GAP: f32 = 3.0;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Shape {
-    Brush,
-    Line,
-    Rect,
-    Fill,
-    /// Pick a region to copy, cut, move, turn and mirror.
-    Select,
-}
-
-impl Shape {
-    pub const ALL: [Shape; 5] = [Shape::Brush, Shape::Line, Shape::Rect, Shape::Fill, Shape::Select];
-    pub fn name(self) -> &'static str {
-        match self {
-            Shape::Brush => "brush",
-            Shape::Line => "line",
-            Shape::Rect => "box",
-            Shape::Fill => "fill",
-            Shape::Select => "select",
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -86,13 +63,17 @@ pub enum Tab {
 const TABS: [(Tab, &str); 6] = [(Tab::World, "World"), (Tab::Scenes, "Scenes"), (Tab::Saves, "Saves"), (Tab::Drawing, "Drawing"), (Tab::Display, "Display"), (Tab::Keys, "Keys")];
 
 pub struct App {
-    pub shape: Shape,
+    /// Brush shape (Tab).
+    pub tip: Tip,
+    /// Picking a region (S, or Ctrl+C / X with nothing picked).
+    pub select: bool,
     pub mode: Mode,
     pub mech: Mech,
-    /// Square brush (else round).
-    pub square: bool,
-    /// Brush radius (cells).
+    /// Brush radii (cells), across and up/down.
     pub brush: f32,
+    pub brush_y: f32,
+    /// What the right mouse button puts down (EMPTY: erases).
+    pub right: Mat,
     pub material: Mat,
     /// The category whose list is open.
     pub open: Option<usize>,
@@ -140,11 +121,13 @@ pub struct Actions {
 impl App {
     pub fn new() -> App {
         App {
-            shape: Shape::Brush,
+            tip: Tip::Circle,
+            select: false,
             mode: Mode::Paint,
             mech: Mech::Move,
-            square: false,
             brush: 6.0,
+            brush_y: 6.0,
+            right: EMPTY,
             material: mat::SAND,
             open: None,
             molten: false,
@@ -220,8 +203,45 @@ impl App {
     pub fn pick(&mut self, m: Mat) {
         self.material = m;
         self.mode = Mode::Paint;
+        self.select = false;
+    }
+
+    /// Pick up material m (from the world: middle click or Alt+click).
+    pub fn sample(&mut self, m: Mat) -> String {
+        if m == EMPTY {
+            self.mode = Mode::Erase;
+            self.select = false;
+            return "Picked: erase".into();
+        }
+        // As listed, or the molten or powdered form of something listed.
+        for k in 0..mat::count() as Mat {
+            let (molten, powdered) = (mat::get(k).group == Group::Metals && mat::molten_of(k) == m && k != m, mat::powdered(k) == Some(m));
+            if k == m || molten || powdered {
+                if k != m && !molten && !powdered {
+                    continue;
+                }
+                self.molten = molten;
+                self.powdered = powdered && !molten;
+                self.pick(k);
+                if k == m {
+                    self.molten = false;
+                    self.powdered = false;
+                }
+                return format!("Picked: {}", mat::get(m).name);
+            }
+        }
+        self.pick(m);
+        format!("Picked: {}", mat::get(m).name)
+    }
+
+    /// The brush now.
+    pub fn pen(&self) -> Pen {
+        Pen { tip: self.tip, rx: self.brush, ry: self.brush_y }
     }
 }
+
+/// What each layer is called.
+pub const LAYER_NAMES: [&str; 4] = ["World layer", "Parts layer 1", "Parts layer 2", "Parts layer 3"];
 
 /// The icon column.
 pub fn area() -> Rect {
@@ -695,7 +715,7 @@ pub fn draw(gui: &mut Gui, w: &mut World, app: &mut App, fps: f32) -> Actions {
     };
 
     status(&mut c, w, app, fps);
-    column(&mut c, app, &mut act);
+    column(&mut c, w, app, &mut act);
     if let Some(g) = app.open {
         flyout(&mut c, app, g);
     }
@@ -727,8 +747,10 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         Mode::Cool => "Cool".into(),
         Mode::Axle => format!("Mechanics · {}", app.mech.name()),
     };
-    let shape = app.shape.name();
     let mut parts = vec![what];
+    if app.right != EMPTY {
+        parts.push(format!("right: {}", mat::get(app.right).name));
+    }
     if app.mode == Mode::Axle {
         parts.push(
             match app.mech {
@@ -739,11 +761,17 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
             .into(),
         );
         parts.push("Tab: move / axle / motor".into());
-    } else if matches!(app.shape, Shape::Fill | Shape::Rect | Shape::Select) {
-        parts.push(shape.into());
+    } else if app.select {
+        parts.push("select: drag a box".into());
     } else {
-        parts.push(format!("{shape} {:.1} cm", app.brush * 2.0 * mat::DX * 100.0));
+        let cm = |r: f32| r * 2.0 * mat::DX * 100.0;
+        if app.brush == app.brush_y {
+            parts.push(format!("{} {:.1} cm", app.tip.name(), cm(app.brush)));
+        } else {
+            parts.push(format!("{} {:.1} × {:.1} cm", app.tip.name(), cm(app.brush), cm(app.brush_y)));
+        }
     }
+    parts.push(LAYER_NAMES[w.edit as usize].into());
     let s = &w.settings;
     parts.push(format!("{} {}", s.atmosphere.name(), app.fmt_t(s.ambient)));
     if app.speed != 1.0 {
@@ -768,7 +796,7 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
     }
 }
 
-fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
+fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
     let r = area();
     draw_rectangle(r.x, r.y, r.w, r.h, col::PANEL);
     draw_line(r.x, 0.0, r.x, r.h, 1.0, col::EDGE);
@@ -799,6 +827,10 @@ fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
     }
     y += 30.0 + 8.0;
 
+    // Right-click erase: the right mouse button erases again.
+    if c.hover(Rect::new(x, y, BTN, BTN)) && is_mouse_button_pressed(MouseButton::Right) {
+        app.right = EMPTY;
+    }
     let sep = |y: f32| draw_line(r.x + 9.0, y, r.x + r.w - 9.0, y, 1.0, col::EDGE);
     let mut btn = |c: &mut Ctx, ic: Icon, on: bool, tip: &str| {
         let r = Rect::new(x, y, BTN, BTN);
@@ -810,6 +842,7 @@ fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
     for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Mechanics  J")] {
         if btn(c, ic, app.mode == m, tip) {
             app.mode = if app.mode == m { Mode::Paint } else { m };
+            app.select = false;
         }
     }
     sep(y + 3.0);
@@ -828,6 +861,22 @@ fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
         if app.open.is_none() {
             c.tip(r, &[&format!("{name}  {}", k + 1)]);
         }
+    }
+
+    // The layer being drawn on (L): four little tabs, the world first.
+    let n = forge_sim::world::LAYERS;
+    let lh = 9.0;
+    let ly = r.h - BTN - 14.0 - n as f32 * (lh + 2.0);
+    for k in 0..n {
+        let lr = Rect::new(x + 3.0, ly + k as f32 * (lh + 2.0), BTN - 6.0, lh);
+        let on = w.edit as usize == k;
+        let hov = c.hover(lr);
+        let fill = if on { col::ACCENT } else if hov { col::HOVER } else { col::EDGE };
+        rrect(lr.x, lr.y, lr.w, lr.h, 2.0, fill);
+        if c.click(lr) {
+            w.edit = k as u8;
+        }
+        c.tip(lr, &[LAYER_NAMES[k], if k == 0 { "everything: air, heat, liquids…" } else { "solids only; touches nothing on other layers" }, "L, Shift+L"]);
     }
 
     // The menu, at the bottom.
@@ -862,6 +911,14 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         if c.click(rr) {
             app.pick(m);
             picked = true;
+        }
+        // Right-click: the right mouse button's material (as in TPT).
+        if hov && is_mouse_button_pressed(MouseButton::Right) {
+            app.right = shown;
+            picked = true;
+        }
+        if app.right == shown {
+            c.text("R", rr.x + rr.w - 14.0, rr.y + 3.0, FS_S, col::ACCENT);
         }
         if hov && !c.down {
             c.tip = Some(material_tip(shown, app));
@@ -909,26 +966,29 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
 
 // ---------------------------------------------------------------- menu
 
-const KEYS: [(&str, &str); 27] = [
+const KEYS: [(&str, &str); 31] = [
     ("Esc", "this menu"),
     ("1 – 7", "material categories"),
-    ("Tab", "brush, line, box, fill, select"),
+    ("Left / right mouse", "draw / erase (right-click a material to set)"),
+    ("Shift+drag", "line (Alt: snap to 45°)"),
+    ("Ctrl+drag", "box (Alt: square)"),
+    ("Ctrl+Shift+click", "flood fill"),
+    ("Middle, Alt+click", "pick up a material"),
+    ("Tab", "circle, square, triangle brush"),
+    ("Scroll, [ ]", "brush size (Alt+[ ]: by one)"),
+    ("Shift / Ctrl+scroll", "brush width / height"),
+    ("L, Shift+L", "next / previous layer"),
     ("S", "select"),
-    ("Space", "pause"),
-    (".", "one step"),
-    ("[  ]", "slower, faster"),
-    ("Scroll, - =", "brush size"),
-    ("Q", "round or square brush"),
+    ("Space, F", "pause, one step"),
+    ("- =", "slower, faster"),
     ("X H C", "erase, heat, cool"),
-    ("Right mouse", "erase"),
-    ("Shift, Ctrl", "snap to 45°, 15°"),
     ("O", "paint over things"),
     ("Z", "zoom window (click to lock)"),
     ("Ctrl+Z, Ctrl+Y", "undo, redo"),
     ("Ctrl+C X V", "copy, cut, paste"),
-    ("R, Shift+R", "turn the selection"),
-    ("H, Shift+H", "mirror the selection"),
-    ("M", "make it move / fix it (mouse or selection)"),
+    ("R", "turn the selection or paste"),
+    ("Shift+R, Ctrl+Shift+R", "mirror it"),
+    ("M", "make it move / fix it"),
     ("Shift+M", "a piston (slides up and down)"),
     ("J", "mechanics (Tab: move, axle, motor)"),
     ("Ctrl+S", "save"),
@@ -937,12 +997,15 @@ const KEYS: [(&str, &str); 27] = [
     ("V, U", "view; °C or K"),
     ("F3", "show fps"),
     ("Ctrl+Q", "quit"),
+    ("Ctrl+A", "select everything"),
 ];
 
 fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
     let (sw, sh) = (screen_width(), screen_height());
     draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.45));
-    let (mw, mh) = (560.0f32.min(sw - 20.0), 470.0f32.min(sh - 20.0));
+    // (Wider for the key list.)
+    let mw: f32 = if app.tab == Tab::Keys { 820.0 } else { 560.0 };
+    let (mw, mh) = (mw.min(sw - 20.0), 470.0f32.min(sh - 20.0));
     let m = Rect::new(((sw - mw) * 0.5).round(), ((sh - mh) * 0.5).round(), mw, mh);
     rrect(m.x, m.y, m.w, m.h, 8.0, col::PANEL);
     rrect_lines(m.x, m.y, m.w, m.h, 8.0, 1.0, col::EDGE);
@@ -1106,10 +1169,14 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             let mut d = app.brush * 2.0 * mat::DX * 100.0;
             if c.slider("Brush size", &mut d, 0.5, 40.0, true, |v| format!("{:.1} cm", v)) {
                 app.brush = (d / (2.0 * mat::DX * 100.0)).max(0.5);
+                app.brush_y = app.brush;
             }
             c.slider("Heating and cooling rate", &mut app.heat_rate, 20.0, 5000.0, true, |v| format!("{:.0} °/s", v));
             c.toggle("Paint over things", &mut app.replace);
-            c.toggle("Square brush", &mut app.square);
+            let k = Tip::ALL.iter().position(|&t| t == app.tip).unwrap_or(0);
+            if let Some(k) = c.labelled_chips("Brush (Tab)", &["Circle", "Square", "Triangle"], k) {
+                app.tip = Tip::ALL[k];
+            }
         }
         Tab::Display => {
             let v = View::ALL.iter().position(|&v| v == app.view).unwrap_or(0);
@@ -1145,10 +1212,13 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             // Two columns.
             let half = KEYS.len().div_ceil(2);
             let (x0, y0, cw) = (c.x, c.y, c.w * 0.5);
+            let kw = |r: std::ops::Range<usize>| KEYS[r].iter().map(|(k, _)| c.gui.text_width(k, FS_S)).fold(0.0, f32::max) + 12.0;
+            let (k0, k1) = (kw(0..half), kw(half..KEYS.len()));
             for (n, (k, d)) in KEYS.iter().enumerate() {
                 let (x, y) = (x0 + if n < half { 0.0 } else { cw }, y0 + (n % half) as f32 * 19.0);
                 c.text(k, x, y, FS_S, col::TEXT);
-                c.text(d, x + 88.0, y, FS_S, col::DIM);
+                let (d, _) = c.gui.fit(d, cw - if n < half { k0 } else { k1 } - 8.0, FS_S);
+                c.text(&d, x + if n < half { k0 } else { k1 }, y, FS_S, col::DIM);
             }
             c.y = y0 + half as f32 * 19.0;
         }

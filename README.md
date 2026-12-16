@@ -53,7 +53,9 @@ its own temperature, or the gas of the world's atmosphere.
   rigid object that falls, slides, tips, floats and rests on things (Shift+M
   makes a piston, which slides straight up and down without turning).
   Axles (J) pin an object to the world or two objects together; a motor
-  axle drives it round. Objects are still made of their cells: they heat,
+  axle drives it round. Objects are drawn whole at their exact place and
+  angle. Parts layers keep linkages from touching what they pass over.
+  Objects are still made of their cells: they heat,
   melt and burn, and a cell that melts or burns away leaves the object.
 - **Gas pressure on objects**: a gas space an object closes off is sealed,
   and holds its own pressure from the gas in it and its temperature. Hot
@@ -62,27 +64,46 @@ its own temperature, or the gas of the world's atmosphere.
   through an opening port expands and cools. The Engine scene is a
   two-stroke alcohol engine built from these: a fan blows fuel and air in
   through the ports, the flywheel's cam fires the spark plug near the top of
-  the stroke, the piston drives the crank. It runs on its own at a few
-  hundred rpm, and only coasts down without fuel.
+  the stroke, the piston drives the crank through a rod on a parts layer. It runs on
+  its own at 300–400 rpm, and only coasts down without fuel.
 
 ## Using it
 
-The column on the right holds erase, heat, cool and mechanics and the material
-categories: click one (or press 1–7) to open its list (with Molten and
-Powdered switches for metals and solids). Tab changes the drawing tool:
-brush, line, box, fill, select. Z opens a zoom window (click to lock it,
-then draw inside it). Select a region to copy, cut, paste (Ctrl+C X V),
-drag it, turn it (R) or mirror it (H). The mechanics tool (J) has three modes (Tab
-switches): **Move**: drag a solid to pick it up and carry it (a fixed
-piece of one material starts moving), scroll or R to turn it while held,
-right-click to fix it in place again; works paused too. **Axle**: click
-to put an axle through what's there (pinned to the world, or joining two
-objects), click one to take it out. **Motor**: the same, or click an
-axle to make it a motor; scroll over a motor to set its speed. M makes
-the piece under the mouse, or a selection, move (Shift+M: a piston).
-Everything else is in the menu on
-**Esc**: world settings (gravity, edges, atmosphere, ambient temperature),
-scenes, saves, drawing and display options, the key list, and Quit.
+Drawing works as in The Powder Toy. Left mouse draws the picked material,
+right mouse erases (or draws the material you right-clicked in a list).
+Shift+drag draws a line, Ctrl+drag a box, Ctrl+Shift+click flood fills,
+and holding Alt while dragging snaps a line to 45° (a box to a square).
+Middle click or Alt+click picks up the material under the mouse. Tab
+switches the brush between circle, square and triangle; scroll or [ ]
+resizes it (Shift+scroll: width only, Ctrl+scroll: height only). Ctrl+C or
+Ctrl+X with nothing selected lets you drag a box to copy or cut; Ctrl+V
+pastes (click to place, R turns, Shift+R and Ctrl+Shift+R mirror,
+right-click cancels). S picks a region to move, turn, delete or make move.
+
+The column on the right holds erase, heat, cool and mechanics, the
+material categories (click one or press 1–7), and the layer tabs.
+
+**Layers**: L (or the tabs) switches the layer you draw on. The world
+layer has everything: air, heat, liquids. Parts layers 1–3 hold solids
+only, fixed or moving, and nothing on one layer touches anything on
+another, so a connecting rod on a parts layer can sweep over a flywheel,
+a crankcase and a piston and only meet them at its axles. Axles join
+moving objects across layers. Layers other than the one you're on are
+dimmed while you edit a parts layer.
+
+**Mechanics** (J) has three modes (Tab switches). **Move**: drag a solid to
+pick it up and carry it (a fixed piece of one material starts moving),
+scroll or R to turn it while held, right-click to fix it in place again;
+works paused too. **Axle**: click to put an axle through what's there
+(pinned to the world, or joining two objects, on any layers), click one
+to take it out. **Motor**: the same, or click an axle to make it a motor;
+scroll over a motor to set its speed. M makes the piece under the mouse,
+or a selection, move (Shift+M: a piston).
+
+Z opens a zoom window (click to lock it, then draw inside it). Everything
+else is in the menu on **Esc**: world settings (gravity, edges,
+atmosphere, ambient temperature), scenes, saves, drawing and display
+options, the key list, and Quit.
 
 Saves go to `~/.local/share/forge-sim/saves`.
 
@@ -92,17 +113,19 @@ Saves go to `~/.local/share/forge-sim/saves`.
 |---|---|---|---|
 | Esc | menu | Ctrl+Z / Ctrl+Y | undo / redo |
 | 1–7 | material categories | Ctrl+C X V | copy, cut, paste |
-| Tab | next drawing tool | R, Shift+R | turn the selection |
-| S | select | H, Shift+H | mirror the selection |
-| Z | zoom window | Ctrl+S | save |
-| Space / . | pause / one step | Delete | clear (or delete the selection) |
-| [ ] | slower / faster | G E A | gravity, edges, atmosphere |
-| Scroll, - = | brush size | V | view: plain, heat, O₂, flow |
-| Q | round / square brush | U | °C or K |
-| X H C | erase, heat, cool | O | paint over things |
-| Right mouse | erase | F3 | frame rate |
-| Shift, Ctrl | snap drawing to 45°, 15° | Ctrl+Q | quit |
+| Shift+drag | line (Alt: 45°) | R | turn the selection / paste |
+| Ctrl+drag | box (Alt: square) | Shift+R, Ctrl+Shift+R | mirror it |
+| Ctrl+Shift+click | flood fill | S | select |
+| Middle / Alt+click | pick up a material | Ctrl+S | save |
+| Tab | circle, square, triangle brush | Delete | clear (or delete the selection) |
+| Scroll, [ ] | brush size (Alt+[ ]: by one) | G E A | gravity, edges, atmosphere |
+| Shift / Ctrl+scroll | brush width / height | V | view: plain, heat, O₂, flow |
+| L, Shift+L | next / previous layer | U | °C or K |
+| Space / F | pause / one step | O | paint over things |
+| - = | slower / faster | F3 | frame rate |
+| X H C | erase, heat, cool | Ctrl+Q | quit |
 | M, Shift+M | make it move (piston) / fix it | J | mechanics (Tab: mode) |
+| Z | zoom window | Ctrl+A | select everything |
 
 ## Plan
 

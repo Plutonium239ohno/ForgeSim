@@ -103,9 +103,65 @@ fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
     }
 }
 
+/// Colour of a solid cell (material m, extra aux) at temperature t, as
+/// drawn on a parts layer or a moving object.
+fn solid_rgb(w: &World, m: mat::Mat, aux: u16, t: f32, shade: u8, view: View) -> [f32; 3] {
+    let (k, eps) = match m {
+        mat::ALLOY | mat::MOLTEN_ALLOY => {
+            let a = w.alloys.get(aux);
+            (a.color, a.eps)
+        }
+        _ => (mat::get(m).color, mat::get(m).eps),
+    };
+    match view {
+        View::Heat => heat_map(t),
+        View::Normal => {
+            let v = 0.9 + 0.2 * (shade as f32 / 255.0);
+            let c = k.map(|k| (k as f32 / 255.0 * v).min(1.0));
+            let g = glow(t) * eps.max(0.4).sqrt();
+            if g > 0.0 {
+                let b = blackbody(t);
+                [c[0] * (1.0 - g) + b[0] * g * 1.1, c[1] * (1.0 - g) + b[1] * g, c[2] * (1.0 - g) + b[2] * g]
+            } else {
+                c
+            }
+        }
+        _ => k.map(|v| v as f32 / 255.0 * 0.35),
+    }
+}
+
+fn rgba(c: [f32; 3]) -> [u8; 4] {
+    [(c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8, 255]
+}
+
+/// A texture that keeps its size (made again when that changes).
+struct Tex {
+    image: Image,
+    texture: Texture2D,
+}
+
+impl Tex {
+    fn new(w: usize, h: usize) -> Tex {
+        let image = Image::gen_image_color(w.max(1) as u16, h.max(1) as u16, BLANK);
+        let texture = Texture2D::from_image(&image);
+        texture.set_filter(FilterMode::Nearest);
+        Tex { image, texture }
+    }
+    fn fit(t: &mut Option<Tex>, w: usize, h: usize) -> &mut Tex {
+        if t.as_ref().is_none_or(|t| t.image.width as usize != w.max(1) || t.image.height as usize != h.max(1)) {
+            *t = Some(Tex::new(w, h));
+        }
+        t.as_mut().unwrap()
+    }
+}
+
 pub struct Canvas {
     pub image: Image,
     pub texture: Texture2D,
+    /// The parts layers' fixed cells, and when each was last drawn.
+    layers: Vec<(Option<Tex>, u32, View)>,
+    /// Each moving object, drawn whole at its exact place and angle.
+    sprites: std::collections::HashMap<u16, Option<Tex>>,
 }
 
 impl Canvas {
@@ -113,7 +169,62 @@ impl Canvas {
         let image = Image::gen_image_color(w as u16, h as u16, BLACK);
         let texture = Texture2D::from_image(&image);
         texture.set_filter(FilterMode::Nearest);
-        Canvas { image, texture }
+        Canvas { image, texture, layers: Vec::new(), sprites: Default::default() }
+    }
+
+    /// The parts layers and moving objects, made ready to draw.
+    fn paint_parts(&mut self, w: &World, view: View) {
+        self.layers.resize_with(w.layers.len(), || (None, 0, View::Normal));
+        for (l, (tex, rev, v)) in w.layers.iter().zip(self.layers.iter_mut()) {
+            if tex.is_some() && *rev == l.rev && *v == view {
+                continue;
+            }
+            *rev = l.rev;
+            *v = view;
+            let t = Tex::fit(tex, w.w, w.h);
+            let px = t.image.get_image_data_mut();
+            for (i, out) in px.iter_mut().enumerate() {
+                *out = if l.mat[i] != EMPTY && l.body[i] == 0 { rgba(solid_rgb(w, l.mat[i], l.aux[i], l.t[i], w.shade[i], view)) } else { [0, 0, 0, 0] };
+            }
+            t.texture.update(&t.image);
+        }
+        self.sprites.retain(|id, _| w.bodies.get(*id).is_some());
+        for b in &w.bodies.list {
+            let (lw, lh) = b.size();
+            let t = Tex::fit(self.sprites.entry(b.id).or_default(), lw as usize, lh as usize);
+            let px = t.image.get_image_data_mut();
+            px.fill([0, 0, 0, 0]);
+            for c in &b.cells {
+                let shade = ((c.ix as u32).wrapping_mul(73856093) ^ (c.iy as u32).wrapping_mul(19349663) ^ b.id as u32 * 83492791) as u8;
+                px[(c.iy * lw + c.ix) as usize] = rgba(solid_rgb(w, c.mat, c.aux, c.t, shade, view));
+            }
+            t.texture.update(&t.image);
+        }
+    }
+
+    /// Draw everything: the world, then the parts layers over it, each
+    /// with its moving objects. Layers other than the one being edited are
+    /// dimmed while a parts layer is edited.
+    pub fn draw(&self, w: &World, dest: Rect, edit: u8) {
+        let dim = |l: u8| if edit == 0 || l == edit { WHITE } else { Color::new(1.0, 1.0, 1.0, 0.35) };
+        let px = dest.w / w.w as f32;
+        let world = if edit == 0 { WHITE } else { Color::new(0.45, 0.45, 0.45, 1.0) };
+        draw_texture_ex(&self.texture, dest.x, dest.y, world, DrawTextureParams { dest_size: Some(vec2(dest.w, dest.h)), ..Default::default() });
+        for l in 0..=w.layers.len() as u8 {
+            if l > 0
+                && let Some((Some(t), _, _)) = self.layers.get(l as usize - 1)
+            {
+                draw_texture_ex(&t.texture, dest.x, dest.y, dim(l), DrawTextureParams { dest_size: Some(vec2(dest.w, dest.h)), ..Default::default() });
+            }
+            for b in w.bodies.list.iter().filter(|b| b.layer == l) {
+                let Some(Some(t)) = self.sprites.get(&b.id) else { continue };
+                let (lw, lh) = b.size();
+                let pivot = vec2(dest.x + b.pos.x * px, dest.y + b.pos.y * px);
+                let top = pivot - vec2(b.com.x, b.com.y) * px;
+                let c = if l == 0 { world } else { dim(l) };
+                draw_texture_ex(&t.texture, top.x, top.y, c, DrawTextureParams { dest_size: Some(vec2(lw as f32 * px, lh as f32 * px)), rotation: b.angle, pivot: Some(pivot), ..Default::default() });
+            }
+        }
     }
 
     pub fn paint(&mut self, w: &World, view: View) {
@@ -122,6 +233,11 @@ impl Canvas {
         use rayon::prelude::*;
         let px = self.image.get_image_data_mut();
         px.par_iter_mut().enumerate().for_each(|(i, out)| {
+            if w.body[i] != 0 {
+                // A moving object's cell: the object is drawn whole, over it.
+                *out = rgba(bg);
+                return;
+            }
             let m = w.mat[i];
             let x = mat::get(m);
             let color = w.color(i);
@@ -199,9 +315,6 @@ impl Canvas {
             ];
         });
         self.texture.update(&self.image);
-    }
-
-    pub fn draw(&self, dest: Rect) {
-        draw_texture_ex(&self.texture, dest.x, dest.y, WHITE, DrawTextureParams { dest_size: Some(vec2(dest.w, dest.h)), ..Default::default() });
+        self.paint_parts(w, view);
     }
 }

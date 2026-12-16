@@ -250,8 +250,8 @@ fn engine_runs_on_fuel_and_stalls_without() {
     assert!(fuelled > 24.0, "with fuel it keeps going: {fuelled} rad/s");
     // Without, it only coasts down from its start (25 rad/s): no power
     // from nowhere.
-    assert!(dry < 21.0, "without, it slows: {dry} rad/s");
-    assert!(fuelled > dry + 5.0, "fuel makes the difference: {fuelled} vs {dry}");
+    assert!(dry < 23.5, "without, it slows: {dry} rad/s");
+    assert!(fuelled > dry + 8.0, "fuel makes the difference: {fuelled} vs {dry}");
 }
 
 /// Moving objects and axles are saved and loaded, and go on moving.
@@ -343,4 +343,88 @@ fn dragging_a_pinned_bar_turns_it_on_its_axle() {
     let (pa, pb) = w.bodies.joint_points(&w.bodies.joints[0]).unwrap();
     assert!(pa.sub(pb).len() < 0.5, "stayed on its axle");
     assert!((q.x - 41.5).abs() < 1.5 && q.y > 36.0, "hangs towards the mouse: {q:?}");
+}
+
+/// Paint a box on a layer (through the brush, as the user would).
+fn fill_on(w: &mut World, layer: u8, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat) {
+    let e = w.edit;
+    w.edit = layer;
+    let b = forge_sim::world::Brush::of(m);
+    w.paint_rect((x0 as f32, y0 as f32), ((x1 - 1) as f32, (y1 - 1) as f32), &b);
+    w.edit = e;
+}
+
+#[test]
+fn layers_dont_touch() {
+    let mut w = world(80, 80);
+    // A world floor half way down, and a layer-1 floor at the bottom.
+    fill(&mut w, 0, 40, 80, 44, STONE, 293.0);
+    fill_on(&mut w, 1, 0, 70, 80, 80, GLASS);
+    assert_eq!(count(&w, GLASS), 0, "the layer's cells aren't in the world");
+    // A block on layer 1 above the world floor falls through it.
+    fill_on(&mut w, 1, 30, 10, 42, 18, IRON);
+    w.edit = 1;
+    let c = bodies::piece(&w, w.idx(35, 12)).unwrap();
+    let id = bodies::make(&mut w, &c).unwrap();
+    w.edit = 0;
+    assert_eq!(w.bodies.get(id).unwrap().layer, 1);
+    run(&mut w, 200);
+    let b = w.bodies.get(id).unwrap();
+    assert!((b.pos.y - 66.0).abs() < 0.8, "fell through the world floor onto its own: {:?}", b.pos);
+    assert_eq!(count(&w, STONE), 320, "world floor untouched");
+    assert_eq!(count(&w, IRON), 0, "nothing of it in the world");
+}
+
+#[test]
+fn a_rod_on_one_layer_turns_with_a_wheel_on_another() {
+    let mut w = world(120, 120);
+    // A steel wheel on layer 2, centre (60, 60), radius 20, motor driven.
+    let e = w.edit;
+    w.edit = 2;
+    let b = forge_sim::world::Brush::of(GLASS);
+    w.paint(60.0, 60.0, 20.0, false, &b);
+    let c = bodies::piece(&w, w.idx(60, 60)).unwrap();
+    let wheel = bodies::make(&mut w, &c).unwrap();
+    assert_eq!(bodies::add_axle(&mut w, v2(60.0, 60.0), Some(6.0)), 1);
+    // A rod on layer 1 lying right across it, pinned to it near its rim.
+    w.edit = 1;
+    fill_on(&mut w, 1, 74, 58, 110, 62, ALUMINIUM);
+    let c = bodies::piece(&w, w.idx(80, 60)).unwrap();
+    let rod = bodies::make(&mut w, &c).unwrap();
+    assert_eq!(bodies::add_axle(&mut w, v2(76.0, 60.0), None), 2, "joins the rod to the wheel");
+    w.edit = e;
+    let mut worst: f32 = 0.0;
+    for _ in 0..240 {
+        run(&mut w, 1);
+        for j in &w.bodies.joints {
+            let (pa, pb) = w.bodies.joint_points(j).unwrap();
+            worst = worst.max(pa.sub(pb).len());
+        }
+    }
+    let wb = w.bodies.get(wheel).unwrap();
+    assert!(wb.omega > 4.0, "the wheel turns freely: {}", wb.omega);
+    assert!(worst < 0.3, "pins hold: {worst}");
+    assert!(w.bodies.get(rod).is_some());
+}
+
+#[test]
+fn layers_save_and_undo() {
+    let mut w = world(60, 60);
+    fill_on(&mut w, 3, 10, 10, 20, 20, COPPER);
+    w.edit = 3;
+    let c = bodies::piece(&w, w.idx(15, 15)).unwrap();
+    bodies::make(&mut w, &c).unwrap();
+    w.edit = 0;
+    let p = std::env::temp_dir().join(format!("forge-layers-{}.forge", std::process::id()));
+    forge_sim::save::save(&w, &p).unwrap();
+    let v = forge_sim::save::load(&p, 1).unwrap();
+    std::fs::remove_file(&p).ok();
+    assert_eq!(v.layers[2].mat.iter().filter(|&&m| m == COPPER).count(), 100);
+    assert_eq!(v.bodies.list[0].layer, 3);
+    assert_eq!(v.bodies.list[0].stamped.len(), 100);
+    let s = w.snapshot();
+    w.clear();
+    assert!(w.restore(&s));
+    assert_eq!(w.layers[2].mat.iter().filter(|&&m| m == COPPER).count(), 100);
+    assert_eq!(w.bodies.list[0].stamped.len(), 100);
 }
