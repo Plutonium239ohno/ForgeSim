@@ -667,10 +667,45 @@ async fn main() {
                                 app.say(if motor { "Motor taken out" } else { "Axle taken out" });
                             }
                         } else {
+                            // Fixed pieces there start moving: the one
+                            // clicked, and one of another material it
+                            // meets there (so a click on the seam joins
+                            // the two).
                             if w.body[i] == 0
                                 && let Ok(c) = bodies::piece(&w, i)
                             {
                                 bodies::make(&mut w, &c);
+                            }
+                            let near = |w: &World| {
+                                let mut v: Vec<usize> = Vec::new();
+                                for dy in -2i32..=2 {
+                                    for dx in -2i32..=2 {
+                                        let (x, y) = (cell_u.0 as i32 + dx, cell_u.1 as i32 + dy);
+                                        if x < 0 || y < 0 || x >= w.w as i32 || y >= w.h as i32 {
+                                            continue;
+                                        }
+                                        if (x as f32 + 0.5 - p.x).hypot(y as f32 + 0.5 - p.y) <= 1.6 {
+                                            v.push(w.idx(x as usize, y as usize));
+                                        }
+                                    }
+                                }
+                                v
+                            };
+                            let moving = |w: &World| {
+                                let mut ids: Vec<u16> = near(w).iter().map(|&j| w.body[j]).filter(|&b| b != 0).collect();
+                                ids.sort();
+                                ids.dedup();
+                                ids.len()
+                            };
+                            if moving(&w) < 2 {
+                                for j in near(&w) {
+                                    if w.body[j] == 0
+                                        && let Ok(c) = bodies::piece(&w, j)
+                                    {
+                                        bodies::make(&mut w, &c);
+                                        break;
+                                    }
+                                }
                             }
                             let what = if motor { "Motor" } else { "Axle" };
                             match bodies::add_axle(&mut w, p, motor.then_some(6.0)) {
