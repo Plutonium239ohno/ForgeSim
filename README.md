@@ -96,7 +96,7 @@ Saves go to `~/.local/share/forge-sim/saves`.
 | Q | round / square brush | U | °C or K |
 | X H C | erase, heat, cool | O | paint over things |
 | Right mouse | erase | F3 | frame rate |
-| Shift | straight lines | Ctrl+Q | quit |
+| Shift, Ctrl | snap drawing to 45°, 15° | Ctrl+Q | quit |
 | M, Shift+M | selection: moving object, piston | J | axles (Shift+click: motor) |
 
 ## Plan
