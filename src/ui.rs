@@ -703,13 +703,13 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         Mode::Erase => "Erase".into(),
         Mode::Heat => "Heat".into(),
         Mode::Cool => "Cool".into(),
-        Mode::Axle => "Axles".into(),
+        Mode::Axle => "Mechanics".into(),
     };
     let shape = app.shape.name();
     let mut parts = vec![what];
     if app.mode == Mode::Axle {
         parts.pop();
-        parts.push("Axles: click to add, Shift+click a motor, right-click to remove".into());
+        parts.push("Mechanics: click a solid to set it moving, drag to pull · Shift+click axle · Ctrl+click motor (scroll: speed) · right-click remove / fix".into());
     } else if matches!(app.shape, Shape::Fill | Shape::Rect | Shape::Select) {
         parts.push(shape.into());
     } else {
@@ -778,7 +778,7 @@ fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
         c.tip(r, &[tip]);
         hit
     };
-    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Axles  J")] {
+    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Mechanics  J")] {
         if btn(c, ic, app.mode == m, tip) {
             app.mode = if app.mode == m { Mode::Paint } else { m };
         }
@@ -899,9 +899,9 @@ const KEYS: [(&str, &str); 27] = [
     ("Ctrl+C X V", "copy, cut, paste"),
     ("R, Shift+R", "turn the selection"),
     ("H, Shift+H", "mirror the selection"),
-    ("M", "selected solids: a moving object"),
+    ("M", "make it move / fix it (mouse or selection)"),
     ("Shift+M", "a piston (slides up and down)"),
-    ("J", "axles (Shift+click: motor)"),
+    ("J", "mechanics: move, drag, axles, motors"),
     ("Ctrl+S", "save"),
     ("Delete", "clear (or delete the selection)"),
     ("G E A", "gravity, edges, atmosphere"),

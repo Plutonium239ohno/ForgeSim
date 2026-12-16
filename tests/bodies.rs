@@ -281,3 +281,30 @@ fn bodies_save_and_load() {
     run(&mut v, 60);
     assert!(v.bodies.get(e.flywheel).unwrap().omega > 10.0, "still turning");
 }
+
+#[test]
+fn a_click_picks_up_the_piece_and_dragging_pulls_it() {
+    let mut w = world(80, 80);
+    fill(&mut w, 0, 70, 80, 80, STONE, 293.0);
+    // An iron block sitting on the stone floor: the piece is the iron only.
+    fill(&mut w, 30, 60, 40, 70, IRON, 293.0);
+    let c = bodies::piece(&w, w.idx(35, 65)).unwrap();
+    assert_eq!(c.len(), 100);
+    // The floor runs to the edge: it can't be picked up.
+    assert!(bodies::piece(&w, w.idx(5, 75)).is_err());
+    let id = bodies::make(&mut w, &c).unwrap();
+    assert!(bodies::piece(&w, w.idx(35, 65)).is_err(), "already moving");
+    // Hold its top corner and pull it up and across.
+    let b = w.bodies.get(id).unwrap();
+    let lq = b.to_local(v2(30.5, 60.5));
+    w.bodies.grab = Some((id, lq, v2(20.0, 30.0)));
+    run(&mut w, 120);
+    let b = w.bodies.get(id).unwrap();
+    let q = b.to_world(lq);
+    assert!(q.sub(v2(20.0, 30.0)).len() < 3.0, "held point follows the mouse: {q:?}");
+    // Let go: it falls back down.
+    w.bodies.grab = None;
+    run(&mut w, 180);
+    let b = w.bodies.get(id).unwrap();
+    assert!(b.pos.y > 55.0, "fell when let go: {:?}", b.pos);
+}

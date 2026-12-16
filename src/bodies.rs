@@ -134,6 +134,9 @@ pub struct Bodies {
     /// Sealed gas spaces this step, by label: pressure (atm) and volume
     /// (m³); volume 0 for open ones.
     pub regions: Vec<(f32, f32)>,
+    /// Being dragged with the mouse: body, the layout point held, and the
+    /// world point (cells) it's pulled towards. Not saved.
+    pub grab: Option<(u16, V2, V2)>,
 }
 
 impl Body {
@@ -319,6 +322,53 @@ pub fn make(w: &mut World, cells: &[usize]) -> Option<u16> {
     Some(id)
 }
 
+/// The biggest piece `piece` will pick up (cells).
+pub const PIECE_MAX: usize = 8000;
+
+/// The solid piece at cell i that could be made to move: the fixed solid
+/// cells of the same material joined to it. Err: why it can't (not a
+/// solid, or joined to the edge or to too much).
+pub fn piece(w: &World, i: usize) -> Result<Vec<usize>, &'static str> {
+    let m = w.mat[i];
+    if !is_solid_static(w, i) || mat::get(m).device.is_some() {
+        return Err(if w.body[i] != 0 { "already moving" } else { "not a solid" });
+    }
+    let mut seen = vec![i];
+    let mut stack = vec![i];
+    let mut mark = std::collections::HashSet::from([i]);
+    while let Some(c) = stack.pop() {
+        let (x, y) = (c % w.w, c / w.w);
+        if x == 0 || y == 0 || x + 1 == w.w || y + 1 == w.h {
+            return Err("joined to the edge");
+        }
+        for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+            let Some(j) = w.nb(x, y, dx, dy) else { continue };
+            if w.mat[j] == m && w.body[j] == 0 && mark.insert(j) {
+                if seen.len() >= PIECE_MAX {
+                    return Err("too big");
+                }
+                seen.push(j);
+                stack.push(j);
+            }
+        }
+    }
+    Ok(seen)
+}
+
+/// The motor axle nearest world point p, within r cells (index into
+/// `joints`).
+pub fn motor_near(w: &World, p: V2, r: f32) -> Option<usize> {
+    w.bodies
+        .joints
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.motor.is_some())
+        .filter_map(|(k, j)| Some((k, w.bodies.joint_points(j)?.0.sub(p).len())))
+        .filter(|&(_, d)| d <= r)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(k, _)| k)
+}
+
 /// Put an axle at world point p (cells): through the one or two bodies
 /// there. One: held to the world there; two: pinned together. Returns how
 /// many bodies it went through.
@@ -407,6 +457,9 @@ pub fn release(w: &mut World, id: u16) {
     }
     w.bodies.list.retain(|b| b.id != id);
     w.bodies.joints.retain(|j| j.a != id && j.b != id);
+    if w.bodies.grab.is_some_and(|g| g.0 == id) {
+        w.bodies.grab = None;
+    }
 }
 
 // ---------------------------------------------------------------- the step
@@ -867,6 +920,7 @@ fn solve(w: &mut World, dt: f32) -> Vec<f32> {
     let substeps = ((fastest * dt / MAX_STEP).ceil() as usize).clamp(MIN_SUBSTEPS, MAX_SUBSTEPS);
     let h = dt / substeps as f32;
     let joints = w.bodies.joints.clone();
+    let grab = w.bodies.grab;
     let idx = |id: u16, list: &[Body]| list.iter().position(|b| b.id == id);
     let ji: Vec<(usize, Option<usize>)> = joints
         .iter()
@@ -929,6 +983,22 @@ fn solve(w: &mut World, dt: f32) -> Vec<f32> {
             .collect();
         // Axles and contacts, in turns (each pass undoes a little of the
         // other's work, so a few rounds settle both).
+        if let Some((id, lq, target)) = grab
+            && let Some(k) = idx(id, &list)
+        {
+            // A soft spring to the mouse (the axles and contacts after it
+            // have the last word).
+            let p = list[k].to_world_at(lq, st[k].pos, st[k].angle);
+            let d = p.sub(target);
+            let c = d.len();
+            if c > 1e-4 {
+                let n = d.mul(1.0 / c);
+                let r = p.sub(st[k].pos);
+                let wsum = weight(&st[k], r, n);
+                let pull = (c * 0.2).min(1.5);
+                apply(&mut st[k], r, n.mul(-pull / wsum.max(1e-12)), 1.0);
+            }
+        }
         let mut touching: Vec<Touch> = Vec::new();
         for _ in 0..4 {
             solve_joints(&list, &joints, &ji, &mut st, 2);
@@ -942,6 +1012,11 @@ fn solve(w: &mut World, dt: f32) -> Vec<f32> {
             b.angle = st[k].angle;
             b.vel = b.pos.sub(b.prev_pos).mul(1.0 / h);
             b.omega = if b.upright { 0.0 } else { (b.angle - b.prev_angle) / h };
+            // Held by the mouse: it doesn't swing about.
+            if grab.is_some_and(|g| g.0 == b.id) {
+                b.vel = b.vel.mul(1.0 - (6.0 * h).min(0.5));
+                b.omega *= 1.0 - (6.0 * h).min(0.5);
+            }
         }
         // No bounce: pushing a body out of what it ran into mustn't send
         // it flying away (that would make energy).

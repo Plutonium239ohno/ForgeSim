@@ -67,15 +67,18 @@ its own temperature, or the gas of the world's atmosphere.
 
 ## Using it
 
-The column on the right holds erase, heat, cool and axles and the material
+The column on the right holds erase, heat, cool and mechanics and the material
 categories: click one (or press 1–7) to open its list (with Molten and
 Powdered switches for metals and solids). Tab changes the drawing tool:
 brush, line, box, fill, select. Z opens a zoom window (click to lock it,
 then draw inside it). Select a region to copy, cut, paste (Ctrl+C X V),
-drag it, turn it (R) or mirror it (H), or make its solids a moving object
-(M; Shift+M for a piston; M again fixes it in place). With the axle tool
-(J), click on an object to put in an axle (Shift+click: a motor),
-right-click to take one out. Everything else is in the menu on
+drag it, turn it (R) or mirror it (H). The mechanics tool (J) makes
+things move: click a solid and the whole piece of that material sets
+moving (drag to pull it about); Shift+click puts an axle through it,
+Ctrl+click a motor (scroll over a motor to set its speed); right-click
+takes an axle out, or fixes the object in place again. M does the same
+to the piece under the mouse, or to a selection (Shift+M: a piston).
+Everything else is in the menu on
 **Esc**: world settings (gravity, edges, atmosphere, ambient temperature),
 scenes, saves, drawing and display options, the key list, and Quit.
 
@@ -97,7 +100,7 @@ Saves go to `~/.local/share/forge-sim/saves`.
 | X H C | erase, heat, cool | O | paint over things |
 | Right mouse | erase | F3 | frame rate |
 | Shift, Ctrl | snap drawing to 45°, 15° | Ctrl+Q | quit |
-| M, Shift+M | selection: moving object, piston | J | axles (Shift+click: motor) |
+| M, Shift+M | make it move (piston) / fix it | J | mechanics |
 
 ## Plan
 

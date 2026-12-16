@@ -4,6 +4,7 @@ mod render;
 mod ui;
 
 use forge_sim::alloy;
+use forge_sim::bodies;
 use forge_sim::clip::{self, Clip, Region};
 use forge_sim::mat::{self, EMPTY};
 use forge_sim::save;
@@ -504,6 +505,7 @@ async fn main() {
     let mut history = History::default();
     let mut last_cell: Option<Vec2> = None;
     let mut drag_from: Option<(Vec2, bool)> = None; // line/box start, right button
+    let (mut ctrl_at, mut z_plain) = (-1.0f64, false);
     let mut drag_end = Vec2::ZERO; // where a line/box ends (after snapping)
     // A snapped brush stroke: where it started, and its direction once chosen.
     let mut stroke: Option<(Vec2, Option<Vec2>)> = None;
@@ -579,6 +581,15 @@ async fn main() {
         let wheel = mouse_wheel().1;
         if wheel != 0.0 && !app.menu && (zoom.state == ZoomState::Aiming || in_window) {
             zoom.factor = (zoom.factor * if wheel > 0.0 { 1.25 } else { 0.8 }).clamp(1.5, 24.0);
+        } else if wheel != 0.0 && in_world && !app.menu && app.mode == Mode::Axle && let Some(k) = bodies::motor_near(&w, bodies::v2(cell.x, cell.y), 3.0) {
+            // Scrolling over a motor: its speed (through nought: the other way).
+            let m = w.bodies.joints[k].motor.get_or_insert(0.0);
+            *m = (*m + if wheel > 0.0 { 1.0 } else { -1.0 }).clamp(-40.0, 40.0);
+            let m = *m;
+            app.say(match m {
+                0.0 => "Motor: stopped (holds still)".to_string(),
+                _ => format!("Motor: {:.0} rpm {}", (m * 60.0 / std::f32::consts::TAU).abs(), if m > 0.0 { "clockwise" } else { "anticlockwise" }),
+            });
         } else if wheel != 0.0 && in_world && !app.menu {
             app.brush = (app.brush * if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }).clamp(0.5, 40.0);
         }
@@ -610,21 +621,65 @@ async fn main() {
                 sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
             }
         }
+        // ---- Mechanics (J): make things move, drag them, axles ----
         let axles = app.mode == Mode::Axle && !selecting;
-        if axles && pressed && in_world {
-            history.save(&w);
-            let p = forge_sim::bodies::v2(cell.x, cell.y);
-            if right {
-                let n = forge_sim::bodies::remove_axles(&mut w, p, 2.5);
-                app.say(if n == 0 { "No axle there".to_string() } else { format!("Removed {n} axle{}", if n == 1 { "" } else { "s" }) });
-            } else {
-                let motor = if shift { Some(6.0) } else { None };
-                match forge_sim::bodies::add_axle(&mut w, p, motor) {
-                    0 => app.say("Axles go through moving objects: select solids and press M first"),
-                    1 => app.say(if shift { "Motor: turns it, held to the world" } else { "Axle: held to the world, free to turn" }),
-                    _ => app.say(if shift { "Motor joining the two" } else { "Axle joining the two" }),
+        if axles && in_world && !app.menu {
+            let p = bodies::v2(cell.x, cell.y);
+            let i = w.idx(cell_u.0, cell_u.1);
+            if is_mouse_button_pressed(MouseButton::Left) {
+                history.save(&w);
+                if shift || ctrl {
+                    // An axle (Ctrl: a motor). A fixed piece there starts
+                    // moving first.
+                    let motor = if ctrl { Some(6.0) } else { None };
+                    if w.body[i] == 0
+                        && let Ok(c) = bodies::piece(&w, i)
+                    {
+                        bodies::make(&mut w, &c);
+                    }
+                    let what = if ctrl { "Motor" } else { "Axle" };
+                    match bodies::add_axle(&mut w, p, motor) {
+                        0 => app.say("No solid here to put an axle through"),
+                        1 => app.say(format!("{what}: held to the world{}", if ctrl { " (scroll over it: speed)" } else { ", free to turn" })),
+                        _ => app.say(format!("{what} joining the two")),
+                    }
+                } else if w.body[i] != 0 {
+                    let id = w.body[i];
+                    if let Some(b) = w.bodies.get(id) {
+                        w.bodies.grab = Some((id, b.to_local(p), p));
+                    }
+                } else {
+                    match bodies::piece(&w, i) {
+                        Ok(c) => {
+                            if let Some(id) = bodies::make(&mut w, &c) {
+                                app.say(format!("Moving: {} cells  (drag it · Shift+click: axle · right-click: fix it)", c.len()));
+                                if let Some(b) = w.bodies.get(id) {
+                                    w.bodies.grab = Some((id, b.to_local(p), p));
+                                }
+                            }
+                        }
+                        Err("not a solid") => app.say("Click a solid to make it move"),
+                        Err(e) => app.say(format!("That piece is {e}: select it (S) and press M, or draw it in another material")),
+                    }
                 }
             }
+            if is_mouse_button_pressed(MouseButton::Right) {
+                history.save(&w);
+                let n = bodies::remove_axles(&mut w, p, 2.5);
+                if n > 0 {
+                    app.say(format!("Removed {n} axle{}", if n == 1 { "" } else { "s" }));
+                } else if w.body[i] != 0 {
+                    let id = w.body[i];
+                    bodies::release(&mut w, id);
+                    app.say("Fixed in place");
+                }
+            }
+        }
+        // Dragging: the held point follows the mouse.
+        if axles && left && let Some(g) = &mut w.bodies.grab {
+            g.2 = bodies::v2(cell.x.clamp(0.0, w.w as f32), cell.y.clamp(0.0, w.h as f32));
+        } else {
+            w.bodies.grab = None;
         }
         if pressed && in_world && !selecting && !axles {
             history.save(&w);
@@ -746,6 +801,18 @@ async fn main() {
             sel.ghost = Some((ghost_texture(&f.clip), sel.version));
         }
         // Things drawn on the world (main view, and again magnified).
+        // Mechanics: what's under the mouse (the object, or the piece a
+        // click would set moving).
+        let lit: Vec<usize> = if axles && in_world && w.bodies.grab.is_none() {
+            let i = w.idx(cell_u.0, cell_u.1);
+            if w.body[i] != 0 {
+                w.bodies.get(w.body[i]).map(|b| b.stamped.iter().map(|&(i, _)| i as usize).collect()).unwrap_or_default()
+            } else {
+                bodies::piece(&w, i).unwrap_or_default()
+            }
+        } else {
+            Vec::new()
+        };
         let overlays = |px: f32| {
             for a in &marks {
                 draw_arrow(a.at * CELL_PX, a.dir, 12.0 * px.max(0.35));
@@ -804,18 +871,33 @@ async fn main() {
                         draw_rectangle(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), Color::new(c.r, c.g, c.b, 0.25));
                         draw_rectangle_lines(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), px, c);
                     }
+                    _ if app.mode == Mode::Axle => {
+                        for &i in &lit {
+                            let (x, y) = ((i % w.w) as f32 * CELL_PX, (i / w.w) as f32 * CELL_PX);
+                            draw_rectangle(x, y, CELL_PX, CELL_PX, Color::new(1.0, 0.85, 0.35, 0.16));
+                        }
+                        if shift || ctrl {
+                            // Where an axle would go (it takes what's
+                            // within 1.6 cells).
+                            let r = 1.6 * CELL_PX;
+                            draw_circle_lines(pt.x, pt.y, r, px, c);
+                            draw_line(pt.x - r * 0.5, pt.y, pt.x + r * 0.5, pt.y, px, c);
+                            draw_line(pt.x, pt.y - r * 0.5, pt.x, pt.y + r * 0.5, px, c);
+                        } else {
+                            draw_circle(pt.x, pt.y, 1.5 * px, c);
+                        }
+                        if let Some((id, lq, t)) = w.bodies.grab
+                            && let Some(b) = w.bodies.get(id)
+                        {
+                            let q = b.to_world(lq);
+                            draw_line(q.x * CELL_PX, q.y * CELL_PX, t.x * CELL_PX, t.y * CELL_PX, px, c);
+                            draw_circle(q.x * CELL_PX, q.y * CELL_PX, 2.0 * px, c);
+                        }
+                    }
                     (None, Shape::Fill) if !heat_mode => draw_circle(pt.x, pt.y, 3.0 * px, c),
                     (None, Shape::Rect) if !heat_mode => {
                         draw_line(pt.x - 6.0 * px, pt.y, pt.x + 6.0 * px, pt.y, px, c);
                         draw_line(pt.x, pt.y - 6.0 * px, pt.x, pt.y + 6.0 * px, px, c);
-                    }
-                    _ if app.mode == Mode::Axle => {
-                        // Where an axle would go (it takes what's within
-                        // 1.6 cells).
-                        let r = 1.6 * CELL_PX;
-                        draw_circle_lines(pt.x, pt.y, r, px, c);
-                        draw_line(pt.x - r * 0.5, pt.y, pt.x + r * 0.5, pt.y, px, c);
-                        draw_line(pt.x, pt.y - r * 0.5, pt.x, pt.y + r * 0.5, px, c);
                     }
                     _ => ring(if stroke.is_some() { cell * CELL_PX } else { pt }),
                 }
@@ -1001,7 +1083,24 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::S) {
             save_world(&w, &mut app);
         }
-        if !ctrl && !app.menu {
+        // Z alone: the zoom window, on letting go, and only if Ctrl played no
+        // part (so a sloppy Ctrl+Z, Z down a moment before Ctrl or still
+        // held after it, only undoes).
+        if ctrl {
+            ctrl_at = get_time();
+        }
+        if is_key_pressed(KeyCode::Z) {
+            z_plain = !ctrl && get_time() - ctrl_at > 0.3;
+        }
+        if is_key_down(KeyCode::Z) && ctrl {
+            z_plain = false;
+        }
+        if is_key_released(KeyCode::Z) && std::mem::take(&mut z_plain) && !app.menu {
+            zoom.state = if zoom.state == ZoomState::Off { ZoomState::Aiming } else { ZoomState::Off };
+        }
+        // Plain keys wait a moment after Ctrl is let go (Ctrl+X, C, S... let
+        // go of in the wrong order shouldn't erase, cool, select).
+        if !ctrl && !app.menu && get_time() - ctrl_at > 0.2 {
             let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7];
             for (k, key) in digits.iter().enumerate() {
                 if is_key_pressed(*key) {
@@ -1014,6 +1113,28 @@ async fn main() {
             for (key, m) in [(KeyCode::X, Mode::Erase), (KeyCode::H, Mode::Heat), (KeyCode::C, Mode::Cool)] {
                 if is_key_pressed(key) && !(sel_on && key == KeyCode::H) {
                     app.mode = if app.mode == m { Mode::Paint } else { m };
+                }
+            }
+            if is_key_pressed(KeyCode::M) && in_world && !(sel_on && sel.region.is_some()) {
+                history.save(&w);
+                let i = w.idx(cell_u.0, cell_u.1);
+                if w.body[i] != 0 {
+                    let id = w.body[i];
+                    bodies::release(&mut w, id);
+                    app.say("Fixed in place");
+                } else {
+                    match bodies::piece(&w, i) {
+                        Ok(c) => {
+                            if let Some(id) = bodies::make(&mut w, &c)
+                                && let Some(b) = w.bodies.list.iter_mut().find(|b| b.id == id)
+                            {
+                                b.upright = shift;
+                                app.say(format!("{}: {} cells", if shift { "Piston" } else { "Moving object" }, c.len()));
+                            }
+                        }
+                        Err("not a solid") => app.say("M: point at a solid (or select some) to make it move"),
+                        Err(e) => app.say(format!("That piece is {e}: select it (S) and press M")),
+                    }
                 }
             }
             if is_key_pressed(KeyCode::J) {
@@ -1036,9 +1157,6 @@ async fn main() {
             if is_key_pressed(KeyCode::S) {
                 app.shape = Shape::Select;
                 app.say("Select: drag a box");
-            }
-            if is_key_pressed(KeyCode::Z) {
-                zoom.state = if zoom.state == ZoomState::Off { ZoomState::Aiming } else { ZoomState::Off };
             }
             if is_key_pressed(KeyCode::F3) {
                 app.show_fps = !app.show_fps;
