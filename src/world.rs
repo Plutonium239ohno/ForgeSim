@@ -188,6 +188,9 @@ pub struct World {
     pub(crate) scratch: Vec<f32>,
     pub(crate) scratch2: Vec<f32>,
     pub(crate) scratch3: Vec<f32>,
+    /// Pressure solve: face weights and inverse totals per cell.
+    pub(crate) coef: Vec<[f32; 4]>,
+    pub(crate) inv: Vec<f32>,
     pub(crate) div: Vec<f32>,
     pub(crate) de: Vec<f32>,
     pub(crate) open_mask: Vec<bool>,
@@ -272,6 +275,8 @@ impl World {
             scratch: vec![0.0; n],
             scratch2: vec![0.0; n],
             scratch3: vec![0.0; n],
+            coef: Vec::new(),
+            inv: Vec::new(),
             div: vec![0.0; n],
             de: vec![0.0; n],
             open_mask: vec![true; n],

@@ -30,6 +30,10 @@ fn conf() -> Conf {
         sample_count: 4,
         platform: miniquad::conf::Platform {
             // FORGE_X11=1 forces the X11 backend (XWayland).
+            // No vsync: a frame that just misses a refresh would otherwise
+            // wait for the next one (20 ms frames shown at 30 fps). Frames
+            // are paced below instead.
+            swap_interval: Some(0),
             linux_backend: if std::env::var("FORGE_X11").is_ok() {
                 miniquad::conf::LinuxBackend::X11Only
             } else {
@@ -198,6 +202,7 @@ async fn main() {
     let mut fps = 60.0f32;
 
     loop {
+        let frame_start = Instant::now();
         frame += 1;
         fps = fps * 0.95 + (1.0 / get_frame_time().max(1e-4)) * 0.05;
         if app.message.as_ref().is_some_and(|m| get_time() > m.1) {
@@ -298,15 +303,19 @@ async fn main() {
         // ---- Step ----
         if !app.paused || app.step_once {
             let t0 = Instant::now();
-            step_debt += if app.step_once { 1.0 } else { app.speed };
+            // 60 steps per second of real time (times the speed), at most
+            // 3 a frame: the picture keeps up even when the physics can't.
+            step_debt += if app.step_once { 1.0 } else { app.speed * get_frame_time().min(0.1) * 60.0 };
             let mut n = 0;
-            while step_debt >= 1.0 && n < 4 {
+            while step_debt >= 1.0 && n < 3 {
                 w.step(1.0 / 60.0);
                 step_debt -= 1.0;
                 n += 1;
             }
-            step_debt = step_debt.min(1.0);
-            app.step_ms = app.step_ms * 0.9 + t0.elapsed().as_secs_f32() * 100.0 / n.max(1) as f32;
+            step_debt = step_debt.min(2.0);
+            if n > 0 {
+                app.step_ms = app.step_ms * 0.9 + t0.elapsed().as_secs_f32() * 100.0 / n as f32;
+            }
             app.step_once = false;
         }
         if frame % 10 == 1 {
@@ -539,6 +548,11 @@ async fn main() {
             get_screen_data().export_png(path);
             println!("frame {:.2} ms (physics {:.2} ms) at {}×{} cells", get_frame_time() * 1000.0, app.step_ms, w.w, w.h);
             break;
+        }
+        // Pace frames to at most 144 a second.
+        let spent = frame_start.elapsed().as_secs_f32();
+        if spent < 1.0 / 144.0 {
+            std::thread::sleep(std::time::Duration::from_secs_f32(1.0 / 144.0 - spent));
         }
         next_frame().await;
     }

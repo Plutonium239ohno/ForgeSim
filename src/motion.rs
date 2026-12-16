@@ -154,42 +154,139 @@ fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm:
     if !runny {
         return None;
     }
+    // A liquid keeps the way it was flowing (one bit in its shade), so it
+    // runs smoothly instead of twitching left and right at random.
+    let liquid = kind == Kind::Liquid;
+    let right = if liquid { w.shade[i] & 1 == 1 } else { w.rng.coin() };
+    let sides = if right { [1usize, 7] } else { [7, 1] };
     // Diagonally down.
-    let side = if w.rng.coin() { 1 } else { 7 };
-    for s in [side, 8 - side] {
+    for s in sides {
         if let Ok(r) = try_move(w, i, cx, cy, (d + s) % 8, kind, wm) {
+            if liquid && let Some(j) = r {
+                set_way(w, j, s == 1);
+            }
             return r;
         }
     }
-    if kind != Kind::Liquid {
+    if !liquid {
         return None;
     }
-    // Liquids spread sideways, runny ones further.
-    let reach = (fluidity(w.mat[i], w.t[i]) * 10.0).round().clamp(1.0, 10.0) as usize;
-    let s = if w.rng.coin() { 2 } else { 6 };
-    for s in [s, 8 - s] {
-        let dd = (d + s) % 8;
+    // Sideways: towards somewhere lower within reach, or out from under
+    // the weight of liquid above. A drop resting on a level surface stays.
+    let f = fluidity(w.mat[i], w.t[i]);
+    let reach = (f * REACH as f32).round().clamp(1.0, REACH as f32) as usize;
+    let speed = (1.0 + f * 3.0).round() as usize;
+    let (ux, uy) = DIRS[(d + 4) % 8];
+    let above = w.nb(cx, cy, ux, uy).map(|j| mat::get(w.mat[j]).kind);
+    let pressed = matches!(above, Some(Kind::Liquid | Kind::Powder));
+    // Open to the sky: it can also run in under a roof (a pocket under a
+    // ledge or a pump fills), which a covered cell can't (no shuffling).
+    let open_above = matches!(above, Some(Kind::Empty | Kind::Gas));
+    let covered = |w: &World, x: usize, y: usize| w.nb(x, y, ux, uy).is_some_and(|j| matches!(mat::get(w.mat[j]).kind, Kind::Solid | Kind::Liquid | Kind::Powder));
+    let (gdx, gdy) = DIRS[d];
+    for first in [true, false] {
+        let go_right = right == first;
+        let dd = (d + if go_right { 2 } else { 6 }) % 8;
         let (dx, dy) = DIRS[dd];
-        let mut at = i;
+        // Free cells along that way, and the first with a drop under it.
         let (mut ax, mut ay) = (cx, cy);
-        let mut went = false;
-        for _ in 0..reach {
+        let mut path: [usize; REACH] = [0; REACH];
+        let mut free = 0;
+        let mut drop = None;
+        while free < reach {
             match w.nb(ax, ay, dx, dy) {
-                Some(j) if mat::get(w.mat[j]).kind == Kind::Empty => {
-                    swap(w, at, j);
-                    at = j;
+                Some(j) if w.mat[j] == mat::EMPTY => {
+                    path[free] = j;
+                    free += 1;
                     ax = j % w.w;
                     ay = j / w.w;
-                    went = true;
+                    let below = w.nb(ax, ay, gdx, gdy);
+                    if below.is_some_and(|b| matches!(mat::get(w.mat[b]).kind, Kind::Empty | Kind::Gas)) || (below.is_none() && w.settings.edges == Edges::Void) || (open_above && covered(w, ax, ay)) {
+                        drop = Some(free);
+                        break;
+                    }
                 }
                 _ => break,
             }
         }
-        if went {
+        let go = match drop {
+            Some(k) => k.min(speed),
+            None if pressed => free.min(speed),
+            None => 0,
+        };
+        if go > 0 {
+            let mut at = i;
+            for &j in &path[..go] {
+                swap(w, at, j);
+                at = j;
+            }
+            set_way(w, at, go_right);
             return Some(at);
         }
     }
+    // Under pressure and boxed in: liquid may be pushed through the pool to
+    // a lower open spot (a leak, the other arm of a U-tube).
+    if pressed && w.settings.gravity == Gravity::Vertical && w.rng.chance(0.15 * f) {
+        push_through(w, i, cx, cy);
+    }
     None
+}
+
+/// How far along a surface a liquid looks for somewhere lower.
+const REACH: usize = 48;
+
+/// Move the top of the liquid column above cell i to an empty cell, lower
+/// than that top, found by a short random walk through the same liquid.
+fn push_through(w: &mut World, i: usize, cx: usize, cy: usize) {
+    let m = w.mat[i];
+    // The top of the column.
+    let mut top = i;
+    let mut ty = cy;
+    for _ in 0..96 {
+        match w.nb(cx, ty, 0, -1) {
+            Some(j) if w.mat[j] == m => {
+                top = j;
+                ty -= 1;
+            }
+            _ => break,
+        }
+    }
+    if top == i || w.moved[top] == w.frame {
+        return;
+    }
+    let (mut ax, mut ay) = (cx, cy);
+    for _ in 0..40 {
+        // Any empty neighbour lower than the top (by 2, so it settles)?
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if let Some(e) = w.nb(ax, ay, dx, dy)
+                && w.mat[e] == mat::EMPTY
+                && e / w.w >= ty + 2
+            {
+                swap(w, top, e);
+                w.moved[e] = w.frame;
+                return;
+            }
+        }
+        // Walk on through the liquid: sideways or down, rarely up.
+        let r = w.rng.below(8);
+        let (dx, dy) = match r {
+            0..=2 => (1, 0),
+            3..=5 => (-1, 0),
+            6 => (0, 1),
+            _ => (0, -1),
+        };
+        match w.nb(ax, ay, dx, dy) {
+            Some(j) if w.mat[j] == m => {
+                ax = j % w.w;
+                ay = j / w.w;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn set_way(w: &mut World, i: usize, right: bool) {
+    w.shade[i] = (w.shade[i] & !1) | right as u8;
 }
 
 /// Vapours: carried by the gas, and rising against gravity (being light).

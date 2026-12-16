@@ -348,49 +348,71 @@ fn project(w: &mut World, dt: f32) {
             *d = 0.5 * (side(u, 0) - side(u, 1) + side(v, 2) - side(v, 3));
         });
     }
+    // Face weights for the sum (0 where closed or open to the outside,
+    // whose pressure is 0) and 1 / the cell's total weight, once per step.
+    let mut coef = std::mem::take(&mut w.coef);
+    coef.resize(n, [0.0; 4]);
+    let mut inv = std::mem::take(&mut w.inv);
+    inv.resize(n, 0.0);
+    coef.par_iter_mut().zip(inv.par_iter_mut()).enumerate().for_each(|(i, (c, iv))| {
+        *c = [0.0; 4];
+        *iv = 0.0;
+        if !open[i] {
+            return;
+        }
+        let fl = flags[i];
+        let mut cnt = 0.0;
+        for k in 0..4 {
+            let f = face(i, k, fl);
+            cnt += f;
+            if fl & (OPEN_BIT << k) != 0 {
+                c[k] = f;
+            }
+        }
+        if cnt > 0.0 {
+            *iv = 1.0 / cnt;
+        }
+    });
     // Red-black over-relaxed Gauss-Seidel for ∇·(β∇p) = div, from last
-    // frame's pressure.
+    // frame's pressure. Neighbours across an edge wrap (their weight is 0
+    // unless the edges do).
     let mut p = std::mem::take(&mut w.p);
     let div = &w.div;
+    let (coef_r, inv_r) = (&coef, &inv);
+    let h = w.h;
     let ptr = Shared(p.as_mut_ptr());
     for _ in 0..PRESSURE_ITERS {
         for colour in 0..2usize {
-            (0..w.h).into_par_iter().with_min_len(16).for_each(|y| {
+            (0..h).into_par_iter().with_min_len(8).for_each(|y| {
                 let ptr = ptr;
                 let row = y * width;
+                let down = if y + 1 == h { 0 } else { row + width };
+                let up = if y == 0 { (h - 1) * width } else { row - width };
                 let mut x = (colour + y) % 2;
                 while x < width {
                     let i = row + x;
-                    x += 2;
-                    if !open[i] {
-                        continue;
-                    }
-                    let fl = flags[i];
-                    let mut sum = 0.0;
-                    let mut cnt = 0.0;
-                    for k in 0..4 {
-                        let c = face(i, k, fl);
-                        if c == 0.0 {
-                            continue;
-                        }
-                        cnt += c;
-                        if fl & (OPEN_BIT << k) != 0 {
-                            // SAFETY: neighbours are the other colour, not
-                            // written in this half-sweep.
-                            sum += c * unsafe { *ptr.0.add(nbi(i, k, width, n)) };
-                        }
-                    }
-                    if cnt > 0.0 {
-                        // SAFETY: each cell is written by one thread only.
+                    let iv = inv_r[i];
+                    if iv != 0.0 {
+                        let c = coef_r[i];
+                        let r = if x + 1 == width { row } else { i + 1 };
+                        let l = if x == 0 { row + width - 1 } else { i - 1 };
+                        // SAFETY: neighbours are the other colour, not
+                        // written in this half-sweep; each cell is written
+                        // by one thread only.
                         unsafe {
-                            let pi = ptr.0.add(i);
-                            *pi += OMEGA * ((sum - div[i]) / cnt - *pi);
+                            let q = ptr.0;
+                            let sum = c[0] * *q.add(r) + c[1] * *q.add(l) + c[2] * *q.add(down + x) + c[3] * *q.add(up + x);
+                            let pi = q.add(i);
+                            *pi += OMEGA * ((sum - div[i]) * iv - *pi);
                         }
                     }
+                    x += 2;
                 }
             });
         }
     }
+    w.coef = coef;
+    w.inv = inv;
     // Subtract the pressure gradient (scaled by each cell's give).
     {
         let pr = &p;
