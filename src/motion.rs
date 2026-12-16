@@ -289,33 +289,55 @@ fn set_way(w: &mut World, i: usize, right: bool) {
     w.shade[i] = (w.shade[i] & !1) | right as u8;
 }
 
-/// Vapours: carried by the gas, and rising against gravity (being light).
+/// Vapours: carried along by the gas at its speed, and rising against
+/// gravity (being light), with a jiggle.
 fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Option<usize> {
-    // Drift with the gas plus buoyancy, plus a jiggle.
+    // Cells per step: the gas velocity is in cells per second.
     let (u, v) = (w.u[i], w.v[i]);
-    let (mut ax, mut ay) = (u * 0.05 - gx * 1.0, v * 0.05 - gy * 1.0);
-    ax += (w.rng.f32() - 0.5) * 1.6;
-    ay += (w.rng.f32() - 0.5) * 1.6;
-    if ax.abs() + ay.abs() < 0.3 {
+    // Lighter than the air around it (hot gas is lighter): it rises;
+    // heavier (CO₂, propane): it sinks. No air: no buoyancy.
+    let air = w.settings.atmosphere.gas().rho;
+    let lift = if air > 0.01 {
+        let own = mat::get(w.mat[i]).weight * w.settings.ambient / w.t[i].max(1.0);
+        0.6 * ((air - own) / air).clamp(-0.8, 1.0)
+    } else {
+        0.0
+    };
+    let mut ax = u / 60.0 - gx * lift + (w.rng.f32() - 0.5) * 1.2;
+    let mut ay = v / 60.0 - gy * lift + (w.rng.f32() - 0.5) * 1.2;
+    let len = (ax * ax + ay * ay).sqrt();
+    let n = (len.floor() + if w.rng.chance(len.fract()) { 1.0 } else { 0.0 }).min(3.0) as usize;
+    if n == 0 {
         return None;
     }
-    let r = w.rng.f32();
-    let d = dir_index(ax, ay, r);
-    for s in [0, 1, 7] {
-        let dd = (d + s) % 8;
-        let (dx, dy) = DIRS[dd];
-        match w.nb(cx, cy, dx, dy) {
-            Some(j) if w.mat[j] == mat::EMPTY => {
-                swap(w, i, j);
-                return Some(j);
+    ax /= len;
+    ay /= len;
+    let (mut at, mut x, mut y) = (i, cx, cy);
+    let mut went = false;
+    for _ in 0..n {
+        let d = dir_index(ax, ay, w.rng.f32());
+        let mut step = None;
+        for s in [0, 1, 7] {
+            let (dx, dy) = DIRS[(d + s) % 8];
+            match w.nb(x, y, dx, dy) {
+                Some(j) if w.mat[j] == mat::EMPTY => {
+                    step = Some(j);
+                    break;
+                }
+                None if w.settings.edges == Edges::Void => {
+                    w.clear_cell(at);
+                    w.lost += 1;
+                    return None;
+                }
+                _ => {}
             }
-            None if w.settings.edges == Edges::Void => {
-                w.clear_cell(i);
-                w.lost += 1;
-                return None;
-            }
-            _ => {}
         }
+        let Some(j) = step else { break };
+        swap(w, at, j);
+        at = j;
+        x = j % w.w;
+        y = j / w.w;
+        went = true;
     }
-    None
+    if went { Some(at) } else { None }
 }

@@ -12,6 +12,10 @@ pub fn changed(w: &mut World, i: usize, from: Mat) {
     if !(mat::is_alloy(from) && mat::is_alloy(to)) {
         w.aux[i] = 0;
     }
+    if to == REFRIGERANT {
+        // Just condensed: it was packed.
+        w.aux[i] = 1000;
+    }
     if to == OIL_VAPOUR {
         w.aux[i] = match from {
             GASOLINE => 0,
@@ -79,8 +83,59 @@ fn mix(w: &mut World, i: usize, j: usize) {
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
-pub fn step(w: &mut World, dh: f32) {
+/// Refrigerant vapour's pressure: how full of vapour the gas space it's in
+/// is. Sharing a space with the open air: none to speak of; filling a
+/// sealed pipe or box: packed. Written to each vapour cell's aux.
+fn refrigerant_pressure(w: &mut World) {
     let n = w.mat.len();
+    if !w.mat.iter().any(|&m| m == REFRIGERANT_GAS) {
+        return;
+    }
+    let open = |m: Mat| matches!(mat::get(m).kind, Kind::Empty | Kind::Gas);
+    let mut seen = vec![false; n];
+    let mut region: Vec<usize> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for s in 0..n {
+        if seen[s] || w.mat[s] != REFRIGERANT_GAS {
+            continue;
+        }
+        region.clear();
+        stack.push(s);
+        seen[s] = true;
+        let (mut vapour, mut escapes) = (0usize, false);
+        while let Some(i) = stack.pop() {
+            region.push(i);
+            if w.mat[i] == REFRIGERANT_GAS {
+                vapour += 1;
+            }
+            let (x, y) = (i % w.w, i / w.w);
+            for (dx, dy) in N4 {
+                match w.nb(x, y, dx, dy) {
+                    Some(j) if !seen[j] && open(w.mat[j]) => {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                    None if w.settings.edges == crate::world::Edges::Void => escapes = true,
+                    _ => {}
+                }
+            }
+        }
+        let p = if escapes { 0.0 } else { vapour as f32 / region.len() as f32 };
+        let a = (p * 1000.0) as u16;
+        for &i in &region {
+            if w.mat[i] == REFRIGERANT_GAS {
+                w.aux[i] = a;
+            }
+        }
+    }
+}
+
+pub fn step(w: &mut World, dh: f32) {
+    if w.frame % 8 == 0 {
+        refrigerant_pressure(w);
+    }
+    let n = w.mat.len();
+    let mut blasts: Vec<(usize, Blast)> = Vec::new();
     for i in 0..n {
         let m = w.mat[i];
         if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY {
@@ -134,7 +189,7 @@ pub fn step(w: &mut World, dh: f32) {
                 }
             }
             // ---- Lithium + water → lithium hydroxide + hydrogen + heat ----
-            _ if mat::get(m).metal == Some(3) => {
+            _ if mat::get(m).metal == Some(3) || unpowdered(m) == Some(LITHIUM) => {
                 for (dx, dy) in N4 {
                     let Some(j) = w.nb(x, y, dx, dy) else { continue };
                     if w.mat[j] != WATER || !w.rng.chance((0.05 * dh).min(1.0)) {
@@ -154,7 +209,261 @@ pub fn step(w: &mut World, dh: f32) {
                     }
                 }
             }
-            _ => {}
+            _ => react(w, i, m, x, y, dh, &mut blasts),
         }
     }
+    for (i, b) in blasts {
+        if mat::blast(w.mat[i]).is_some() {
+            explode(w, i, b);
+        }
+    }
+}
+
+fn touching(w: &World, x: usize, y: usize, f: impl Fn(Mat) -> bool) -> Option<usize> {
+    N4.iter().find_map(|&(dx, dy)| w.nb(x, y, dx, dy).filter(|&j| f(w.mat[j])))
+}
+
+/// Air with oxygen in it next to the cell.
+fn airy(w: &World, x: usize, y: usize) -> f32 {
+    N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).filter(|&j| w.mat[j] == EMPTY).map(|j| w.o2[j]).fold(0.0, f32::max)
+}
+
+fn is_carbon(m: Mat) -> bool {
+    matches!(m, CHARCOAL | COKE | COAL)
+}
+
+/// Oxides, thermite, fuses, gunpowder, gases that carry oxygen, and
+/// explosives going off (gathered in `blasts`).
+fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &mut Vec<(usize, Blast)>) {
+    let t = w.t[i];
+    match m {
+        // ---- Iron: rusts in wet air, grows scale when hot in air ----
+        IRON => {
+            let o2 = airy(w, x, y);
+            if o2 > 0.05 && t > 900.0 {
+                if w.rng.chance((4e-4 * dh * o2 / 0.21).min(1.0)) {
+                    w.set(i, WUSTITE, t);
+                }
+            } else if t < 373.0 && touching(w, x, y, |n| n == WATER).is_some() {
+                // Water carries dissolved oxygen; at the waterline (air
+                // too) it rusts fastest.
+                let rate = if o2 > 0.05 { 6e-4 } else { 1.5e-4 };
+                if w.rng.chance((rate * dh).min(1.0)) {
+                    w.set(i, HEMATITE, t);
+                }
+            }
+        }
+        // ---- Iron ore on hot carbon gives the iron back (a bloomery) ----
+        HEMATITE | MAGNETITE | WUSTITE => {
+            if t < 1100.0 {
+                return;
+            }
+            let Some(c) = touching(w, x, y, is_carbon) else { return };
+            let rate = 0.01 * ((t - 1100.0) / 300.0).min(2.0);
+            if w.rng.chance((rate * dh).min(1.0)) {
+                // Taking the oxygen away costs heat.
+                let tn = t - 150.0;
+                w.set(i, if tn > 1811.0 { MOLTEN_IRON } else { IRON }, tn);
+                if w.rng.chance(0.5) {
+                    w.clear_cell(c);
+                }
+            }
+        }
+        // ---- Thermite: aluminium takes the oxygen from rust, white hot ----
+        THERMITE => {
+            if t < 1470.0 || !w.rng.chance(0.35) {
+                return;
+            }
+            let out = if w.rng.chance(0.45) { MOLTEN_IRON } else { ALUMINA };
+            w.set(i, out, 2800.0);
+            for (dx, dy) in N4 {
+                if let Some(j) = w.nb(x, y, dx, dy) {
+                    if w.mat[j] == THERMITE {
+                        w.t[j] = w.t[j].max(1500.0);
+                    } else if w.mat[j] == EMPTY && w.rng.chance(0.3) {
+                        w.set(j, FIRE, 2500.0);
+                    }
+                }
+            }
+        }
+        // ---- Fuse: burns along at a steady pace, air or not ----
+        FUSE => {
+            let lit = w.fuel[i] < 1.0;
+            if !lit {
+                if t > 500.0 || touching(w, x, y, |n| n == FIRE).is_some() {
+                    w.fuel[i] = 0.999;
+                }
+                return;
+            }
+            w.fuel[i] -= 0.08;
+            w.t[i] = w.t[i].max(1100.0);
+            for (dx, dy) in N4 {
+                let Some(j) = w.nb(x, y, dx, dy) else { continue };
+                match w.mat[j] {
+                    FUSE if w.fuel[i] < 0.5 && w.fuel[j] >= 1.0 => w.fuel[j] = 0.999,
+                    EMPTY if w.rng.chance(0.08) => w.set(j, FIRE, 1300.0),
+                    n if mat::blast(n).is_some() || n == THERMITE => w.t[j] = w.t[j].max(1500.0),
+                    _ => {}
+                }
+            }
+            if w.fuel[i] <= 0.0 {
+                if w.rng.chance(0.3) { w.set(i, ASH, 900.0) } else { w.clear_cell(i) }
+            }
+        }
+        // ---- Refrigerant: the pressure on a pool is that of the vapour
+        // over it (or the open air), shared through the liquid ----
+        REFRIGERANT => {
+            // Average of what's around it: vapour at its pressure, open air
+            // at none, the rest of the pool at its own.
+            let (mut n, mut sum) = (0.0f32, 0.0f32);
+            for (dx, dy) in [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)] {
+                let Some(j) = w.nb(x, y, dx, dy) else { continue };
+                match w.mat[j] {
+                    REFRIGERANT_GAS | REFRIGERANT => {
+                        n += 1.0;
+                        sum += w.aux[j] as f32 / 1000.0;
+                    }
+                    k if matches!(mat::get(k).kind, Kind::Empty | Kind::Gas) => n += 1.0,
+                    _ => {}
+                }
+            }
+            if n > 0.0 {
+                w.aux[i] = ((sum / n).clamp(0.0, 1.0) * 1000.0) as u16;
+            }
+        }
+        // ---- Pure oxygen: keeps its own cell rich, until it's used up ----
+        OXYGEN => {
+            let want = (1.0 - w.o2[i]).max(0.0);
+            let take = want.min(w.fuel[i] * 4.0);
+            w.o2[i] += take;
+            w.fuel[i] -= take / 4.0;
+            if w.fuel[i] <= 0.01 {
+                w.clear_cell(i);
+            }
+        }
+        _ => {
+            if let Some(b) = mat::blast(m) {
+                let fire = touching(w, x, y, |n| n == FIRE).is_some();
+                if t > b.trigger || (fire && m == GUNPOWDER) {
+                    if b.radius == 0.0 {
+                        deflagrate(w, i, x, y, b);
+                    } else {
+                        blasts.push((i, b));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Gunpowder going off: a flash of fire that lights the grains around it.
+fn deflagrate(w: &mut World, i: usize, x: usize, y: usize, b: Blast) {
+    let t = (w.t[i] + b.heat / 1000.0).min(2400.0);
+    w.set(i, FIRE, t);
+    if w.gas_active() {
+        w.gt[i] = w.gt[i].max(t);
+    }
+    w.soot[i] = (w.soot[i] + 0.15).min(1.0);
+    for (dx, dy) in [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)] {
+        let Some(j) = w.nb(x, y, dx, dy) else { continue };
+        if w.mat[j] == GUNPOWDER {
+            w.t[j] = w.t[j].max(700.0);
+        } else if w.mat[j] != EMPTY && mat::get(w.mat[j]).device.is_none() {
+            w.t[j] += 40.0;
+        }
+        // A puff outwards.
+        if w.open_mask.get(j).copied().unwrap_or(false) {
+            w.u[j] += dx as f32 * 40.0;
+            w.v[j] += dy as f32 * 40.0;
+        }
+    }
+}
+
+/// An explosive cell detonating: a fireball, heat, brittle things shattered
+/// to powder, loose things thrown outwards, other explosives set off.
+pub fn explode(w: &mut World, c: usize, b: Blast) {
+    let (cx, cy) = ((c % w.w) as i32, (c / w.w) as i32);
+    w.set(c, FIRE, 3000.0);
+    if w.gas_active() {
+        w.gt[c] = 3000.0;
+    }
+    let r = b.radius;
+    let ri = r.ceil() as i32;
+    let mut cells: Vec<(f32, usize, f32, f32)> = Vec::with_capacity(((2 * ri + 1) * (2 * ri + 1)) as usize);
+    for dy in -ri..=ri {
+        for dx in -ri..=ri {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            if d > r || d == 0.0 {
+                continue;
+            }
+            if let Some(j) = w.nb(cx as usize, cy as usize, dx, dy) {
+                cells.push((d, j, dx as f32 / d, dy as f32 / d));
+            }
+        }
+    }
+    // Outermost first, so what's further in can be thrown into the room
+    // made.
+    cells.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let gas = w.gas_active();
+    for (d, j, ux, uy) in cells {
+        let f = 1.0 - d / r;
+        let m = w.mat[j];
+        let x = mat::get(m);
+        if x.device.is_some() {
+            continue;
+        }
+        if m == EMPTY {
+            if f > 0.45 && w.rng.chance(0.6) {
+                w.set(j, FIRE, 2200.0 + 800.0 * f);
+            }
+            if gas {
+                w.gt[j] = w.gt[j].max(300.0 + 2500.0 * f);
+            }
+            w.soot[j] = (w.soot[j] + 0.35 * f).min(1.0);
+            continue;
+        }
+        if let Some(bj) = mat::blast(m) {
+            // Set off by the blast.
+            if f > 0.15 {
+                w.t[j] = w.t[j].max(bj.trigger + 100.0);
+            }
+            continue;
+        }
+        w.t[j] += 500.0 * f * f;
+        // Brittle solids shatter near the blast.
+        let mut kind = x.kind;
+        if kind == Kind::Solid
+            && x.metal.is_none()
+            && f > 0.35
+            && w.rng.chance(f)
+            && let Some(p) = powdered(m)
+        {
+            w.mat[j] = p;
+            kind = Kind::Powder;
+        }
+        if matches!(kind, Kind::Powder | Kind::Liquid | Kind::Gas) {
+            fling(w, j, ux, uy, ((r - d) * 1.2).round() as usize);
+        }
+    }
+}
+
+/// Throw cell j up to n cells along (ux, uy), through empty space.
+fn fling(w: &mut World, j: usize, ux: f32, uy: f32, n: usize) {
+    let (mut px, mut py) = ((j % w.w) as f32 + 0.5, (j / w.w) as f32 + 0.5);
+    let mut at = j;
+    for _ in 0..n {
+        let (nx, ny) = (px + ux, py + uy);
+        let (dx, dy) = ((nx.floor() - px.floor()) as i32, (ny.floor() - py.floor()) as i32);
+        let Some(k) = w.nb(at % w.w, at / w.w, dx, dy) else { break };
+        if k != at {
+            if w.mat[k] != EMPTY {
+                break;
+            }
+            w.swap_cells(at, k);
+            at = k;
+        }
+        px = nx;
+        py = ny;
+    }
+    w.moved[at] = w.frame;
 }

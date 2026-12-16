@@ -26,6 +26,21 @@ pub enum Shape {
     Line,
     Rect,
     Fill,
+    /// Pick a region to copy, cut, move, turn and mirror.
+    Select,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 5] = [Shape::Brush, Shape::Line, Shape::Rect, Shape::Fill, Shape::Select];
+    pub fn name(self) -> &'static str {
+        match self {
+            Shape::Brush => "brush",
+            Shape::Line => "line",
+            Shape::Rect => "box",
+            Shape::Fill => "fill",
+            Shape::Select => "select",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,6 +75,8 @@ pub struct App {
     pub open: Option<usize>,
     /// Paint metals molten.
     pub molten: bool,
+    /// Paint solids as their powders.
+    pub powdered: bool,
     pub replace: bool,
     pub heater_t: f32,
     pub cooler_t: f32,
@@ -107,6 +124,7 @@ impl App {
             material: mat::SAND,
             open: None,
             molten: false,
+            powdered: false,
             replace: false,
             heater_t: 1273.15,
             cooler_t: 253.15,
@@ -140,7 +158,18 @@ impl App {
 
     /// What painting puts down now (molten metals when asked).
     pub fn paint_material(&self) -> Mat {
-        if self.molten && mat::get(self.material).group == Group::Metals { mat::molten_of(self.material) } else { self.material }
+        self.shown(self.material)
+    }
+
+    /// How material `m` comes out with the Molten / Powdered switches.
+    pub fn shown(&self, m: Mat) -> Mat {
+        if self.molten && mat::get(m).group == Group::Metals {
+            mat::molten_of(m)
+        } else if self.powdered {
+            mat::powdered(m).unwrap_or(m)
+        } else {
+            m
+        }
     }
 
     /// The per-cell extra a painted device gets.
@@ -206,10 +235,6 @@ fn disc(cx: f32, cy: f32, r: f32, c: Color) {
     draw_poly(cx, cy, 40, r, 0.0, c);
 }
 
-fn ring(cx: f32, cy: f32, r: f32, th: f32, c: Color) {
-    draw_poly_lines(cx, cy, 48, r, 0.0, th, c);
-}
-
 /// A filled convex outline (fan from its first point's centroid).
 fn fill_poly(pts: &[Vec2], c: Color) {
     let m = pts.iter().copied().sum::<Vec2>() / pts.len() as f32;
@@ -251,12 +276,6 @@ fn rrect_lines(x: f32, y: f32, w: f32, h: f32, r: f32, th: f32, c: Color) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Icon {
-    Brush,
-    Line,
-    Rect,
-    Fill,
-    Round,
-    Square,
     Erase,
     Heat,
     Cool,
@@ -270,28 +289,6 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
     let s = r.h.min(r.w) * 0.3;
     let th = 1.7;
     match ic {
-        Icon::Brush => {
-            // A paintbrush: handle, ferrule, a tuft of bristles.
-            stroke(vec2(cx + s, cy - s), vec2(cx - s * 0.05, cy + s * 0.05), 2.2, c);
-            fill_poly(&teardrop(cx - s * 0.45, cy + s * 0.5, s * 0.42, s * 0.95, 0.0).iter().map(|p| rot(*p, vec2(cx - s * 0.45, cy + s * 0.5), -PI * 0.25)).collect::<Vec<_>>(), c);
-        }
-        Icon::Line => {
-            stroke(vec2(cx - s, cy + s), vec2(cx + s, cy - s), th, c);
-            disc(cx - s, cy + s, 2.4, c);
-            disc(cx + s, cy - s, 2.4, c);
-        }
-        Icon::Rect => rrect_lines(cx - s, cy - s * 0.75, 2.0 * s, 1.5 * s, 2.0, th, c),
-        Icon::Fill => {
-            // A paint bucket: tilted pail, a drop falling from its lip.
-            let p = |x: f32, y: f32| rot(vec2(cx + x * s, cy + y * s), vec2(cx, cy), -0.45);
-            let pail = [p(-0.75, -0.35), p(0.55, -0.35), p(0.42, 0.85), p(-0.62, 0.85)];
-            fill_poly(&pail, c);
-            stroke(p(-0.75, -0.35), p(-0.1, -1.0), 1.4, c);
-            stroke(p(-0.1, -1.0), p(0.55, -0.35), 1.4, c);
-            fill_poly(&teardrop(cx + s * 0.95, cy + s * 0.6, s * 0.28, s * 0.6, 0.0), c);
-        }
-        Icon::Round => ring(cx, cy, s * 0.85, th, c),
-        Icon::Square => rrect_lines(cx - s * 0.8, cy - s * 0.8, s * 1.6, s * 1.6, 1.0, th, c),
         Icon::Erase => {
             // An eraser, half dark.
             let p = |x: f32, y: f32| rot(vec2(cx + x * s, cy + y * s), vec2(cx, cy), -PI * 0.25);
@@ -368,6 +365,17 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                 // A flame with a hollow core.
                 fill_poly(&teardrop(cx, cy + s * 0.4, s * 0.7, s * 1.5, s * 0.2), c);
                 fill_poly(&teardrop(cx, cy + s * 0.62, s * 0.32, s * 0.75, -s * 0.05), bg);
+            }
+            Group::Explosives => {
+                // A bomb: a ball, its fuse, a spark.
+                disc(cx - s * 0.15, cy + s * 0.2, s * 0.68, c);
+                rrect(cx + s * 0.15, cy - s * 0.62, s * 0.42, s * 0.36, 1.0, c);
+                arc(cx + s * 0.75, cy - s * 0.55, s * 0.4, PI, 1.5 * PI, 1.4, c);
+                for k in 0..5 {
+                    let a = k as f32 * TAU / 5.0 - 0.3;
+                    let o = vec2(cx + s * 0.78, cy - s * 0.98);
+                    stroke(o + vec2(a.cos(), a.sin()) * s * 0.12, o + vec2(a.cos(), a.sin()) * s * 0.3, 1.1, c);
+                }
             }
             Group::Devices => {
                 // A cog.
@@ -592,13 +600,14 @@ fn group_y(g: usize) -> f32 {
     TOOLS_END + g as f32 * (BTN + 4.0)
 }
 
-/// Tools: material swatch, 4 shapes + round/square, erase/heat/cool.
-const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 5.0 * (BTN + 2.0) + 8.0 + 3.0 * (BTN + 2.0) + 10.0;
+/// Tools: material swatch, erase/heat/cool.
+const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 3.0 * (BTN + 2.0) + 10.0;
 
 /// How tall the options under a category's list are.
 fn options_h(app: &App, g: Group) -> f32 {
     match g {
-        Group::Metals => 26.0,
+        Group::Metals => 48.0,
+        Group::Solids => 26.0,
         Group::Devices => match app.material {
             mat::HEATER | mat::COOLER => 38.0,
             mat::FAN | mat::PUMP => 34.0,
@@ -682,14 +691,9 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         Mode::Heat => "Heat".into(),
         Mode::Cool => "Cool".into(),
     };
-    let shape = match app.shape {
-        Shape::Brush => "brush",
-        Shape::Line => "line",
-        Shape::Rect => "box",
-        Shape::Fill => "fill",
-    };
+    let shape = app.shape.name();
     let mut parts = vec![what];
-    if app.shape == Shape::Fill || app.shape == Shape::Rect {
+    if matches!(app.shape, Shape::Fill | Shape::Rect | Shape::Select) {
         parts.push(shape.into());
     } else {
         parts.push(format!("{shape} {:.1} cm", app.brush * 2.0 * mat::DX * 100.0));
@@ -748,24 +752,7 @@ fn column(c: &mut Ctx, app: &mut App, _act: &mut Actions) {
     }
     y += 30.0 + 8.0;
 
-    let mut btn = |c: &mut Ctx, ic: Icon, on: bool, tip: &str| {
-        let r = Rect::new(x, y, BTN, BTN);
-        y += BTN + 2.0;
-        let hit = c.icon(r, ic, on);
-        c.tip(r, &[tip]);
-        hit
-    };
-    for (s, ic, tip) in [(Shape::Brush, Icon::Brush, "Brush  B"), (Shape::Line, Icon::Line, "Line  L   (Shift: straight)"), (Shape::Rect, Icon::Rect, "Box  R"), (Shape::Fill, Icon::Fill, "Fill  F")] {
-        if btn(c, ic, app.shape == s, tip) {
-            app.shape = s;
-        }
-    }
-    if btn(c, if app.square { Icon::Square } else { Icon::Round }, false, if app.square { "Square brush  Q" } else { "Round brush  Q" }) {
-        app.square = !app.square;
-    }
     let sep = |y: f32| draw_line(r.x + 9.0, y, r.x + r.w - 9.0, y, 1.0, col::EDGE);
-    sep(y + 3.0);
-    y += 8.0;
     let mut btn = |c: &mut Ctx, ic: Icon, on: bool, tip: &str| {
         let r = Rect::new(x, y, BTN, BTN);
         y += BTN + 2.0;
@@ -821,7 +808,7 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         if on || hov {
             rrect(rr.x, rr.y, rr.w, rr.h, 3.0, if on { col::ON } else { col::HOVER });
         }
-        let shown = if app.molten && g == Group::Metals { mat::molten_of(m) } else { m };
+        let shown = app.shown(m);
         rrect(rr.x + 5.0, rr.y + 4.0, 11.0, 11.0, 2.0, rgb(mat::get(shown).color));
         let (t, _) = c.gui.fit(mat::get(m).name, rr.w - 26.0, FS_S + 1.0);
         c.text(&t, rr.x + 22.0, rr.y + 3.0, FS_S + 1.0, if on { WHITE } else { col::TEXT });
@@ -838,8 +825,11 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
     c.x = r.x + 10.0;
     c.w = r.w - 20.0;
     c.y = y;
-    if g == Group::Metals {
-        c.toggle("Molten", &mut app.molten);
+    if g == Group::Metals && c.toggle("Molten", &mut app.molten) && app.molten {
+        app.powdered = false;
+    }
+    if matches!(g, Group::Metals | Group::Solids) && c.toggle("Powdered", &mut app.powdered) && app.powdered {
+        app.molten = false;
     }
     if g == Group::Devices {
         let celsius = app.celsius;
@@ -865,33 +855,37 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         }
     }
     // Picking something without options closes the list.
-    if picked && options_h(app, g) == 0.0 && g != Group::Metals {
+    if picked && options_h(app, g) == 0.0 {
         app.open = None;
     }
 }
 
 // ---------------------------------------------------------------- menu
 
-const KEYS: [(&str, &str); 20] = [
+const KEYS: [(&str, &str); 24] = [
     ("Esc", "this menu"),
-    ("1 – 6", "material categories"),
+    ("1 – 7", "material categories"),
+    ("Tab", "brush, line, box, fill, select"),
+    ("S", "select"),
     ("Space", "pause"),
     (".", "one step"),
     ("[  ]", "slower, faster"),
     ("Scroll, - =", "brush size"),
-    ("B L R F", "brush, line, box, fill"),
     ("Q", "round or square brush"),
     ("X H C", "erase, heat, cool"),
     ("Right mouse", "erase"),
     ("Shift", "straight lines"),
     ("O", "paint over things"),
+    ("Z", "zoom window (click to lock)"),
     ("Ctrl+Z, Ctrl+Y", "undo, redo"),
+    ("Ctrl+C X V", "copy, cut, paste"),
+    ("R, Shift+R", "turn the selection"),
+    ("H, Shift+H", "mirror the selection"),
     ("Ctrl+S", "save"),
-    ("Delete", "clear (undoable)"),
+    ("Delete", "clear (or delete the selection)"),
     ("G E A", "gravity, edges, atmosphere"),
-    ("V", "view: plain, heat, O₂, flow"),
-    ("U", "°C or K"),
-    ("Tab", "show fps"),
+    ("V, U", "view; °C or K"),
+    ("F3", "show fps"),
     ("Ctrl+Q", "quit"),
 ];
 

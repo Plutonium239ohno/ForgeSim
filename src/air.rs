@@ -203,6 +203,18 @@ pub fn step(w: &mut World, dt: f32) {
         w.scratch2 = nv;
     }
 
+    // The fans hold their speed (advection mustn't carry it off, or they
+    // only push and never draw air in).
+    {
+        let (u, v, m, aux) = (&mut w.u, &mut w.v, &w.mat, &w.aux);
+        u.par_iter_mut().zip(v.par_iter_mut()).enumerate().for_each(|(i, (u, v))| {
+            if m[i] == FAN {
+                let (dx, dy) = DIRS[(aux[i] & 3) as usize];
+                *u = dx as f32 * FAN_SPEED;
+                *v = dy as f32 * FAN_SPEED;
+            }
+        });
+    }
     // ---- Pressure: make the flow divergence-free ----
     project(w, dt);
 

@@ -115,7 +115,7 @@ pub fn step(w: &mut World, dt: f32) {
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let Some(j) = w.nb(cx, cy, dx, dy) else { continue };
                 match mat::get(w.mat[j]).kind {
-                    _ if w.mat[j] == mat::FIRE => {
+                    _ if w.mat[j] == mat::FIRE || w.mat[j] == mat::OXYGEN => {
                         sources[ns] = (j, true);
                         ns += 1;
                     }

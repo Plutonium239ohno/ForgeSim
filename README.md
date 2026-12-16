@@ -25,15 +25,36 @@ its own temperature, or the gas of the world's atmosphere.
   condensing at its own temperature) and leaves tar; heavy oil cracks into
   lighter above ~450 °C, giving coke and hydrogen.
 - **Lithium** fizzes in water (hydrogen, heat); magnesium burns.
-- **Devices**: heaters and coolers (held at a set temperature), spawners,
+- **Powders** of every solid (gravel, snow, sawdust, metal powders...):
+  they pour, and melt into the same liquid. Fine metal powders burn
+  (iron to rust, aluminium to alumina).
+- **Iron oxides**: iron rusts in water (fastest at the waterline) and grows
+  scale when hot in air; rust and magnetite on hot charcoal or coke give
+  the iron back (a bloomery). Thermite: aluminium and rust, burning white
+  hot without air and leaving molten iron.
+- **Gases**: oxygen (fire burns hotter in it), nitrogen and liquid nitrogen,
+  CO₂ (sinks, smothers fire) and dry ice, methane, propane (pools low),
+  helium. Gases rise or sink by their density and temperature.
+- **Refrigerant** (R-134a): boils at −26 °C in the open, soaking up heat.
+  Its boiling point follows the pressure of the gas space its vapour is
+  in: pumped into a sealed pipe it packs and condenses near 50 °C, giving
+  its heat off. A pump, a condenser pipe and an open evaporator make a
+  fridge.
+- **Explosives**: gunpowder (flashes through), TNT and nitroglycerin
+  (detonate: a fireball, brittle solids shattered to powder, loose things
+  thrown, other charges set off), thermite, and fuse.
+- **Devices** (fans and pumps show arrows): heaters and coolers (held at a set temperature), spawners,
   drains, detectors (show the temperature), fans and pumps (with a
   direction; a line of pumps is a pipe), turbines (power from gas flow).
 
 ## Using it
 
-The column on the right holds the drawing tools (brush, line, box, fill;
-round or square; erase, heat, cool) and the material categories: click
-one (or press 1–6) to open its list. Everything else is in the menu on
+The column on the right holds erase, heat and cool and the material
+categories: click one (or press 1–7) to open its list (with Molten and
+Powdered switches for metals and solids). Tab changes the drawing tool:
+brush, line, box, fill, select. Z opens a zoom window (click to lock it,
+then draw inside it). Select a region to copy, cut, paste (Ctrl+C X V),
+drag it, turn it (R) or mirror it (H). Everything else is in the menu on
 **Esc**: world settings (gravity, edges, atmosphere, ambient temperature),
 scenes, saves, drawing and display options, the key list, and Quit.
 
@@ -44,14 +65,17 @@ Saves go to `~/.local/share/forge-sim/saves`.
 | Key | | Key | |
 |---|---|---|---|
 | Esc | menu | Ctrl+Z / Ctrl+Y | undo / redo |
-| 1–6 | material categories | Ctrl+S | save |
-| Space / . | pause / one step | Delete | clear (undoable) |
+| 1–7 | material categories | Ctrl+C X V | copy, cut, paste |
+| Tab | next drawing tool | R, Shift+R | turn the selection |
+| S | select | H, Shift+H | mirror the selection |
+| Z | zoom window | Ctrl+S | save |
+| Space / . | pause / one step | Delete | clear (or delete the selection) |
 | [ ] | slower / faster | G E A | gravity, edges, atmosphere |
 | Scroll, - = | brush size | V | view: plain, heat, O₂, flow |
-| B L R F | brush, line, box, fill | U | °C or K |
-| Q | round / square brush | O | paint over things |
-| X H C | erase, heat, cool | Tab | frame rate |
-| Right mouse | erase | Ctrl+Q | quit |
+| Q | round / square brush | U | °C or K |
+| X H C | erase, heat, cool | O | paint over things |
+| Right mouse | erase | F3 | frame rate |
+| Shift | straight lines | Ctrl+Q | quit |
 
 ## Plan
 

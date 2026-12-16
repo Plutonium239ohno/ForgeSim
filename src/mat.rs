@@ -39,6 +39,7 @@ pub enum Group {
     Liquids,
     Gases,
     Fuels,
+    Explosives,
     Devices,
     /// Not in the palette (molten metals: paint the metal with Molten on;
     /// alloys: made by mixing).
@@ -219,6 +220,88 @@ pub const MOLTEN_ALLOY: Mat = 33;
 pub const METAL0: Mat = 34;
 /// Fire: a short-lived flame you can paint to light things.
 pub const FIRE: Mat = METAL0 + 2 * NMETALS as Mat;
+// Iron oxides and alumina.
+pub const HEMATITE: Mat = FIRE + 1;
+pub const MAGNETITE: Mat = FIRE + 2;
+pub const WUSTITE: Mat = FIRE + 3;
+pub const ALUMINA: Mat = FIRE + 4;
+// Gases (and their condensed forms).
+pub const OXYGEN: Mat = FIRE + 5;
+pub const NITROGEN: Mat = FIRE + 6;
+pub const LIQUID_NITROGEN: Mat = FIRE + 7;
+pub const CO2: Mat = FIRE + 8;
+pub const DRY_ICE: Mat = FIRE + 9;
+pub const METHANE: Mat = FIRE + 10;
+pub const HELIUM: Mat = FIRE + 11;
+pub const PROPANE: Mat = FIRE + 12;
+pub const REFRIGERANT: Mat = FIRE + 13;
+pub const REFRIGERANT_GAS: Mat = FIRE + 14;
+// Explosives.
+pub const GUNPOWDER: Mat = FIRE + 15;
+pub const TNT: Mat = FIRE + 16;
+pub const NITRO: Mat = FIRE + 17;
+pub const THERMITE: Mat = FIRE + 18;
+pub const FUSE: Mat = FIRE + 19;
+/// First powdered twin: POWDER0 + k is the powder of POWDERABLE[k].
+pub const POWDER0: Mat = FIRE + 20;
+
+/// Solids that come powdered too (paint with Powdered on), and the name
+/// of the powder.
+pub const POWDERABLE: [(Mat, &str); 20] = [
+    (STONE, "Gravel"),
+    (BRICK, "Brick dust"),
+    (INSULATION, "Insulation dust"),
+    (GLASS, "Glass powder"),
+    (ICE, "Snow"),
+    (DIAMOND, "Diamond dust"),
+    (WOOD, "Sawdust"),
+    (DRY_ICE, "Dry ice snow"),
+    (metal_solid(0), "Iron powder"),
+    (metal_solid(1), "Copper powder"),
+    (metal_solid(2), "Aluminium powder"),
+    (metal_solid(3), "Lithium powder"),
+    (metal_solid(4), "Magnesium powder"),
+    (metal_solid(5), "Tin powder"),
+    (metal_solid(6), "Lead powder"),
+    (metal_solid(7), "Zinc powder"),
+    (metal_solid(8), "Gold dust"),
+    (metal_solid(9), "Silver powder"),
+    (metal_solid(10), "Nickel powder"),
+    (metal_solid(11), "Titanium powder"),
+];
+
+/// The powdered form of a solid, if it has one.
+pub fn powdered(m: Mat) -> Option<Mat> {
+    POWDERABLE.iter().position(|p| p.0 == m).map(|k| POWDER0 + k as Mat)
+}
+
+/// What a powder is the powdered form of.
+pub fn unpowdered(m: Mat) -> Option<Mat> {
+    (m >= POWDER0 && ((m - POWDER0) as usize) < POWDERABLE.len()).then(|| POWDERABLE[(m - POWDER0) as usize].0)
+}
+
+/// Tungsten powder would be the 21st: kept to the useful ones.
+const _: () = assert!(POWDERABLE.len() == 20);
+
+/// Explosives: what sets them off and how hard they go.
+#[derive(Clone, Copy, Debug)]
+pub struct Blast {
+    /// Goes off above this (K).
+    pub trigger: f32,
+    /// Reach of the blast (cells); 0: it burns fast instead (deflagrates).
+    pub radius: f32,
+    /// Heat it lets out (J/kg).
+    pub heat: f32,
+}
+
+pub fn blast(m: Mat) -> Option<Blast> {
+    match m {
+        GUNPOWDER => Some(Blast { trigger: 600.0, radius: 0.0, heat: 3e6 }),
+        TNT => Some(Blast { trigger: 570.0, radius: 7.0, heat: 4.6e6 }),
+        NITRO => Some(Blast { trigger: 480.0, radius: 9.0, heat: 6.3e6 }),
+        _ => None,
+    }
+}
 
 /// A metal: name, solid and liquid properties, melting point.
 pub struct Metal {
@@ -450,7 +533,7 @@ fn build() -> Vec<Material> {
         group: G::Gases,
         color: [170, 150, 110],
         rho: 800.0,
-        weight: 3.0,
+        weight: 0.9,
         cp: 2000.0,
         k: 0.02,
         eps: 0.1,
@@ -544,7 +627,107 @@ fn build() -> Vec<Material> {
         desc: "a flame: lights what it touches (if there is oxygen), then dies down",
         ..BASE
     });
+    // ---- Iron oxides, alumina ----
+    let oxide = |name: &'static str, color: [u8; 3], rho: f32, melt: f32, desc: &'static str| Material {
+        name,
+        kind: K::Powder,
+        group: G::Solids,
+        color,
+        rho,
+        weight: rho * 0.6,
+        cp: 650.0,
+        k: 0.4,
+        up: tr(melt, LAVA, 450e3),
+        desc,
+        ..BASE
+    };
+    add(HEMATITE, oxide("Rust", [150, 62, 34], 5240.0, 1838.0, "hematite, Fe₂O₃: iron rusts in wet air; on hot charcoal or coke it gives the iron back (a bloomery)"));
+    add(MAGNETITE, oxide("Magnetite", [40, 38, 40], 5170.0, 1870.0, "Fe₃O₄, black iron ore; reduces to iron on hot charcoal or coke"));
+    add(WUSTITE, oxide("Scale", [66, 60, 58], 5700.0, 1650.0, "FeO: the black scale hot iron grows in air"));
+    add(ALUMINA, Material { k: 0.6, cp: 880.0, ..oxide("Alumina", [236, 234, 228], 3950.0, 2345.0, "Al₂O₃: what aluminium burns to; melts at 2072 °C") });
+    // ---- Gases ----
+    let gas = |name: &'static str, color: [u8; 3], weight: f32, cp: f32, desc: &'static str| Material {
+        name,
+        kind: K::Gas,
+        group: G::Gases,
+        color,
+        rho: 1000.0,
+        weight,
+        cp,
+        k: 0.03,
+        eps: 0.05,
+        desc,
+        ..BASE
+    };
+    add(OXYGEN, gas("Oxygen", [150, 200, 255], 1.43, 920.0, "pure oxygen: fire burns far hotter in it"));
+    add(NITROGEN, Material { rho: 808.0, down: tr(77.4, LIQUID_NITROGEN, 199e3), ..gas("Nitrogen", [160, 170, 200], 1.25, 1040.0, "inert: smothers fire; liquefies at −196 °C") });
+    add(LIQUID_NITROGEN, Material { name: "Liquid nitrogen", kind: K::Liquid, group: G::Liquids, color: [200, 220, 245], rho: 808.0, weight: 808.0, cp: 2040.0, k: 0.14, eps: 0.1, up: tr(77.4, NITROGEN, 199e3), flow: Flow::Fluid(1.0), desc: "boils at −196 °C, soaking up heat", ..BASE });
+    add(CO2, Material { rho: 1560.0, down: tr(194.7, DRY_ICE, 571e3), ..gas("Carbon dioxide", [130, 130, 136], 1.98, 840.0, "heavy: pools low and smothers fire; freezes to dry ice at −78 °C") });
+    add(DRY_ICE, Material { name: "Dry ice", color: [232, 236, 240], rho: 1560.0, weight: 1560.0, cp: 850.0, k: 0.6, up: tr(194.7, CO2, 571e3), desc: "solid CO₂: turns straight to gas at −78 °C", ..BASE });
+    add(METHANE, Material { burn: flash(burn(810.0, 50e6, 4.0, 4e-5, STEAM, 0.0), 20.0), ..gas("Methane", [190, 210, 170], 0.72, 2220.0, "natural gas: light, burns to steam (and CO₂)") });
+    add(HELIUM, gas("Helium", [240, 200, 210], 0.18, 5190.0, "very light and inert"));
+    add(PROPANE, Material { burn: flash(burn(740.0, 46e6, 3.6, 4e-5, STEAM, 0.01), 20.0), ..gas("Propane", [200, 180, 150], 2.0, 1670.0, "heavier than air: pools in low places; burns hot") });
+    add(REFRIGERANT, Material {
+        name: "Refrigerant",
+        kind: K::Liquid,
+        group: G::Liquids,
+        color: [150, 230, 220],
+        rho: 1206.0,
+        weight: 1206.0,
+        cp: 1430.0,
+        k: 1.0,
+        eps: 0.2,
+        up: tr(247.0, REFRIGERANT_GAS, 217e3),
+        flow: Flow::Fluid(1.0),
+        desc: "R-134a: boils at −26 °C in the open, soaking up heat; packed tight (pumped into a closed pipe) it only boils near 50 °C",
+        ..BASE
+    });
+    // Condensing on a surface (and boiling off one) moves heat far faster
+    // than still gas or liquid conducts it: an effective conductivity.
+    add(REFRIGERANT_GAS, Material { rho: 1206.0, k: 5.0, down: tr(247.0, REFRIGERANT, 217e3), ..gas("Refrigerant gas", [120, 200, 190], 4.2, 850.0, "packed tight (pumped into a closed pipe) it condenses near 50 °C, giving off its heat") });
+    // ---- Explosives ----
+    add(GUNPOWDER, Material { name: "Gunpowder", kind: K::Powder, group: G::Explosives, color: [52, 52, 58], rho: 1700.0, weight: 1000.0, cp: 1000.0, k: 0.2, desc: "carries its own oxygen: flashes through in an instant from ~330 °C", ..BASE });
+    add(TNT, Material { name: "TNT", group: G::Explosives, color: [196, 160, 80], rho: 1650.0, weight: 1650.0, cp: 1380.0, k: 0.26, desc: "detonates at ~300 °C, or when a blast reaches it", ..BASE });
+    add(NITRO, Material { name: "Nitroglycerin", kind: K::Liquid, group: G::Explosives, color: [220, 216, 160], rho: 1600.0, weight: 1600.0, cp: 1200.0, k: 0.2, flow: Flow::Fluid(0.7), desc: "a touchy liquid: detonates at ~200 °C", ..BASE });
+    add(THERMITE, Material { name: "Thermite", kind: K::Powder, group: G::Explosives, color: [120, 96, 92], rho: 4100.0, weight: 2400.0, cp: 750.0, k: 0.3, desc: "aluminium and rust: once lit (~1200 °C) it burns at ~2500 °C with no air, leaving molten iron", ..BASE });
+    add(FUSE, Material { name: "Fuse", group: G::Explosives, color: [150, 110, 70], rho: 900.0, weight: 900.0, cp: 1300.0, k: 0.2, desc: "burns along at a steady pace, with or without air: light one end", ..BASE });
+    // ---- Powders of the solids ----
+    for (k, &(base, name)) in POWDERABLE.iter().enumerate() {
+        let b = &get_in(&v, base).clone();
+        let metal = b.metal;
+        // Fine metal powders burn (iron sparks to rust, aluminium to alumina).
+        let burn = match metal {
+            Some(0) => burn(1100.0, 7.4e6, 0.43, 3e-6, HEMATITE, 0.0),
+            Some(2) => burn(1000.0, 31e6, 0.89, 1e-5, ALUMINA, 0.0),
+            Some(3) => burn(450.0, 43e6, 1.15, 1.5e-5, ASH, 0.01),
+            Some(4) => burn(750.0, 24.7e6, 0.66, 3e-5, ASH, 0.0),
+            Some(11) => burn(1000.0, 19.7e6, 0.67, 8e-6, ALUMINA, 0.0),
+            _ => b.burn.map(|mut x| {
+                x.rate *= 4.0;
+                x
+            }),
+        };
+        let c = b.color.map(|c| (c as f32 * 0.85 + 20.0).min(255.0) as u8);
+        let m = Material {
+            name,
+            kind: K::Powder,
+            group: G::Hidden,
+            color: c,
+            weight: b.rho * 0.6,
+            k: (b.k * 0.02).clamp(0.05, 2.0),
+            burn,
+            metal: None,
+            desc: b.desc,
+            ..*b
+        };
+        assert_eq!(v.len(), (POWDER0 + k as Mat) as usize);
+        v.push(m);
+    }
     v
+}
+
+fn get_in(v: &[Material], m: Mat) -> &Material {
+    &v[m as usize]
 }
 
 #[inline]
@@ -584,7 +767,7 @@ pub fn is_alloy(m: Mat) -> bool {
 
 /// A molten metal or alloy (they mix).
 pub fn is_molten_metal(m: Mat) -> bool {
-    m == MOLTEN_ALLOY || (m >= METAL0 && (m - METAL0) % 2 == 1)
+    m == MOLTEN_ALLOY || (m >= METAL0 && m < FIRE && (m - METAL0) % 2 == 1)
 }
 
 /// The molten form of a metal (or the material itself).
@@ -596,12 +779,13 @@ pub fn molten_of(m: Mat) -> Mat {
 }
 
 /// The palette groups, in order.
-pub const GROUPS: [(Group, &str); 6] = [
+pub const GROUPS: [(Group, &str); 7] = [
     (Group::Solids, "Solids"),
     (Group::Metals, "Metals"),
     (Group::Liquids, "Liquids"),
     (Group::Gases, "Gases"),
     (Group::Fuels, "Fuels"),
+    (Group::Explosives, "Explosives"),
     (Group::Devices, "Devices"),
 ];
 
@@ -619,6 +803,9 @@ pub fn paint_temperature(m: Mat, ambient: f32) -> f32 {
             _ => d.t + 60.0,
         },
         (Kind::Gas, None, _) if m == FIRE => 1400.0,
+        // Packed refrigerant gas condenses well above its boiling point:
+        // paint it just warm enough to stay gas in the open.
+        (Kind::Gas, Some(_), _) if m == REFRIGERANT_GAS => ambient,
         (Kind::Gas, None, _) => ambient,
         (_, _, Some(u)) if u.t < ambient => u.t - 10.0,
         _ => ambient,
@@ -636,6 +823,11 @@ mod tests {
         assert_eq!(get(MERCURY).name, "Mercury");
         assert_eq!(get(TURBINE).name, "Turbine");
         assert_eq!(get(FIRE).name, "Fire");
+        assert_eq!(get(FUSE).name, "Fuse");
+        assert_eq!(get(POWDER0).name, "Gravel");
+        assert_eq!(get(powdered(metal_solid(11)).unwrap()).name, "Titanium powder");
+        assert_eq!(unpowdered(POWDER0 + 4), Some(ICE));
+        assert!(!is_molten_metal(HEMATITE));
         assert!(count() < 255);
     }
 }

@@ -4,6 +4,7 @@ mod render;
 mod ui;
 
 use forge_sim::alloy;
+use forge_sim::clip::{self, Clip, Region};
 use forge_sim::mat::{self, EMPTY};
 use forge_sim::save;
 use forge_sim::scenes;
@@ -81,10 +82,313 @@ impl History {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ZoomState {
+    Off,
+    /// The source square follows the mouse; click to lock it.
+    Aiming,
+    /// Fixed; the mouse works inside the magnified window.
+    Locked,
+}
+
+/// The magnifier (as in NuclearSim): a square of the world shown enlarged
+/// in a window on the other side of the screen. Positions in screen px of
+/// the main view.
+struct Zoom {
+    state: ZoomState,
+    center: Vec2,
+    factor: f32,
+    size: f32,
+}
+
+impl Zoom {
+    fn src(&self) -> Rect {
+        let s = self.size / self.factor;
+        Rect::new(self.center.x - s / 2.0, self.center.y - s / 2.0, s, s)
+    }
+    /// The window, on the side away from the source.
+    fn dst(&self, view_w: f32) -> Rect {
+        let x = if self.center.x < view_w * 0.5 { view_w - self.size - 10.0 } else { 10.0 };
+        Rect::new(x.max(0.0), 10.0, self.size, self.size)
+    }
+    fn clamp(&mut self, w: f32, h: f32) {
+        let half = self.size / self.factor / 2.0;
+        self.center.x = self.center.x.clamp(half.min(w / 2.0), (w - half).max(w / 2.0));
+        self.center.y = self.center.y.clamp(half.min(h / 2.0), (h - half).max(h / 2.0));
+    }
+    /// Draws main-view coordinates magnified into the window (clipped).
+    fn camera(&self, dst: Rect) -> Camera2D {
+        let mut cam = Camera2D::from_display_rect(self.src());
+        cam.zoom.y = -cam.zoom.y;
+        cam.viewport = Some((dst.x as i32, (screen_height() - dst.y - dst.h) as i32, dst.w as i32, dst.h as i32));
+        cam
+    }
+}
+
+/// Something carried with the mouse: a paste, or a selection being moved.
+struct Floating {
+    clip: Clip,
+    /// From the mouse cell to the clip's top-left corner.
+    grab: (i32, i32),
+    /// A move: what was lifted and where from (Esc puts it back).
+    origin: Option<(Clip, i32, i32)>,
+    /// Dropped when the button is let go (a drag), not on the next click.
+    drag: bool,
+}
+
+#[derive(Default)]
+struct Sel {
+    region: Option<Region>,
+    /// Corner of a box being dragged out.
+    start: Option<(usize, usize)>,
+    clipboard: Option<Clip>,
+    floating: Option<Floating>,
+    /// See-through picture of what's carried, and which version of it.
+    ghost: Option<(Texture2D, u64)>,
+    version: u64,
+}
+
+impl Sel {
+    fn active(&self, app: &App) -> bool {
+        app.shape == Shape::Select || self.floating.is_some()
+    }
+    fn carry(&mut self, f: Floating) {
+        self.floating = Some(f);
+        self.version += 1;
+    }
+    fn changed(&mut self) {
+        self.version += 1;
+    }
+}
+
+fn ghost_texture(c: &Clip) -> Texture2D {
+    let mut img = Image::gen_image_color(c.w as u16, c.h as u16, Color::new(0.0, 0.0, 0.0, 0.0));
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let m = c.mat[y * c.w + x];
+            if m != EMPTY {
+                let k = mat::get(m).color;
+                img.set_pixel(x as u32, y as u32, Color::from_rgba(k[0], k[1], k[2], 170));
+            }
+        }
+    }
+    let t = Texture2D::from_image(&img);
+    t.set_filter(FilterMode::Nearest);
+    t
+}
+
+fn dashed_rect(r: Rect, c: Color, px: f32) {
+    let edges = [(vec2(r.x, r.y), vec2(r.x + r.w, r.y)), (vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h)), (vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)), (vec2(r.x, r.y + r.h), vec2(r.x, r.y))];
+    for (a, b) in edges {
+        let len = a.distance(b);
+        let d = (b - a).normalize_or_zero();
+        let mut t = 0.0;
+        while t < len {
+            let e = (t + 5.0 * px).min(len);
+            draw_line(a.x + d.x * t, a.y + d.y * t, a.x + d.x * e, a.y + d.y * e, px, c);
+            t += 9.0 * px;
+        }
+    }
+}
+
+fn region_px(r: Region) -> Rect {
+    Rect::new(r.x as f32 * CELL_PX, r.y as f32 * CELL_PX, r.w as f32 * CELL_PX, r.h as f32 * CELL_PX)
+}
+
+/// Selection: the mouse. `c` = the cell under it.
+fn sel_mouse(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, c: (usize, usize), pressed: bool, released: bool, shift: bool) {
+    if let Some(f) = sel.floating.as_ref() {
+        let drop = if f.drag { released } else { pressed };
+        if drop {
+            let f = sel.floating.take().unwrap();
+            let (x0, y0) = (c.0 as i32 + f.grab.0, c.1 as i32 + f.grab.1);
+            sel.region = Some(f.clip.place(w, x0, y0));
+            if shift && !f.drag {
+                // Shift-click: keep stamping copies.
+                history.save(w);
+                sel.carry(Floating { origin: None, drag: false, ..f });
+            } else if f.origin.is_none() {
+                app.say("Placed");
+            }
+        }
+        return;
+    }
+    if pressed {
+        match sel.region {
+            Some(r) if r.contains(c.0, c.1) => {
+                // Drag the selection to move it.
+                history.save(w);
+                let clip = Clip::copy(w, r);
+                clip::clear(w, r);
+                let grab = (r.x as i32 - c.0 as i32, r.y as i32 - c.1 as i32);
+                sel.carry(Floating { clip: clip.clone(), grab, origin: Some((clip, r.x as i32, r.y as i32)), drag: true });
+            }
+            _ => {
+                sel.region = None;
+                sel.start = Some(c);
+            }
+        }
+    }
+    if released && let Some(a) = sel.start.take() {
+        let r = Region { x: a.0.min(c.0), y: a.1.min(c.1), w: a.0.abs_diff(c.0) + 1, h: a.1.abs_diff(c.1) + 1 };
+        if r.w > 1 || r.h > 1 {
+            sel.region = clip::hug(w, r);
+            if sel.region.is_none() {
+                app.say("Nothing in that box");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SelOp {
+    Copy,
+    Cut,
+    Paste,
+    Delete,
+    TurnCw,
+    TurnCcw,
+    FlipX,
+    FlipY,
+    All,
+    Cancel,
+}
+
+fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op: SelOp, c: (usize, usize)) {
+    let change = |clip: &mut Clip| match op {
+        SelOp::TurnCw => clip.rotate_cw(),
+        SelOp::TurnCcw => clip.rotate_ccw(),
+        SelOp::FlipX => clip.flip_x(),
+        SelOp::FlipY => clip.flip_y(),
+        _ => {}
+    };
+    // Carrying something: change it as it's carried.
+    if sel.floating.is_some() {
+        match op {
+            SelOp::TurnCw | SelOp::TurnCcw | SelOp::FlipX | SelOp::FlipY => {
+                let f = sel.floating.as_mut().unwrap();
+                let (cw, ch) = (f.clip.w as i32, f.clip.h as i32);
+                change(&mut f.clip);
+                // Turn about the middle of what's carried.
+                if matches!(op, SelOp::TurnCw | SelOp::TurnCcw) {
+                    f.grab = (f.grab.0 + (cw - ch) / 2, f.grab.1 + (ch - cw) / 2);
+                }
+                sel.changed();
+            }
+            SelOp::Copy => sel.clipboard = sel.floating.as_ref().map(|f| f.clip.clone()),
+            SelOp::Cancel | SelOp::Delete => {
+                let f = sel.floating.take().unwrap();
+                match f.origin {
+                    Some((clip, x, y)) if op == SelOp::Cancel => {
+                        sel.region = Some(clip.place(w, x, y));
+                        app.say("Move cancelled");
+                    }
+                    _ => app.say(if op == SelOp::Cancel { "Paste cancelled" } else { "Deleted" }),
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    match op {
+        SelOp::Copy | SelOp::Cut => {
+            let Some(r) = sel.region else {
+                app.say("Select something first (S or Tab: drag a box)");
+                return;
+            };
+            let clip = Clip::copy(w, r);
+            if op == SelOp::Cut {
+                history.save(w);
+                clip::clear(w, r);
+                sel.region = None;
+                app.say(format!("Cut {}", clip.summary()));
+            } else {
+                app.say(format!("Copied {}", clip.summary()));
+            }
+            sel.clipboard = Some(clip);
+        }
+        SelOp::Paste => match sel.clipboard.clone() {
+            Some(clip) => {
+                history.save(w);
+                app.shape = Shape::Select;
+                app.say("Click to place (Shift-click: more), R turns, H mirrors, Esc cancels");
+                let grab = (-(clip.w as i32) / 2, -(clip.h as i32) / 2);
+                sel.region = None;
+                sel.carry(Floating { clip, grab, origin: None, drag: false });
+            }
+            None => app.say("Nothing copied yet: select something and press Ctrl+C"),
+        },
+        SelOp::Delete => {
+            if let Some(r) = sel.region.take() {
+                history.save(w);
+                clip::clear(w, r);
+                app.say("Deleted");
+            }
+        }
+        SelOp::TurnCw | SelOp::TurnCcw | SelOp::FlipX | SelOp::FlipY => {
+            // Change it where it is: lift, change, put back about its middle.
+            let Some(r) = sel.region else { return };
+            history.save(w);
+            let mut clip = Clip::copy(w, r);
+            clip::clear(w, r);
+            change(&mut clip);
+            let (mx, my) = (r.x as i32 + r.w as i32 / 2, r.y as i32 + r.h as i32 / 2);
+            let placed = clip.place(w, mx - clip.w as i32 / 2, my - clip.h as i32 / 2);
+            sel.region = clip::hug(w, placed).or(Some(placed));
+        }
+        SelOp::All => {
+            app.shape = Shape::Select;
+            sel.region = clip::hug(w, Region { x: 0, y: 0, w: w.w, h: w.h });
+        }
+        SelOp::Cancel => sel.region = None,
+    }
+    let _ = c;
+}
+
 /// A readout on the world: detector temperatures, turbine power.
 struct Label {
     at: Vec2,
     text: String,
+}
+
+/// An arrow over a fan or pump: which way it pushes (cell coordinates).
+struct Arrow {
+    at: Vec2,
+    dir: u8,
+}
+
+/// Arrows for fans and pumps: one per 12-cell patch of each.
+fn arrows(w: &World) -> Vec<Arrow> {
+    use std::collections::HashMap;
+    let mut tiles: HashMap<(usize, usize, u8, u8), (f32, f32, f32)> = HashMap::new();
+    for i in 0..w.mat.len() {
+        let m = w.mat[i];
+        if m != mat::FAN && m != mat::PUMP {
+            continue;
+        }
+        let (x, y) = (i % w.w, i / w.w);
+        let e = tiles.entry((x / 12, y / 12, m, (w.aux[i] & 3) as u8)).or_insert((0.0, 0.0, 0.0));
+        e.0 += x as f32 + 0.5;
+        e.1 += y as f32 + 0.5;
+        e.2 += 1.0;
+    }
+    tiles.into_iter().map(|((_, _, _, d), (sx, sy, n))| Arrow { at: vec2(sx / n, sy / n), dir: d }).collect()
+}
+
+/// Draw an arrow (screen px) pointing along device direction `d`.
+fn draw_arrow(at: Vec2, d: u8, len: f32) {
+    let (dx, dy) = forge_sim::devices::DIRS[d as usize];
+    let dv = vec2(dx as f32, dy as f32);
+    let n = vec2(-dv.y, dv.x);
+    let tip = at + dv * len * 0.5;
+    let tail = at - dv * len * 0.5;
+    let head = [tip, tip - dv * len * 0.45 + n * len * 0.35, tip - dv * len * 0.45 - n * len * 0.35];
+    let dark = Color::new(0.0, 0.0, 0.0, 0.7);
+    let lite = Color::new(1.0, 1.0, 1.0, 0.95);
+    draw_line(tail.x, tail.y, tip.x - dv.x * 2.0, tip.y - dv.y * 2.0, 4.0, dark);
+    draw_triangle(head[0] + dv * 1.5, head[1] - dv * 0.5 + n * 1.2, head[2] - dv * 0.5 - n * 1.2, dark);
+    draw_line(tail.x, tail.y, tip.x - dv.x * 2.0, tip.y - dv.y * 2.0, 2.0, lite);
+    draw_triangle(head[0], head[1], head[2], lite);
 }
 
 /// Group touching detector (and turbine) cells and read them.
@@ -199,7 +503,14 @@ async fn main() {
     let mut step_debt = 0.0f32;
     let mut pending_size: Option<((usize, usize), u32)> = None;
     let mut labels: Vec<Label> = Vec::new();
+    let mut marks: Vec<Arrow> = Vec::new();
     let mut fps = 60.0f32;
+    let mut zoom = Zoom { state: ZoomState::Off, center: Vec2::ZERO, factor: 4.0, size: 380.0 };
+    let mut sel = Sel::default();
+    // Dev: FORGE_ZOOM=1 locks a zoom window on the middle; FORGE_SELECT=1
+    // selects everything (Select tool).
+    let mut dev_zoom = env("FORGE_ZOOM").is_some();
+    let dev_select = env("FORGE_SELECT").is_some();
 
     loop {
         let frame_start = Instant::now();
@@ -227,14 +538,39 @@ async fn main() {
         let mouse: Vec2 = mouse_position().into();
         gui.begin();
         let over_ui = ui::blocks(&app, mouse);
-        let cell = (mouse - dest.point()) / CELL_PX;
-        let in_world = dest.contains(mouse) && !over_ui;
+        if dev_zoom {
+            zoom.state = ZoomState::Locked;
+            zoom.center = vec2(dest.w * 0.5, dest.h - 50.0);
+            dev_zoom = false;
+        }
+        if dev_select && frame == 2 {
+            sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::All, (0, 0));
+        }
+        // ---- Zoom: aim, lock, and where the mouse points in the world ----
+        if zoom.state == ZoomState::Aiming {
+            zoom.center = mouse;
+        }
+        zoom.clamp(dest.w, dest.h);
+        let zdst = zoom.dst(dest.w);
+        let in_window = zoom.state == ZoomState::Locked && zdst.contains(mouse) && !over_ui;
+        let mut click_used = false;
+        if zoom.state == ZoomState::Aiming && is_mouse_button_pressed(MouseButton::Left) && !over_ui {
+            zoom.state = ZoomState::Locked;
+            click_used = true;
+        }
+        // The world point under the mouse (in main-view px), and its cell.
+        let pt = if in_window { zoom.src().point() + (mouse - zdst.point()) / zoom.factor } else { mouse };
+        let cell = (pt - dest.point()) / CELL_PX;
+        let in_world = (in_window || (dest.contains(mouse) && !over_ui && !(zoom.state == ZoomState::Locked && zdst.contains(mouse)))) && zoom.state != ZoomState::Aiming && !click_used;
+        let cell_u = (cell.x.clamp(0.0, w.w as f32 - 1.0) as usize, cell.y.clamp(0.0, w.h as f32 - 1.0) as usize);
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
 
         // ---- Mouse: tools ----
         let wheel = mouse_wheel().1;
-        if wheel != 0.0 && in_world && !app.menu {
+        if wheel != 0.0 && !app.menu && (zoom.state == ZoomState::Aiming || in_window) {
+            zoom.factor = (zoom.factor * if wheel > 0.0 { 1.25 } else { 0.8 }).clamp(1.5, 24.0);
+        } else if wheel != 0.0 && in_world && !app.menu {
             app.brush = (app.brush * if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }).clamp(0.5, 40.0);
         }
         let left = is_mouse_button_down(MouseButton::Left);
@@ -254,7 +590,18 @@ async fn main() {
                 Brush { mat: m, aux, replace: app.replace, patchy: false, temp }
             }
         };
-        if pressed && in_world {
+        let selecting = sel.active(&app);
+        if selecting {
+            let released = is_mouse_button_released(MouseButton::Left);
+            if (in_world && is_mouse_button_pressed(MouseButton::Left)) || released || sel.floating.is_some() {
+                let p = in_world && is_mouse_button_pressed(MouseButton::Left);
+                sel_mouse(&mut w, &mut sel, &mut history, &mut app, cell_u, p, released, shift);
+            }
+            if is_mouse_button_pressed(MouseButton::Right) && in_world {
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
+            }
+        }
+        if pressed && in_world && !selecting {
             history.save(&w);
             if right || !heat_mode {
                 match app.shape {
@@ -263,11 +610,11 @@ async fn main() {
                         let b = brush(&app, right);
                         w.fill(cell.x as usize, cell.y as usize, &b);
                     }
-                    Shape::Brush => {}
+                    Shape::Brush | Shape::Select => {}
                 }
             }
         }
-        if in_world && (left || right) && drag_from.is_none() {
+        if in_world && (left || right) && drag_from.is_none() && !selecting {
             let from = last_cell.unwrap_or(cell);
             if heat_mode && !right {
                 let sign = if app.mode == Mode::Heat { 1.0 } else { -1.0 };
@@ -300,6 +647,15 @@ async fn main() {
             }
         }
 
+        // Leaving the Select tool: a paste is dropped, a move put back.
+        if app.shape != Shape::Select {
+            if sel.floating.is_some() {
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
+            }
+            sel.region = None;
+            sel.start = None;
+        }
+
         // ---- Step ----
         if !app.paused || app.step_once {
             let t0 = Instant::now();
@@ -320,6 +676,7 @@ async fn main() {
         }
         if frame % 10 == 1 {
             labels = readouts(&w, &app);
+            marks = arrows(&w);
         }
 
         // ---- Draw ----
@@ -332,46 +689,98 @@ async fn main() {
             draw_rectangle(x, y, tw + 6.0, 14.0, Color::new(0.0, 0.0, 0.0, 0.6));
             gui.text(&l.text, x + 3.0, y + 1.0, 11.0, Color::new(1.0, 0.92, 0.5, 1.0));
         }
-        // Tool preview.
-        if in_world || drag_from.is_some() {
-            let k = mat::get(app.paint_material()).color;
-            let c = match app.mode {
-                Mode::Heat => Color::new(1.0, 0.5, 0.3, 0.8),
-                Mode::Cool => Color::new(0.4, 0.7, 1.0, 0.8),
-                Mode::Erase => Color::new(1.0, 0.4, 0.4, 0.7),
-                Mode::Paint => Color::from_rgba(k[0].max(90), k[1].max(90), k[2].max(90), 220),
-            };
-            let c = if right { Color::new(1.0, 0.4, 0.4, 0.7) } else { c };
-            let r = app.brush * CELL_PX;
-            let ring = |p: Vec2| {
-                if app.square {
-                    draw_rectangle_lines(p.x - r, p.y - r, 2.0 * r, 2.0 * r, 1.0, c);
-                } else {
-                    draw_circle_lines(p.x, p.y, r, 1.0, c);
-                }
-            };
-            match (drag_from, app.shape) {
-                (Some((s, _)), Shape::Line) => {
-                    let (a, b) = (s * CELL_PX, mouse);
-                    draw_line(a.x, a.y, b.x, b.y, (2.0 * r).max(1.0), Color::new(c.r, c.g, c.b, 0.35));
-                    ring(a);
-                    ring(b);
-                }
-                (Some((s, _)), _) => {
-                    let a = s * CELL_PX;
-                    let (x0, y0) = (a.x.min(mouse.x), a.y.min(mouse.y));
-                    draw_rectangle(x0, y0, (a.x - mouse.x).abs(), (a.y - mouse.y).abs(), Color::new(c.r, c.g, c.b, 0.25));
-                    draw_rectangle_lines(x0, y0, (a.x - mouse.x).abs(), (a.y - mouse.y).abs(), 1.0, c);
-                }
-                (None, Shape::Fill) if !heat_mode => {
-                    draw_circle(mouse.x, mouse.y, 3.0, c);
-                }
-                (None, Shape::Rect) if !heat_mode => {
-                    draw_line(mouse.x - 6.0, mouse.y, mouse.x + 6.0, mouse.y, 1.0, c);
-                    draw_line(mouse.x, mouse.y - 6.0, mouse.x, mouse.y + 6.0, 1.0, c);
-                }
-                _ => ring(mouse),
+        if let Some(f) = &sel.floating
+            && sel.ghost.as_ref().is_none_or(|g| g.1 != sel.version)
+        {
+            sel.ghost = Some((ghost_texture(&f.clip), sel.version));
+        }
+        // Things drawn on the world (main view, and again magnified).
+        let overlays = |px: f32| {
+            for a in &marks {
+                draw_arrow(a.at * CELL_PX, a.dir, 12.0 * px.max(0.35));
             }
+            let accent = Color::new(0.45, 0.75, 1.0, 0.9);
+            if let Some(f) = &sel.floating {
+                let (x0, y0) = (cell_u.0 as i32 + f.grab.0, cell_u.1 as i32 + f.grab.1);
+                let r = Rect::new(x0 as f32 * CELL_PX, y0 as f32 * CELL_PX, f.clip.w as f32 * CELL_PX, f.clip.h as f32 * CELL_PX);
+                if let Some((t, _)) = &sel.ghost {
+                    draw_texture_ex(t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(r.size()), ..Default::default() });
+                }
+                dashed_rect(r, accent, px);
+            } else if sel.active(&app) {
+                if let Some(a) = sel.start {
+                    let (x0, y0) = (a.0.min(cell_u.0), a.1.min(cell_u.1));
+                    let r = region_px(Region { x: x0, y: y0, w: a.0.abs_diff(cell_u.0) + 1, h: a.1.abs_diff(cell_u.1) + 1 });
+                    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.45, 0.75, 1.0, 0.07));
+                    dashed_rect(r, accent, px);
+                }
+                if let Some(rg) = sel.region {
+                    let r = region_px(rg);
+                    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.45, 0.75, 1.0, 0.06));
+                    dashed_rect(r, accent, px);
+                }
+            }
+            // Tool preview.
+            if (in_world || drag_from.is_some()) && !sel.active(&app) {
+                let k = mat::get(app.paint_material()).color;
+                let c = match app.mode {
+                    Mode::Heat => Color::new(1.0, 0.5, 0.3, 0.8),
+                    Mode::Cool => Color::new(0.4, 0.7, 1.0, 0.8),
+                    Mode::Erase => Color::new(1.0, 0.4, 0.4, 0.7),
+                    Mode::Paint => Color::from_rgba(k[0].max(90), k[1].max(90), k[2].max(90), 220),
+                };
+                let c = if right { Color::new(1.0, 0.4, 0.4, 0.7) } else { c };
+                let r = app.brush * CELL_PX;
+                let ring = |p: Vec2| {
+                    if app.square {
+                        draw_rectangle_lines(p.x - r, p.y - r, 2.0 * r, 2.0 * r, px, c);
+                    } else {
+                        draw_circle_lines(p.x, p.y, r, px, c);
+                    }
+                };
+                match (drag_from, app.shape) {
+                    (Some((s, _)), Shape::Line) => {
+                        let (a, b) = (s * CELL_PX, pt);
+                        draw_line(a.x, a.y, b.x, b.y, (2.0 * r).max(px), Color::new(c.r, c.g, c.b, 0.35));
+                        ring(a);
+                        ring(b);
+                    }
+                    (Some((s, _)), _) => {
+                        let a = s * CELL_PX;
+                        let (x0, y0) = (a.x.min(pt.x), a.y.min(pt.y));
+                        draw_rectangle(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), Color::new(c.r, c.g, c.b, 0.25));
+                        draw_rectangle_lines(x0, y0, (a.x - pt.x).abs(), (a.y - pt.y).abs(), px, c);
+                    }
+                    (None, Shape::Fill) if !heat_mode => draw_circle(pt.x, pt.y, 3.0 * px, c),
+                    (None, Shape::Rect) if !heat_mode => {
+                        draw_line(pt.x - 6.0 * px, pt.y, pt.x + 6.0 * px, pt.y, px, c);
+                        draw_line(pt.x, pt.y - 6.0 * px, pt.x, pt.y + 6.0 * px, px, c);
+                    }
+                    _ => ring(pt),
+                }
+            }
+        };
+        overlays(1.0);
+        if let Some(rg) = sel.region
+            && sel.floating.is_none()
+            && sel.active(&app)
+        {
+            let r = region_px(rg);
+            gui.text("drag to move · R turn · H mirror · Ctrl+C / X · Del", r.x, (r.y - 16.0).max(0.0), 11.0, Color::new(0.6, 0.8, 1.0, 0.85));
+        }
+        // The zoom window.
+        if zoom.state != ZoomState::Off {
+            let src = zoom.src();
+            let frame_col = if zoom.state == ZoomState::Locked { Color::new(1.0, 0.85, 0.3, 0.9) } else { Color::new(1.0, 1.0, 1.0, 0.7) };
+            draw_rectangle_lines(src.x, src.y, src.w, src.h, 1.0, frame_col);
+            draw_rectangle(zdst.x, zdst.y, zdst.w, zdst.h, Color::from_rgba(8, 8, 11, 255));
+            set_camera(&zoom.camera(zdst));
+            canvas.draw(dest);
+            overlays(1.0 / zoom.factor);
+            set_default_camera();
+            draw_rectangle_lines(zdst.x - 1.0, zdst.y - 1.0, zdst.w + 2.0, zdst.h + 2.0, 2.0, frame_col);
+            let hint = if zoom.state == ZoomState::Aiming { "click to lock, scroll to zoom" } else { "Z / Esc to close, scroll to zoom" };
+            gui.text(&format!("×{:.1}  {hint}", zoom.factor), zdst.x + 6.0, zdst.y + zdst.h - 18.0, 12.0, frame_col);
         }
         if let Some((msg, _)) = &app.message {
             let tw = gui.text_width(msg, 13.0);
@@ -450,9 +859,14 @@ async fn main() {
         if redo && !history.redo(&mut w) {
             app.say("Nothing to redo");
         }
+        let sel_on = sel.active(&app) && !app.menu;
         if is_key_pressed(KeyCode::Escape) {
             if app.open.is_some() {
                 app.open = None;
+            } else if sel_on && (sel.floating.is_some() || sel.region.is_some()) {
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
+            } else if zoom.state != ZoomState::Off && !app.menu {
+                zoom.state = ZoomState::Off;
             } else if app.menu {
                 app.menu = false;
             } else {
@@ -462,11 +876,30 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::Q) {
             break;
         }
+        // Selections: Ctrl+V with any tool; the rest while selecting.
+        if ctrl && !app.menu {
+            for (key, op) in [(KeyCode::C, SelOp::Copy), (KeyCode::X, SelOp::Cut), (KeyCode::V, SelOp::Paste), (KeyCode::A, SelOp::All)] {
+                if is_key_pressed(key) && (sel_on || op == SelOp::Paste || op == SelOp::All) {
+                    sel_op(&mut w, &mut sel, &mut history, &mut app, op, cell_u);
+                }
+            }
+        }
+        if sel_on && !ctrl {
+            if is_key_pressed(KeyCode::R) {
+                sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::TurnCcw } else { SelOp::TurnCw }, cell_u);
+            }
+            if is_key_pressed(KeyCode::H) {
+                sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::FlipY } else { SelOp::FlipX }, cell_u);
+            }
+            if (is_key_pressed(KeyCode::Delete) || is_key_pressed(KeyCode::Backspace)) && (sel.region.is_some() || sel.floating.is_some()) {
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Delete, cell_u);
+            }
+        }
         if ctrl && is_key_pressed(KeyCode::S) {
             save_world(&w, &mut app);
         }
         if !ctrl && !app.menu {
-            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6];
+            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7];
             for (k, key) in digits.iter().enumerate() {
                 if is_key_pressed(*key) {
                     app.open = if app.open == Some(k) { None } else { Some(k) };
@@ -476,7 +909,7 @@ async fn main() {
                 app.square = !app.square;
             }
             for (key, m) in [(KeyCode::X, Mode::Erase), (KeyCode::H, Mode::Heat), (KeyCode::C, Mode::Cool)] {
-                if is_key_pressed(key) {
+                if is_key_pressed(key) && !(sel_on && key == KeyCode::H) {
                     app.mode = if app.mode == m { Mode::Paint } else { m };
                 }
             }
@@ -488,6 +921,20 @@ async fn main() {
                 app.celsius = !app.celsius;
             }
             if is_key_pressed(KeyCode::Tab) {
+                // Tab: the next drawing shape (Shift: the one before).
+                let k = Shape::ALL.iter().position(|&x| x == app.shape).unwrap_or(0);
+                let n = Shape::ALL.len();
+                app.shape = Shape::ALL[if shift { (k + n - 1) % n } else { (k + 1) % n }];
+                app.say(format!("Tool: {}", app.shape.name()));
+            }
+            if is_key_pressed(KeyCode::S) {
+                app.shape = Shape::Select;
+                app.say("Select: drag a box");
+            }
+            if is_key_pressed(KeyCode::Z) {
+                zoom.state = if zoom.state == ZoomState::Off { ZoomState::Aiming } else { ZoomState::Off };
+            }
+            if is_key_pressed(KeyCode::F3) {
                 app.show_fps = !app.show_fps;
             }
             if is_key_pressed(KeyCode::Minus) {
@@ -496,7 +943,7 @@ async fn main() {
             if is_key_pressed(KeyCode::Equal) {
                 app.brush = (app.brush * 1.2).min(40.0);
             }
-            if is_key_pressed(KeyCode::Delete) {
+            if is_key_pressed(KeyCode::Delete) && !sel_on {
                 history.save(&w);
                 w.clear();
                 app.say("Cleared  (Ctrl+Z to undo)");
@@ -521,7 +968,7 @@ async fn main() {
                 app.speed = (app.speed * 2.0).min(4.0);
             }
             for (k, s) in [(KeyCode::B, Shape::Brush), (KeyCode::L, Shape::Line), (KeyCode::R, Shape::Rect), (KeyCode::F, Shape::Fill)] {
-                if is_key_pressed(k) {
+                if is_key_pressed(k) && !(sel_on && k == KeyCode::R) {
                     app.shape = s;
                 }
             }

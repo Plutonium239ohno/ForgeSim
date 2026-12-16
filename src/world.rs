@@ -502,8 +502,28 @@ impl World {
                 let (t, to) = [(400.0, mat::GASOLINE), (500.0, mat::KEROSENE), (600.0, mat::DIESEL)][g];
                 (None, Some(Transition { t, to, latent: 300e3 }))
             }
+            mat::REFRIGERANT | mat::REFRIGERANT_GAS => {
+                // The liquid keeps the pressure it shares with the rest of
+                // its pool (in aux, per thousand); the vapour's is local.
+                let t = self.refrigerant_boils(i);
+                if m == mat::REFRIGERANT {
+                    (Some(Transition { t, to: mat::REFRIGERANT_GAS, latent: 217e3 }), None)
+                } else {
+                    (None, Some(Transition { t, to: mat::REFRIGERANT, latent: 217e3 }))
+                }
+            }
             _ => (x.up, x.down),
         }
+    }
+
+    /// Where refrigerant boils (and its vapour condenses) at cell i: −26 °C
+    /// in the open, up to ~49 °C where its vapour is packed tight around it
+    /// (pressure: a pump pushing it into a closed pipe).
+    pub fn refrigerant_boils(&self, i: usize) -> f32 {
+        // The pressure of the space it's in (per thousand in aux; see
+        // chem::refrigerant_pressure).
+        let p = (self.aux[i] as f32 / 1000.0).clamp(0.0, 1.0);
+        247.0 + 75.0 * p * p
     }
 
     /// Heat capacity of the gas in one cell (J/K); 0 in vacuum.

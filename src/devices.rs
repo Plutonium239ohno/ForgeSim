@@ -74,6 +74,33 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                     }
                 }
             }
+            FAN => {
+                // Vapours (steam, smoke-laden gas, fuel vapour) drawn in
+                // behind the fan are blown through it and out the front.
+                let (dx, dy) = DIRS[(w.aux[i] & 3) as usize];
+                let Some(src) = w.nb(x, y, -dx, -dy) else { continue };
+                if mat::get(w.mat[src]).kind != Kind::Gas || w.moved[src] == frame {
+                    continue;
+                }
+                let (mut ax, mut ay) = (x, y);
+                let mut dst = None;
+                for _ in 0..64 {
+                    let Some(j) = w.nb(ax, ay, dx, dy) else { break };
+                    if w.mat[j] == FAN {
+                        ax = j % w.w;
+                        ay = j / w.w;
+                        continue;
+                    }
+                    if w.mat[j] == EMPTY {
+                        dst = Some(j);
+                    }
+                    break;
+                }
+                if let Some(j) = dst {
+                    w.swap_cells(src, j);
+                    w.moved[j] = frame;
+                }
+            }
             PUMP => {
                 // Takes what's behind it and puts it out past the end of the
                 // pump line in front (a line of pumps is a pipe).
@@ -94,7 +121,8 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                     }
                     // Past the end, it pushes along the same stuff already
                     // pumped out (pressure), to the first free cell.
-                    if w.mat[j] == w.mat[src] && k == Kind::Liquid {
+                    // (Gas too: a pump packs gas into a closed pipe.)
+                    if w.mat[j] == w.mat[src] && matches!(k, Kind::Liquid | Kind::Gas) {
                         ax = j % w.w;
                         ay = j / w.w;
                         continue;
