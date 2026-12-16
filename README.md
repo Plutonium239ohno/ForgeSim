@@ -72,7 +72,7 @@ its own temperature, or the gas of the world's atmosphere.
 Drawing works as in The Powder Toy. Left mouse draws the picked material,
 right mouse erases (or draws the material you right-clicked in a list).
 Shift+drag draws a line, Ctrl+drag a box, Ctrl+Shift+click flood fills,
-and holding Alt while dragging snaps a line to 45° (a box to a square).
+and a line close to a multiple of 45° snaps to it (a nearly square box to a square); hold Alt to snap always.
 Middle click or Alt+click picks up the material under the mouse. Tab
 switches the brush between circle, square and triangle; scroll or [ ]
 resizes it (Shift+scroll: width only, Ctrl+scroll: height only). Ctrl+C or

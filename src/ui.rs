@@ -970,7 +970,7 @@ const KEYS: [(&str, &str); 31] = [
     ("Esc", "this menu"),
     ("1 – 7", "material categories"),
     ("Left / right mouse", "draw / erase (right-click a material to set)"),
-    ("Shift+drag", "line (Alt: snap to 45°)"),
+    ("Shift+drag", "line (snaps near 45°; Alt: always)"),
     ("Ctrl+drag", "box (Alt: square)"),
     ("Ctrl+Shift+click", "flood fill"),
     ("Middle, Alt+click", "pick up a material"),

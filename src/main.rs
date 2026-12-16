@@ -825,16 +825,25 @@ async fn main() {
             last_cell = None;
         }
         // Line / box: put down on release.
+        let mut snapped = false;
         if let Some((start, erase, kind)) = drag_from {
             let lim = vec2(w.w as f32 - 0.01, w.h as f32 - 0.01);
             let mut end = cell.clamp(Vec2::ZERO, lim);
-            if let Some(step) = snap {
-                let d = end - start;
+            let d = end - start;
+            // Alt snaps (as in TPT); without it a line within a few degrees
+            // of a multiple of 45°, or a box nearly square, snaps anyway.
+            let step = std::f32::consts::FRAC_PI_4;
+            let near = match kind {
+                Drag::Line => (snap_vec(d, step) - d).length() <= (d.length() * 0.07).max(0.6),
+                Drag::Rect => (d.x.abs() - d.y.abs()).abs() <= (d.x.abs().max(d.y.abs()) * 0.06).max(0.6),
+            };
+            if snap.is_some() || (near && d.length() > 3.0) {
                 end = match kind {
                     Drag::Line => start + snap_vec(d, step),
                     Drag::Rect => start + vec2(d.x.signum(), d.y.signum()) * d.x.abs().max(d.y.abs()),
                 }
                 .clamp(Vec2::ZERO, lim);
+                snapped = true;
             }
             drag_end = end;
             if !(left || right) {
@@ -1031,7 +1040,7 @@ async fn main() {
         // The snapped angle, by the cursor.
         let angle_of = |d: Vec2| (-d.y).atan2(d.x).to_degrees().rem_euclid(360.0).round() as i32 % 360;
         let shown = match drag_from {
-            Some((s, _, Drag::Line)) if snap.is_some() && (drag_end - s).length() > 0.5 => Some(angle_of(drag_end - s)),
+            Some((s, _, Drag::Line)) if snapped && (drag_end - s).length() > 0.5 => Some(angle_of(drag_end - s)),
             _ => None,
         };
         if let Some(deg) = shown {
