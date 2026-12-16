@@ -1049,7 +1049,49 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
             .any(|&(x, y)| (x == a && y == b) || (x == b && y == a))
     };
     let reach: Vec<f32> = list.iter().map(|b| b.reach()).collect();
-    let corners: Vec<Vec<V2>> = list.iter().map(open_corners).collect();
+    // Only the corners that could meet something this step are checked:
+    // what's in the way within reach of each body (its reach plus how far
+    // anything near it can move this step), and of its corners those at a
+    // distance from its centre that could get there.
+    let margin: Vec<(f32, f32)> = list
+        .iter()
+        .zip(&push0)
+        .map(|(b, &(f, t))| {
+            let v = b.vel.len() + b.force.add(f).len() / (b.mass * DX) * dt;
+            let om = b.omega.abs() + ((b.torque + t) / (b.inertia * DX * DX)).abs() * dt;
+            let held = grab.is_some_and(|g| g.id == b.id);
+            // How far its centre can move, and its farthest point.
+            let lin = if held { (v * dt).max(MAX_STEP * substeps as f32) } else { v * dt };
+            (lin, lin + om * b.reach() * dt)
+        })
+        .collect();
+    let corners: Vec<Vec<V2>> = list
+        .iter()
+        .enumerate()
+        .map(|(k, b)| {
+            // (Turning doesn't change how far a corner is from the centre.)
+            let others = list.iter().zip(&margin).filter(|(o, _)| o.id != b.id && o.layer == b.layer).map(|(_, m)| m.1).fold(0.0, f32::max);
+            let m = margin[k].0 + others + 2.0;
+            let r = reach[k] + m;
+            let (mut dmin, mut dmax) = (f32::MAX, f32::MIN);
+            let (x0, x1) = (((b.pos.x - r).floor() as i32).max(-1), ((b.pos.x + r).ceil() as i32).min(w.w as i32));
+            let (y0, y1) = (((b.pos.y - r).floor() as i32).max(-1), ((b.pos.y + r).ceil() as i32).min(w.h as i32));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let d = v2(x as f32 + 0.5, y as f32 + 0.5).sub(b.pos).len();
+                    if d <= r && obstacle(w, x, y, b.id, &joined, b.layer).is_some() {
+                        dmin = dmin.min(d);
+                        dmax = dmax.max(d);
+                    }
+                }
+            }
+            if dmin > dmax {
+                return Vec::new();
+            }
+            let (lo, hi) = (dmin - m - 1.5, dmax + m + 1.5);
+            open_corners(b).into_iter().filter(|c| (lo..=hi).contains(&c.len())).collect()
+        })
+        .collect();
     for _ in 0..substeps {
         let push = gas_push(&list, &start, &regions, amb);
         // ---- Integrate ----
@@ -1126,8 +1168,14 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
             }
         }
         let mut touching: Vec<Touch> = Vec::new();
-        for _ in 0..4 {
+        for round in 0..4 {
             solve_joints(&list, &joints, &ji, &mut st, 2);
+            // Nothing touching in the first round: the axles' small
+            // corrections after it won't bring anything into contact
+            // before the next substep looks again.
+            if round > 0 && touching.is_empty() {
+                continue;
+            }
             touching.clear();
             solve_contacts(w, &list, &corners, &mut st, &joined, &mut touching);
         }

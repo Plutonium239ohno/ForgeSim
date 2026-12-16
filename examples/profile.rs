@@ -1,0 +1,35 @@
+//! Time each part of a step: `profile [scene] [steps]` (scene 8 = engine).
+use forge_sim::world::{Settings, World};
+use forge_sim::*;
+use std::time::Instant;
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let scene: usize = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(8);
+    let steps: usize = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(300);
+    let mut w = World::new(778, 450, Settings::default(), 1);
+    scenes::load(&mut w, scene);
+    for _ in 0..60 { w.step(1.0 / 60.0); }
+    let names = ["motion", "bodies", "devices", "air", "conduct", "radiate", "fire", "chem", "phases", "hold"];
+    let mut t = [0f64; 10];
+    let dt = 1.0 / 60.0;
+    let t0 = Instant::now();
+    for _ in 0..steps {
+        w.frame = w.frame.wrapping_add(1).max(1);
+        let dh = dt * w.settings.heat_speed;
+        let mut lap = |k: usize, f: &mut dyn FnMut(&mut World), w: &mut World| { let s = Instant::now(); f(w); t[k] += s.elapsed().as_secs_f64(); };
+        lap(0, &mut |w| motion::step(w), &mut w);
+        lap(1, &mut |w| bodies::step(w, dt), &mut w);
+        lap(2, &mut |w| devices::step(w, dt, dh), &mut w);
+        lap(3, &mut |w| if !w.settings.atmosphere.is_vacuum() { air::step(w, dt) }, &mut w);
+        lap(4, &mut |w| heat::conduct(w, dh), &mut w);
+        lap(5, &mut |w| if w.settings.radiation { heat::radiate(w, dh) }, &mut w);
+        lap(6, &mut |w| fire::step(w, dh), &mut w);
+        lap(7, &mut |w| chem::step(w, dh), &mut w);
+        lap(8, &mut |w| heat::phases(w), &mut w);
+        lap(9, &mut |w| devices::hold(w), &mut w);
+        w.time += dh as f64;
+    }
+    let total = t0.elapsed().as_secs_f64() * 1000.0 / steps as f64;
+    for k in 0..10 { println!("{:8} {:6.2} ms", names[k], t[k] * 1000.0 / steps as f64); }
+    println!("total    {total:6.2} ms/step");
+}

@@ -47,72 +47,106 @@ pub fn conduct(w: &mut World, dt: f32) {
     let gas_on = w.gas_active();
     let cg = w.gas_capacity();
     let kg = w.settings.atmosphere.gas().k;
-    let width = w.w;
-    let mut de = std::mem::take(&mut w.de);
-    let mut dg = std::mem::take(&mut w.scratch3);
+    let (width, h, n) = (w.w, w.h, w.mat.len());
+    let wrap = w.settings.edges == Edges::Wrap;
+    // Each cell's heat capacity and conductivity, worked out once.
+    let mut cap = std::mem::take(&mut w.scratch);
+    let mut cond = std::mem::take(&mut w.scratch2);
+    cap.resize(n, 0.0);
+    cond.resize(n, 0.0);
     {
         let wr: &World = w;
-        de.par_iter_mut().zip(dg.par_iter_mut()).enumerate().for_each(|(i, (e, g))| {
-            *e = 0.0;
-            *g = 0.0;
-            let (x, y) = (i % width, i / width);
-            let mi = wr.mat[i];
-            let empty_i = mi == EMPTY;
-            let (ti, ci, ki) = if empty_i { (wr.gt[i], cg, 0.0) } else { (wr.t[i], wr.cap(i), wr.cond(i)) };
-            if gas_on && holds_gas(mi) {
-                let q = flow(4.0 * h_conv(speed(wr, i)) * FACE, dt, ti, wr.gt[i], ci, cg);
-                *e -= q;
-                *g += q;
-            }
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let Some(j) = wr.nb(x, y, dx, dy) else { continue };
-                let empty_j = wr.mat[j] == EMPTY;
-                match (empty_i, empty_j) {
-                    (false, false) => {
-                        let kj = wr.cond(j);
-                        let gk = 2.0 * (ki * kj) / (ki + kj).max(1e-9) * DX;
-                        *e -= flow(gk, dt, ti, wr.t[j], ci, wr.cap(j));
-                    }
-                    (true, true) => {
-                        if gas_on {
-                            // Gas to gas: conduction plus small-scale mixing.
-                            *g -= flow(kg * DX * 4.0, dt, ti, wr.gt[j], cg, cg);
-                        }
-                    }
-                    (false, true) => {
-                        if gas_on {
-                            *e -= flow(h_conv(speed(wr, j)) * FACE, dt, ti, wr.gt[j], ci, cg);
-                        }
-                    }
-                    (true, false) => {
-                        if gas_on {
-                            *g -= flow(h_conv(speed(wr, i)) * FACE, dt, ti, wr.t[j], cg, wr.cap(j));
-                        }
-                    }
+        cap.par_chunks_mut(width).zip(cond.par_chunks_mut(width)).enumerate().for_each(|(y, (cr, kr))| {
+            for x in 0..width {
+                let i = y * width + x;
+                if wr.mat[i] == EMPTY {
+                    cr[x] = cg;
+                    kr[x] = 0.0;
+                } else {
+                    cr[x] = wr.cap(i);
+                    kr[x] = wr.cond(i);
                 }
             }
         });
     }
+    let mut de = std::mem::take(&mut w.de);
+    let mut dg = std::mem::take(&mut w.scratch3);
+    de.resize(n, 0.0);
+    dg.resize(n, 0.0);
     {
-        let caps: &World = w;
-        let _ = caps;
+        let wr: &World = w;
+        let (cap, cond) = (&cap, &cond);
+        de.par_chunks_mut(width).zip(dg.par_chunks_mut(width)).enumerate().for_each(|(y, (er, gr))| {
+            let row = y * width;
+            let up = if y > 0 { Some(row - width) } else if wrap { Some((h - 1) * width) } else { None };
+            let dn = if y + 1 < h { Some(row + width) } else if wrap { Some(0) } else { None };
+            for x in 0..width {
+                let i = row + x;
+                let (mut e, mut g) = (0.0, 0.0);
+                let mi = wr.mat[i];
+                let empty_i = mi == EMPTY;
+                let (ti, ci, ki) = if empty_i { (wr.gt[i], cg, 0.0) } else { (wr.t[i], cap[i], cond[i]) };
+                if gas_on && holds_gas(mi) {
+                    let q = flow(4.0 * h_conv(speed(wr, i)) * FACE, dt, ti, wr.gt[i], ci, cg);
+                    e -= q;
+                    g += q;
+                }
+                let r = if x + 1 < width { Some(i + 1) } else if wrap { Some(row) } else { None };
+                let l = if x > 0 { Some(i - 1) } else if wrap { Some(row + width - 1) } else { None };
+                for j in [r, l, dn.map(|d| d + x), up.map(|u| u + x)].into_iter().flatten() {
+                    let empty_j = wr.mat[j] == EMPTY;
+                    match (empty_i, empty_j) {
+                        (false, false) => {
+                            let kj = cond[j];
+                            let gk = 2.0 * (ki * kj) / (ki + kj).max(1e-9) * DX;
+                            e -= flow(gk, dt, ti, wr.t[j], ci, cap[j]);
+                        }
+                        (true, true) => {
+                            if gas_on {
+                                // Gas to gas: conduction plus small-scale mixing.
+                                g -= flow(kg * DX * 4.0, dt, ti, wr.gt[j], cg, cg);
+                            }
+                        }
+                        (false, true) => {
+                            if gas_on {
+                                e -= flow(h_conv(speed(wr, j)) * FACE, dt, ti, wr.gt[j], ci, cg);
+                            }
+                        }
+                        (true, false) => {
+                            if gas_on {
+                                g -= flow(h_conv(speed(wr, i)) * FACE, dt, ti, wr.t[j], cg, cap[j]);
+                            }
+                        }
+                    }
+                }
+                er[x] = e;
+                gr[x] = g;
+            }
+        });
     }
-    let n = w.mat.len();
-    for i in 0..n {
-        if w.mat[i] != EMPTY {
-            if de[i] != 0.0 {
-                let c = w.cap(i);
-                w.t[i] = (w.t[i] + de[i] / c).max(1.0);
+    // Apply (in parallel; each cell only its own).
+    {
+        let (mats, de, dg, cap) = (&w.mat, &de, &dg, &cap);
+        w.t.par_chunks_mut(width).zip(w.gt.par_chunks_mut(width)).enumerate().for_each(|(y, (tr, gr))| {
+            for x in 0..width {
+                let i = y * width + x;
+                if mats[i] != EMPTY {
+                    if de[i] != 0.0 {
+                        tr[x] = (tr[x] + de[i] / cap[i]).max(1.0);
+                    }
+                    if gas_on && dg[i] != 0.0 {
+                        gr[x] = (gr[x] + dg[i] / cg).max(1.0);
+                    }
+                } else if gas_on && (de[i] != 0.0 || dg[i] != 0.0) {
+                    gr[x] = (gr[x] + (de[i] + dg[i]) / cg).max(1.0);
+                }
             }
-            if gas_on && dg[i] != 0.0 {
-                w.gt[i] = (w.gt[i] + dg[i] / cg).max(1.0);
-            }
-        } else if gas_on && (de[i] != 0.0 || dg[i] != 0.0) {
-            w.gt[i] = (w.gt[i] + (de[i] + dg[i]) / cg).max(1.0);
-        }
+        });
     }
     w.de = de;
     w.scratch3 = dg;
+    w.scratch = cap;
+    w.scratch2 = cond;
 }
 
 /// Radiation, by sampling: each hot cell with an open face sends its

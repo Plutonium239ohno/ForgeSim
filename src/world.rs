@@ -195,6 +195,10 @@ pub struct World {
     pub(crate) de: Vec<f32>,
     pub(crate) open_mask: Vec<bool>,
     pub(crate) nb_buf: Vec<u8>,
+    /// How readily oxygen gets through each cell (air step).
+    pub(crate) perm: Vec<f32>,
+    /// Air tiles awake last step (the air sleeps where it's still).
+    pub(crate) air_awake: Vec<bool>,
     // ---- Moving solid objects ----
     /// Which body each cell belongs to (0: none).
     pub body: Vec<u16>,
@@ -414,6 +418,8 @@ impl World {
             de: vec![0.0; n],
             open_mask: vec![true; n],
             nb_buf: Vec::new(),
+            perm: Vec::new(),
+            air_awake: Vec::new(),
             body: vec![0; n],
             bodies: Default::default(),
             layers: (1..LAYERS).map(|_| Layer::new(n, settings.ambient)).collect(),
