@@ -128,15 +128,18 @@ fn hot_gas_in_a_sealed_cylinder_pushes_the_piston() {
         bodies::make(&mut w, &c)
     }
     .unwrap();
-    run(&mut w, 30);
-    let y0 = w.bodies.get(id).unwrap().pos.y;
-    // Settled a little (it compresses the air under it by its weight).
+    run(&mut w, 20);
+    // Settled a little (it compresses the air under it by its weight; it
+    // bobs on it, so on average).
     let i = w.idx(30, 70);
-    let p0 = w.pr[i];
-    assert!(
-        w.sealed[i] && p0 > 1.0 && p0 < 1.2,
-        "sealed, slightly squeezed: {p0}"
-    );
+    let mut p0 = 0.0;
+    for _ in 0..10 {
+        run(&mut w, 1);
+        assert!(w.sealed[i]);
+        p0 += w.pr[i] / 10.0;
+    }
+    let y0 = w.bodies.get(id).unwrap().pos.y;
+    assert!(p0 > 1.0 && p0 < 1.2, "sealed, slightly squeezed: {p0}");
     // Heat the gas under it.
     for y in 57..80 {
         for x in 22..38 {
@@ -239,16 +242,21 @@ fn engine_runs_on_fuel_and_stalls_without() {
             }
         }
         let mut speeds = Vec::new();
+        let mut coldest = f32::MAX;
         for s in 0..600 {
             w.step(1.0 / 60.0);
             if s >= 480 {
                 speeds.push(w.bodies.get(e.flywheel).unwrap().omega);
             }
+            coldest = coldest.min(w.gt[e.chamber]);
         }
-        speeds.iter().sum::<f32>() / speeds.len() as f32
+        (speeds.iter().sum::<f32>() / speeds.len() as f32, coldest)
     };
-    let fuelled = run(true);
-    let dry = run(false);
+    let (fuelled, _) = run(true);
+    let (dry, coldest) = run(false);
+    // The air it pumps in and out cools as it expands, but no colder than
+    // it was warmed squeezing it: it doesn't freeze.
+    assert!(coldest > 250.0, "the cylinder stays warm without fuel: {coldest} K");
     // It starts at 25 rad/s.
     assert!(fuelled > 24.0, "with fuel it keeps going: {fuelled} rad/s");
     // Without, it only coasts down from its start (25 rad/s): no power
@@ -432,4 +440,73 @@ fn layers_save_and_undo() {
     assert!(w.restore(&s));
     assert_eq!(w.layers[2].mat.iter().filter(|&&m| m == COPPER).count(), 100);
     assert_eq!(w.bodies.list[0].stamped.len(), 100);
+}
+
+/// A piston in a tube, fitting it: (case) water shut in under it, a
+/// cushion of air under it, or on a 45° line in a staircase channel.
+fn tube_piston(w: &mut World, x0: usize, x1: usize, y0: usize, th: usize) -> u16 {
+    fill(w, x0, y0, x1, y0 + th, IRON, 293.0);
+    let id = bodies::make(w, &cells(w, x0, y0, x1, y0 + th)).unwrap();
+    w.bodies.list.iter_mut().find(|b| b.id == id).unwrap().upright = true;
+    id
+}
+
+#[test]
+fn a_piston_settles_on_air_and_rests_on_water() {
+    // On air shut in under it: it sinks a little, bobs, and is still.
+    let mut w = world(120, 120);
+    fill(&mut w, 0, 110, 120, 120, STONE, 293.0);
+    fill(&mut w, 38, 20, 40, 110, STONE, 293.0);
+    fill(&mut w, 60, 20, 62, 110, STONE, 293.0);
+    let id = tube_piston(&mut w, 40, 60, 50, 5);
+    run(&mut w, 120);
+    let b = w.bodies.get(id).unwrap();
+    assert!(b.vel.len() < 0.5, "settled: {:?}", b.vel);
+    assert!(b.pos.y > 52.6 && b.pos.y < 54.0, "on its cushion: {}", b.pos.y);
+    // On water shut in under it: it can't push through it.
+    let mut w = world(120, 120);
+    fill(&mut w, 0, 110, 120, 120, STONE, 293.0);
+    fill(&mut w, 38, 10, 40, 110, STONE, 293.0);
+    fill(&mut w, 60, 10, 62, 110, STONE, 293.0);
+    fill(&mut w, 40, 14, 60, 110, WATER, 293.0);
+    let id = tube_piston(&mut w, 40, 60, 12, 2);
+    let water = count(&w, WATER);
+    run(&mut w, 120);
+    let b = w.bodies.get(id).unwrap();
+    assert!(b.pos.y < 14.0, "it rests on the water: {}", b.pos.y);
+    let below = (0..w.mat.len()).filter(|&i| i / 120 >= 14 && w.mat[i] == WATER).count();
+    assert_eq!(below, water, "and none of it got past");
+}
+
+#[test]
+fn a_piston_slides_in_a_slanted_channel_it_fits() {
+    let mut w = world(120, 120);
+    fill(&mut w, 0, 110, 120, 120, STONE, 293.0);
+    // Walls along y = x ± 5, ± 6: a staircase each side.
+    for x in 10..90usize {
+        for d in [-6i32, -5, 5, 6] {
+            let y = x as i32 + d;
+            if (0..110).contains(&y) {
+                let i = w.idx(x, y as usize);
+                w.set(i, STONE, 293.0);
+            }
+        }
+    }
+    let mut c = Vec::new();
+    for y in 20..30usize {
+        for x in 20..30usize {
+            if (y as i32 - x as i32).abs() <= 4 {
+                let i = w.idx(x, y);
+                w.set(i, IRON, 293.0);
+                c.push(i);
+            }
+        }
+    }
+    let id = bodies::make(&mut w, &c).unwrap();
+    let b = w.bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+    b.upright = true;
+    b.slide = std::f32::consts::FRAC_PI_4;
+    run(&mut w, 60);
+    let b = w.bodies.get(id).unwrap();
+    assert!(b.pos.y > 100.0, "slid all the way down without catching on the steps: {:?}", b.pos);
 }

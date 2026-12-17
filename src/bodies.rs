@@ -31,6 +31,16 @@ const MAX_SUBSTEPS: usize = 48;
 const MAX_STEP: f32 = 0.45;
 /// Sliding friction at contacts.
 const FRICTION: f32 = 0.5;
+/// A piston's seal rubbing on its cylinder: a drag that slows it by
+/// SEAL_GRIP (cells/s², about a tenth of g) whichever way it slides, and
+/// holds it if nothing pushes harder; and a little that grows with speed
+/// (1/s). So a piston settles on a cushion of gas instead of bouncing on it
+/// for ever, without costing an engine much.
+const SEAL_GRIP: f32 = 0.1 * 9.81 / DX;
+const SEAL: f32 = 1.0;
+/// An axle's friction: as from a pin a cell across, pressed by the weight
+/// it carries, with this much friction (μ).
+const AXLE_GRIP: f32 = 0.2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct V2 {
@@ -214,6 +224,17 @@ impl Body {
                     .any(|&(dx, dy)| self.cell_at(c.ix + dx, c.iy + dy).is_none())
             })
             .collect();
+    }
+
+    /// How far it is from where its cells were stamped on the grid (cells):
+    /// a body not turned lands on whole cells, up to half a cell from
+    /// where it really is. (Turned, its cells land every which way: none.)
+    fn stamp_offset(&self) -> V2 {
+        if self.angle.abs() > 1e-3 {
+            return v2(0.0, 0.0);
+        }
+        let s = self.pos.sub(self.com);
+        v2(s.x - s.x.round(), s.y - s.y.round())
     }
 
     /// The farthest a cell centre is from the centre of mass (cells).
@@ -542,9 +563,9 @@ pub fn step(w: &mut World, dt: f32) {
     }
     pressure(w);
     forces(w);
-    let dv = solve(w, dt, false);
+    let (dv, from) = solve(w, dt, false);
     adiabatic(w, &dv);
-    restamp(w);
+    restamp(w, &from);
 }
 
 /// While paused: only the held body moves (to the mouse, kept out of
@@ -556,8 +577,8 @@ pub fn step_held(w: &mut World, dt: f32) {
         return;
     }
     forces(w);
-    solve(w, dt, true);
-    restamp(w);
+    let (_, from) = solve(w, dt, true);
+    restamp(w, &from);
     for b in w.bodies.list.iter_mut() {
         b.vel = v2(0.0, 0.0);
         b.omega = 0.0;
@@ -786,17 +807,42 @@ pub fn pressure(w: &mut World) {
         // crack beside a wheel) leaks: it's left open.
         let open = escapes || region.len() < SEALED_MIN;
         if open {
+            // The air it opens onto (what rushes in if it was below one
+            // atmosphere).
+            let (mut ts, mut tn) = (0.0f32, 0.0f32);
             for &i in &region {
                 let i = i as usize;
-                // Gas that was sealed in under pressure and has just been
-                // let out (a port opening) expands to one atmosphere, and
-                // cools doing it.
-                if w.sealed[i] && w.pr[i] > 1.0 {
-                    let k = (1.0 / w.pr[i]).powf(0.4 / 1.4);
-                    if mat::get(w.mat[i]).kind == Kind::Gas {
-                        w.t[i] *= k;
+                if !w.sealed[i] {
+                    ts += w.t_gas_or_vapour(i);
+                    tn += 1.0;
+                }
+            }
+            let t_out = if tn > 0.0 { ts / tn } else { amb };
+            for &i in &region {
+                let i = i as usize;
+                if !w.sealed[i] || w.pr[i] == 1.0 {
+                    // (Nothing to even out.)
+                } else {
+                    let p = w.pr[i];
+                    let t = w.t_gas_or_vapour(i).max(1.0);
+                    let t_new = if p > 1.0 {
+                        // Sealed in under pressure and just let out (a port
+                        // opening): it expands to one atmosphere, and cools
+                        // doing it.
+                        t * (1.0 / p).powf(0.4 / 1.4)
                     } else {
-                        w.gt[i] *= k;
+                        // Below one atmosphere (a piston drew it out): air
+                        // rushes in, warmed by the work the atmosphere does
+                        // pushing it (an evacuated can filled from the room
+                        // ends up γ times as hot), and mixes with what was
+                        // left. Without this, the gas a piston drew out
+                        // would stay as cold as it got.
+                        1.0 / (p / t + (1.0 - p) / (1.4 * t_out.max(1.0)))
+                    };
+                    if mat::get(w.mat[i]).kind == Kind::Gas {
+                        w.t[i] = t_new;
+                    } else {
+                        w.gt[i] = t_new;
                         if w.mat[i] == EMPTY {
                             w.t[i] = w.gt[i];
                         }
@@ -1018,8 +1064,8 @@ fn gas_push(list: &[Body], start: &[(V2, f32)], regions: &[(f32, f32)], amb: f32
 }
 
 /// Move the bodies through one step; returns how much each sealed gas space
-/// grew (m³; negative: squeezed).
-fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
+/// grew (m³; negative: squeezed), and where each body was when it began.
+fn solve(w: &mut World, dt: f32, frozen: bool) -> (Vec<f32>, Vec<(V2, f32)>) {
     let mut list = std::mem::take(&mut w.bodies.list);
     // Frozen (paused, one body held): no gas pushes.
     let regions = if frozen { Vec::new() } else { std::mem::take(&mut w.bodies.regions) };
@@ -1034,6 +1080,32 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
         b.prev_angle -= wrap;
     }
     let start: Vec<(V2, f32)> = list.iter().map(|b| (b.pos, b.angle)).collect();
+    // A sealed space's room counted in whole cells goes up and down in
+    // steps as a body slides a fraction of a cell; its gas would push in
+    // steps too (and a piston on it never settle: the steps put energy in).
+    // Its true room: the body's faces are where the body is, not where its
+    // cells were drawn.
+    let mut regions = regions;
+    if !regions.is_empty() {
+        let mut extra = vec![0.0f32; regions.len()];
+        for b in &list {
+            let d = b.stamp_offset().mul(DX);
+            if d.x == 0.0 && d.y == 0.0 {
+                continue;
+            }
+            for &(lab, a, _) in &b.gas {
+                if let Some(e) = extra.get_mut(lab as usize) {
+                    *e += a.dot(d);
+                }
+            }
+        }
+        for (r, e) in regions.iter_mut().zip(extra) {
+            if r.1 > 0.0 && e != 0.0 {
+                let v = (r.1 + e).max(0.5 * r.1);
+                *r = (r.0 * r.1 / v, v);
+            }
+        }
+    }
     let push0 = gas_push(&list, &start, &regions, amb);
     // How fast the fastest point goes (this step's forces included).
     let fastest = list
@@ -1117,6 +1189,7 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
             open_corners(b).into_iter().filter(|c| (lo..=hi).contains(&c.len())).collect()
         })
         .collect();
+    let bands: Vec<Option<(f32, f32)>> = list.iter().map(|b| b.axis().map(|ax| band(b, ax))).collect();
     for _ in 0..substeps {
         let push = gas_push(&list, &start, &regions, amb);
         // ---- Integrate ----
@@ -1135,9 +1208,13 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
             } else {
                 b.omega += h * (b.torque + gt) / (b.inertia * DX * DX);
             }
-            // Air drag (slight), liquids (more).
-            let damp = 1.0 - h * (0.05 + 8.0 * b.drag);
+            // Air drag (slight), liquids (more); a piston's seal.
+            let damp = 1.0 - h * (0.05 + 8.0 * b.drag + if b.upright { SEAL } else { 0.0 });
             b.vel = b.vel.mul(damp.max(0.0));
+            if b.upright {
+                let (v, slow) = (b.vel.len(), SEAL_GRIP * h);
+                b.vel = if v <= slow { v2(0.0, 0.0) } else { b.vel.mul((v - slow) / v) };
+            }
             b.omega *= (1.0 - h * (0.05 + 8.0 * b.drag)).max(0.0);
             // Hard speed limits, only against runaway (the substeps are
             // chosen so nothing comes near them).
@@ -1203,7 +1280,7 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
                 continue;
             }
             touching.clear();
-            solve_contacts(w, &list, &corners, &mut st, &joined, &mut touching);
+            solve_contacts(w, &list, &corners, &bands, &mut st, &joined, &mut touching);
         }
         solve_joints(&list, &joints, &ji, &mut st, 3);
         // ---- Back to speeds ----
@@ -1242,6 +1319,27 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
                 bb.omega += rb.cross(t.n) * j * iib;
             }
         }
+        // ---- Axles rub a little (a bearing's friction, AXLE_GRIP):
+        // a wheel let go coasts to a stop rather than rocking for ever ----
+        for (j, &(ia, ib)) in joints.iter().zip(&ji) {
+            if j.motor.is_some() {
+                continue;
+            }
+            let ii = |k: usize| if list[k].upright || still(list[k].id) { 0.0 } else { 1.0 / list[k].inertia };
+            let (iia, iib) = (ii(ia), ib.map_or(0.0, ii));
+            if iia + iib == 0.0 {
+                continue;
+            }
+            let rel = list[ia].omega - ib.map_or(0.0, |k| list[k].omega);
+            // (The more it carries, the harder its pin is pressed.)
+            let load = list[ia].mass + ib.map_or(0.0, |k| list[k].mass);
+            let max = AXLE_GRIP * load * 9.81 * DX * h / (DX * DX);
+            let imp = (rel / (iia + iib)).clamp(-max, max);
+            list[ia].omega -= imp * iia;
+            if let Some(k) = ib {
+                list[k].omega += imp * iib;
+            }
+        }
         // ---- Motors: drive the turning speed (with limited torque) ----
         for (j, &(ia, ib)) in joints.iter().zip(&ji) {
             let Some(target) = j.motor else { continue };
@@ -1265,7 +1363,7 @@ fn solve(w: &mut World, dt: f32, frozen: bool) -> Vec<f32> {
     if !frozen {
         w.bodies.regions = regions;
     }
-    dv
+    (dv, start)
 }
 
 /// How much each sealed gas space has grown since `start` (m³).
@@ -1313,7 +1411,7 @@ fn open_corners(a: &Body) -> Vec<V2> {
     v
 }
 
-fn solve_contacts(w: &World, list: &[Body], corners: &[Vec<V2>], st: &mut [St], joined: &dyn Fn(u16, u16) -> bool, touching: &mut Vec<Touch>) {
+fn solve_contacts(w: &World, list: &[Body], corners: &[Vec<V2>], bands: &[Option<(f32, f32)>], st: &mut [St], joined: &dyn Fn(u16, u16) -> bool, touching: &mut Vec<Touch>) {
     let nb = list.len();
         for ka in 0..nb {
             let a = &list[ka];
@@ -1331,6 +1429,17 @@ fn solve_contacts(w: &World, list: &[Body], corners: &[Vec<V2>], st: &mut [St], 
                     let Some((other, soft)) = obstacle(w, cx, cy, a.id, joined, a.layer) else {
                         continue;
                     };
+                    // A piston only meets what's in the band it sweeps: the
+                    // rest is its cylinder's wall, its rail keeps it off that
+                    // (so a piston drawn to fit its cylinder slides in it,
+                    // even on a slant, where the wall is a staircase whose
+                    // steps its corners would catch on).
+                    if let (Some(ax), Some((lo, hi))) = (st[ka].axis, bands[ka]) {
+                        let d = v2(cx as f32 + 0.5, cy as f32 + 0.5).sub(st[ka].pos).dot(v2(-ax.y, ax.x));
+                        if d < lo - 0.35 || d > hi + 0.35 {
+                            continue;
+                        }
+                    }
                     // Out of the obstacle cell by its nearest open side.
                     let p_was = a.to_world_at(q, a.prev_pos, a.prev_angle);
                     let (n, out) = way_out(w, cx, cy, p, p_was, other, a.id, joined, st[ka].pos.sub(p), a.layer);
@@ -1375,6 +1484,20 @@ fn solve_contacts(w: &World, list: &[Body], corners: &[Vec<V2>], st: &mut [St], 
                     }
                 }
             }
+}
+
+/// The band a piston sweeps along its line: how far its cells' centres
+/// reach to either side of its centre, across the line (cells).
+fn band(b: &Body, ax: V2) -> (f32, f32) {
+    let across = v2(-ax.y, ax.x);
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for c in &b.cells {
+        let r = v2(c.ix as f32 + 0.5, c.iy as f32 + 0.5).sub(b.com).rot(b.angle);
+        let d = r.dot(across);
+        lo = lo.min(d);
+        hi = hi.max(d);
+    }
+    (lo, hi)
 }
 
 /// Pull axle pins together (a few passes).
@@ -1556,7 +1679,14 @@ fn open_dir(
 /// loose matter in the way is pushed aside, gas squeezed into its
 /// neighbours (and warmed by the work), room left behind filled with gas
 /// (cooled by the expansion).
-fn restamp(w: &mut World) {
+///
+/// A body on the world goes from where it was (`from`: its pose when the
+/// step began) to where it is a cell at a time, clearing its way at each:
+/// nothing it passes over is left behind it. What it pushes aside goes to
+/// the nearest room it can get to round the body, never through it; with
+/// no such room (water shut in under a piston) the body stops where it
+/// last had room.
+fn restamp(w: &mut World, from: &[(V2, f32)]) {
     // Lift.
     let mut vacated: Vec<usize> = Vec::new();
     let list = std::mem::take(&mut w.bodies.list);
@@ -1590,54 +1720,11 @@ fn restamp(w: &mut World) {
         }
     }
     let mut list = list;
-    w.claim_tick = w.claim_tick.wrapping_add(1).max(1);
-    let tick = w.claim_tick;
-    for b in list.iter_mut() {
+    for (bi, b) in list.iter_mut().enumerate() {
         b.stamped.clear();
-        // Where its layout lands, by sampling back from the grid.
-        let corners = [
-            v2(0.0, 0.0),
-            v2(b.lw as f32, 0.0),
-            v2(0.0, b.lh as f32),
-            v2(b.lw as f32, b.lh as f32),
-        ]
-        .map(|q| b.to_world(q));
-        let x0 = corners
-            .iter()
-            .map(|p| p.x)
-            .fold(f32::MAX, f32::min)
-            .floor()
-            .max(0.0) as i32;
-        let x1 = corners
-            .iter()
-            .map(|p| p.x)
-            .fold(f32::MIN, f32::max)
-            .ceil()
-            .min(w.w as f32) as i32;
-        let y0 = corners
-            .iter()
-            .map(|p| p.y)
-            .fold(f32::MAX, f32::min)
-            .floor()
-            .max(0.0) as i32;
-        let y1 = corners
-            .iter()
-            .map(|p| p.y)
-            .fold(f32::MIN, f32::max)
-            .ceil()
-            .min(w.h as f32) as i32;
-        let mut cand: Vec<(usize, usize)> = Vec::new();
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let q = b.to_local(v2(x as f32 + 0.5, y as f32 + 0.5));
-                if let Some(k) = b.cell_at(q.x.floor() as i32, q.y.floor() as i32) {
-                    let i = w.idx(x as usize, y as usize);
-                    cand.push((i, k));
-                    w.claim[i] = tick;
-                }
-            }
-        }
         if b.layer > 0 {
+            let tick = next_tick(w);
+            let cand = cover(w, b, tick);
             let l = &mut w.layers[b.layer as usize - 1];
             for (i, k) in cand {
                 if l.mat[i] != EMPTY {
@@ -1655,13 +1742,58 @@ fn restamp(w: &mut World) {
             }
             continue;
         }
+        // The way from where it was to where it is, a cell at a time.
+        let (p1, a1) = (b.pos, b.angle);
+        let (p0, a0) = from.get(bi).copied().unwrap_or((p1, a1));
+        let travel = p1.sub(p0).len() + (a1 - a0).abs() * b.reach();
+        let n = ((travel / 0.8).ceil() as usize).clamp(1, 32);
+        let mut ok = (p0, a0);
+        let mut blocked = false;
+        for s in 1..=n {
+            let t = s as f32 / n as f32;
+            b.pos = p0.add(p1.sub(p0).mul(t));
+            b.angle = a0 + (a1 - a0) * t;
+            let tick = next_tick(w);
+            let cand = cover(w, b, tick);
+            if !make_room(w, &cand, tick) {
+                blocked = true;
+                break;
+            }
+            for &(i, _) in &cand {
+                if w.mat[i] == mat::SPARK {
+                    w.spark_hits.push(i as u32);
+                }
+                if w.mat[i] == mat::CONTACT {
+                    w.contact_hits.push(crate::signals::hit(0, i));
+                }
+                if w.body[i] != 0 || is_solid_static(w, i) || !gas_open(w.mat[i]) {
+                    continue;
+                }
+                // The gas here is squeezed into a neighbour (warming as
+                // it's squeezed: see `adiabatic`).
+                if w.open_prev[i]
+                    && let Some(j) = gas_dest(w, i, tick)
+                {
+                    w.gd[j] += w.gd[i];
+                }
+                w.gd[i] = 0.0;
+                w.open_prev[i] = false;
+                if s < n {
+                    // Passed over: filled in again behind it below.
+                    vacated.push(i);
+                }
+            }
+            ok = (b.pos, b.angle);
+        }
+        (b.pos, b.angle) = ok;
+        if blocked {
+            // Up against what can't give: it stops.
+            b.vel = v2(0.0, 0.0);
+            b.omega = 0.0;
+        }
+        let tick = next_tick(w);
+        let cand = cover(w, b, tick);
         for (i, k) in cand {
-            if w.mat[i] == mat::SPARK {
-                w.spark_hits.push(i as u32);
-            }
-            if w.mat[i] == mat::CONTACT {
-                w.contact_hits.push(crate::signals::hit(0, i));
-            }
             if w.body[i] != 0 || is_solid_static(w, i) {
                 // Another body, or the world: it's in the way (the contacts
                 // push it out by next step).
@@ -1669,17 +1801,13 @@ fn restamp(w: &mut World) {
             }
             let m = w.mat[i];
             if m != EMPTY {
-                // Loose matter: pushed to the nearest free cell; a vapour
-                // anywhere in its gas space (a gas squeezed stays mixed,
-                // not shovelled up against a wall).
-                let to = if mat::get(m).kind == Kind::Gas { scatter(w, i, tick).or_else(|| free_near(w, i, tick)) } else { free_near(w, i, tick) };
-                match to {
+                // (Only if something landed here since its way was cleared:
+                // another body's push.)
+                match free_near(w, i, tick) {
                     Some(j) => w.swap_cells(i, j),
                     None => w.clear_cell(i),
                 }
             }
-            // The gas here is squeezed into a neighbour (warming as it's
-            // squeezed: see `adiabatic`).
             if w.open_prev[i]
                 && let Some(j) = gas_dest(w, i, tick)
             {
@@ -1697,6 +1825,7 @@ fn restamp(w: &mut World) {
             b.stamped.push((i as u32, k as u32));
         }
     }
+
     // Room left behind: open, with no gas of its own yet (the space's
     // pressure falls, and the gas cools as it spreads: see `adiabatic`).
     // (In from the gas beside it, row by row: a body that moved several
@@ -1745,6 +1874,128 @@ fn restamp(w: &mut World) {
         w.open_prev[i] = false;
     }
     w.bodies.list = list;
+}
+
+/// A fresh mark for the cells a body is about to cover.
+fn next_tick(w: &mut World) -> u32 {
+    w.claim_tick = w.claim_tick.wrapping_add(1).max(1);
+    if w.claim_tick == 1 {
+        w.claim.fill(0);
+    }
+    w.claim_tick
+}
+
+/// The grid cells body b covers where it is now (each with the cell of
+/// the body there), marked with `tick`.
+fn cover(w: &mut World, b: &Body, tick: u32) -> Vec<(usize, usize)> {
+    // Where its layout lands, by sampling back from the grid.
+    let corners = [v2(0.0, 0.0), v2(b.lw as f32, 0.0), v2(0.0, b.lh as f32), v2(b.lw as f32, b.lh as f32)].map(|q| b.to_world(q));
+    let lo = |f: fn(&V2) -> f32| corners.iter().map(f).fold(f32::MAX, f32::min).floor().max(0.0) as i32;
+    let x0 = lo(|p| p.x);
+    let y0 = lo(|p| p.y);
+    let x1 = corners.iter().map(|p| p.x).fold(f32::MIN, f32::max).ceil().min(w.w as f32) as i32;
+    let y1 = corners.iter().map(|p| p.y).fold(f32::MIN, f32::max).ceil().min(w.h as f32) as i32;
+    let mut cand = Vec::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let q = b.to_local(v2(x as f32 + 0.5, y as f32 + 0.5));
+            if let Some(k) = b.cell_at(q.x.floor() as i32, q.y.floor() as i32) {
+                let i = w.idx(x as usize, y as usize);
+                cand.push((i, k));
+                w.claim[i] = tick;
+            }
+        }
+    }
+    cand
+}
+
+/// How many cells a search for room may look through.
+const ROOM_SEARCH: usize = 6000;
+
+/// Clear the loose matter out of the cells a body is about to cover
+/// (marked `tick`): each to the nearest empty cell it could get to round
+/// the body (through empty space, liquids, powders: never through the
+/// body, walls or other bodies). False, moving nothing, if there isn't
+/// room for the liquids and powders (they can't be squeezed); a vapour
+/// with nowhere to go is squeezed into the gas (lost).
+fn make_room(w: &mut World, cand: &[(usize, usize)], tick: u32) -> bool {
+    let mut solid: Vec<usize> = Vec::new();
+    let mut vapour: Vec<usize> = Vec::new();
+    for &(i, _) in cand {
+        let m = w.mat[i];
+        if m == EMPTY || w.body[i] != 0 || is_solid_static(w, i) {
+            continue;
+        }
+        if mat::get(m).kind == Kind::Gas {
+            vapour.push(i);
+        } else {
+            solid.push(i);
+        }
+    }
+    if solid.is_empty() && vapour.is_empty() {
+        return true;
+    }
+    // A vapour in a known gas space is scattered through it (a gas
+    // squeezed stays mixed, not shovelled up against a wall).
+    let lab_known = w.label.len() == w.mat.len();
+    let mut rest = Vec::new();
+    for i in vapour {
+        if lab_known && w.label[i] != 0 {
+            if let Some(j) = scatter(w, i, tick) {
+                w.swap_cells(i, j);
+                continue;
+            }
+        }
+        rest.push(i);
+    }
+    let vapour = rest;
+    let need = solid.len() + vapour.len();
+    if need == 0 {
+        return true;
+    }
+    // Out from all of them at once, nearest room first.
+    w.seen_tick = w.seen_tick.wrapping_add(1).max(1);
+    if w.seen_tick == 1 {
+        w.seen.fill(0);
+    }
+    let st = w.seen_tick;
+    let mut queue: Vec<u32> = Vec::with_capacity(256);
+    for &i in solid.iter().chain(&vapour) {
+        w.seen[i] = st;
+        queue.push(i as u32);
+    }
+    let mut room: Vec<usize> = Vec::new();
+    let mut head = 0;
+    while head < queue.len() && room.len() < need && queue.len() < ROOM_SEARCH {
+        let i = queue[head] as usize;
+        head += 1;
+        let (x, y) = (i % w.w, i / w.w);
+        for (dx, dy) in [(0, -1), (1, 0), (-1, 0), (0, 1)] {
+            let Some(j) = w.nb(x, y, dx, dy) else { continue };
+            if w.seen[j] == st {
+                continue;
+            }
+            w.seen[j] = st;
+            if w.claim[j] == tick || w.body[j] != 0 || is_solid_static(w, j) {
+                continue;
+            }
+            if w.mat[j] == EMPTY {
+                room.push(j);
+            }
+            queue.push(j as u32);
+        }
+    }
+    if room.len() < solid.len() {
+        return false;
+    }
+    let mut room = room.into_iter();
+    for i in solid.into_iter().chain(vapour) {
+        match room.next() {
+            Some(j) => w.swap_cells(i, j),
+            None => w.clear_cell(i),
+        }
+    }
+    true
 }
 
 /// Where gas squeezed out of cell i by a body goes: the nearest open cell

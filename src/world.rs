@@ -218,6 +218,9 @@ pub struct World {
     pub label: Vec<u32>,
     pub(crate) claim: Vec<u32>,
     pub(crate) claim_tick: u32,
+    /// Scratch marks for searches (cells seen at `seen_tick`).
+    pub(crate) seen: Vec<u32>,
+    pub(crate) seen_tick: u32,
     /// Spark plug cells a moving body passed over (or a signal fired)
     /// this step.
     pub(crate) spark_hits: Vec<u32>,
@@ -442,6 +445,8 @@ impl World {
             label: Vec::new(),
             claim: vec![0; n],
             claim_tick: 0,
+            seen: vec![0; n],
+            seen_tick: 0,
             spark_hits: Vec::new(),
             contact_hits: Vec::new(),
             links: Vec::new(),

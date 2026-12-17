@@ -62,8 +62,13 @@ its own temperature, or the gas of the world's atmosphere.
 - **Moving solid objects**: select solids and press M and they become one
   rigid object that falls, slides, tips, floats and rests on things (Shift+M
   makes a piston, which slides along a line without turning: up and down
-  unless you set another with the mechanics tool's Slide mode).
-  Axles (J) pin an object to the world or two objects together; a motor
+  unless you set another with the mechanics tool's Slide mode). A piston
+  drawn to fit its cylinder slides in it, even on a slant, and its seal's
+  friction lets it settle instead of bouncing. Water, sand and the like in
+  an object's way are pushed round it, never through it; water shut in
+  under a piston holds it up.
+  Axles (J) pin an object to the world or two objects together, with a
+  little bearing friction; a motor
   axle drives it round. Objects are drawn whole at their exact place and
   angle. Parts layers keep linkages from touching what they pass over.
   Objects are still made of their cells: they heat,
@@ -71,13 +76,14 @@ its own temperature, or the gas of the world's atmosphere.
 - **Gas pressure on objects**: a gas space an object closes off is sealed,
   and holds its own pressure from the gas in it and its temperature. Hot
   gas pushes, squeezed gas heats up and expanding gas cools (adiabatically,
-  so the work done on an object is the heat the gas loses), and gas let out
-  through an opening port expands and cools. The Engine scene is a
+  so the work done on an object is the heat the gas loses), gas let out
+  through an opening port expands and cools, and air drawn back in through
+  one is warmed by the atmosphere pushing it. The Engine scene is a
   two-stroke alcohol engine built from these: a fan blows fuel and air in
   through the ports, the flywheel's cam passes a contact near the top of
   the stroke, wired to the spark plug in the head, and the piston drives
   the crank through a rod on parts layer 1 (the flywheel is on layer 2). It runs on
-  its own at 300–400 rpm, and only coasts down without fuel.
+  its own at about 200–280 rpm; without fuel it coasts to a stop.
 
 ## Using it
 
