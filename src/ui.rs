@@ -121,6 +121,7 @@ pub struct Actions {
     pub scene: Option<usize>,
     pub atmosphere: Option<Atmosphere>,
     pub reset_temps: bool,
+    pub reset_pressure: bool,
     pub save: bool,
     pub load: Option<PathBuf>,
     pub delete: Option<PathBuf>,
@@ -1131,7 +1132,11 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             if c.chip(Rect::new(c.x, c.y, bw, 24.0), "All to ambient temperature", false) {
                 act.reset_temps = true;
             }
-            if c.chip(Rect::new(c.x + bw + GAP, c.y, bw, 24.0), "Clear the world", false) {
+            if c.chip(Rect::new(c.x + bw + GAP, c.y, bw, 24.0), "All to normal pressure", false) {
+                act.reset_pressure = true;
+            }
+            c.y += 24.0 + GAP;
+            if c.chip(Rect::new(c.x, c.y, bw, 24.0), "Clear the world", false) {
                 act.clear = true;
                 app.menu = false;
             }

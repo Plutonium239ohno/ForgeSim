@@ -1052,6 +1052,15 @@ impl World {
         }
     }
 
+    /// The gas everywhere back to the atmosphere's pressure and still (its
+    /// temperature kept: hot gas is left thinner, cold gas denser), sealed
+    /// spaces included.
+    pub fn calm_gas(&mut self) {
+        self.u.fill(0.0);
+        self.v.fill(0.0);
+        self.reset_gas();
+    }
+
     /// A new atmosphere: the gas is replaced everywhere at the ambient
     /// temperature.
     pub fn set_atmosphere(&mut self, a: Atmosphere) {

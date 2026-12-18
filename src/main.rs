@@ -1500,6 +1500,11 @@ async fn main() {
                 w.latent[i] = 0.0;
             }
         }
+        if act.reset_pressure {
+            history.save(&w);
+            w.calm_gas();
+            app.say("Pressure back to normal");
+        }
         if act.save {
             save_world(&w, &mut app);
         }

@@ -279,3 +279,30 @@ fn a_rocket_chamber_builds_pressure_and_its_jet_pushes() {
     let x1 = w.bodies.get(id).unwrap().pos.x;
     assert!(x1 > x0 + 1.0, "the jet shoves the block: {x0} -> {x1}");
 }
+
+/// "All to normal pressure": gas heated in a closed box presses at
+/// several atmospheres; put back, it's at one, still as hot (thinner).
+#[test]
+fn pressure_goes_back_to_normal() {
+    let mut w = world(60, 60, |_| {});
+    fill(&mut w, 10, 10, 50, 12, STONE, 293.0);
+    fill(&mut w, 10, 48, 50, 50, STONE, 293.0);
+    fill(&mut w, 10, 10, 12, 50, STONE, 293.0);
+    fill(&mut w, 48, 10, 50, 50, STONE, 293.0);
+    run(&mut w, 2);
+    for y in 12..48 {
+        for x in 12..48 {
+            let i = w.idx(x, y);
+            w.gt[i] = 900.0;
+        }
+    }
+    run(&mut w, 10);
+    let c = w.idx(30, 30);
+    assert!(w.pr[c] > 2.0, "heated shut in, it presses: {} atm", w.pr[c]);
+    w.calm_gas();
+    run(&mut w, 10);
+    assert!((w.pr[c] - 1.0).abs() < 0.1, "back to one atmosphere: {}", w.pr[c]);
+    assert!(w.gt[c] > 700.0, "and still hot: {} K", w.gt[c]);
+    let out = w.idx(5, 5);
+    assert!((w.pr[out] - 1.0).abs() < 0.05, "outside too: {}", w.pr[out]);
+}

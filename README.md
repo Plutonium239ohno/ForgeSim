@@ -161,8 +161,9 @@ the frame rate.
 
 Z opens a zoom window (click to lock it, then draw inside it). Everything
 else is in the menu on **Esc**: world settings (gravity, edges,
-atmosphere, ambient temperature), scenes, saves, drawing and display
-options, the key list, and Quit.
+atmosphere, ambient temperature; everything back to the ambient
+temperature, or the gas everywhere back to normal pressure and still),
+scenes, saves, drawing and display options, the key list, and Quit.
 
 Saves go to `~/.local/share/forge-sim/saves`.
 
