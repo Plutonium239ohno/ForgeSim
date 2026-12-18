@@ -228,8 +228,6 @@ fn alcohol_boils_and_its_vapour_burns() {
 /// The engine scene runs on its own (fuel, spark, fan); without fuel or
 /// its blower it only coasts down.
 #[test]
-#[ignore = "the demo engine now meets real compression and slowed-sound \
-            breathing: it runs a few seconds, then misfires; to be re-tuned"]
 fn engine_runs_on_fuel_and_stalls_without() {
     use forge_sim::scenes;
     let run = |fuel: bool| {
@@ -523,6 +521,45 @@ fn a_piston_slides_in_a_slanted_channel_it_fits() {
     run(&mut w, 60);
     let b = w.bodies.get(id).unwrap();
     assert!(b.pos.y > 100.0, "slid all the way down without catching on the steps: {:?}", b.pos);
+}
+
+/// No energy from nowhere, ported: the demo engine with nothing to drive
+/// it, in a closed box, its ports opening and closing and its charge
+/// squeezed small at the top of each stroke, set turning fast, only ever
+/// slows down.
+#[test]
+fn a_ported_engine_with_nothing_in_it_only_slows_down() {
+    use forge_sim::scenes;
+    let mut w = World::new(778, 450, Settings { edges: Edges::Solid, ..Settings::default() }, 1);
+    w.clear();
+    for y in 444..450 {
+        for x in 0..778 {
+            let i = w.idx(x, y);
+            w.set(i, STONE, 293.0);
+        }
+    }
+    let e = scenes::engine(&mut w, 389, 444).unwrap();
+    for i in 0..w.mat.len() {
+        match w.mat[i] {
+            ALCOHOL_VAPOUR | FAN => w.clear_cell(i),
+            SPAWNER | SPARK => w.set(i, IRON, 293.0),
+            _ => {}
+        }
+    }
+    w.bodies.list.iter_mut().find(|b| b.id == e.flywheel).unwrap().omega = 200.0;
+    w.step(1.0 / 60.0);
+    let ke = |w: &World| -> f32 {
+        w.bodies.list.iter().map(|b| 0.5 * b.mass * (b.vel.len() * 0.005).powi(2) + 0.5 * b.inertia * (0.005f32 * b.omega).powi(2)).sum()
+    };
+    let start = ke(&w);
+    let mut most = start;
+    for _ in 0..360 {
+        w.step(1.0 / 60.0);
+        most = most.max(ke(&w));
+    }
+    let end = ke(&w);
+    assert!(most < start * 1.05, "energy from nowhere: {start} J -> at most {most} J");
+    assert!(end < start * 0.8, "it slows down: {start} J -> {end} J");
 }
 
 /// No energy from nowhere: an engine with nothing to drive it (no fuel,

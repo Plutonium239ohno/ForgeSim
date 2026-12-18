@@ -91,11 +91,13 @@ its own temperature, or the gas of the world's atmosphere.
   through the ports, the flywheel's cam passes a contact near the top of
   the stroke, wired to the spark plug in the head, and the piston drives
   the crank through a rod on parts layer 1 (the flywheel is on layer 2).
-  With real compression it starts and runs at 150–300 rpm for a few seconds,
-  then misfires: it needs re-tuning. (In the open air, gas an object shoves
-  aside flows round it into the space it leaves, as real air does. An
-  opened port lets a sealed space down to one atmosphere at once, since real
-  sound would empty it in about a millisecond.)
+  It starts and keeps running on its fuel, and coasts to a stop without it.
+  (In the open air, gas an object shoves aside flows round it into the
+  space it leaves, as real air does. An opened port evens a sealed space
+  out with the air it opens onto at once, since real sound would do it in
+  about a millisecond. No energy comes from nowhere: gas is evened out
+  keeping its amount and its heat, and the open air's push on an object
+  is paid for out of that air's heat.)
 
 ## Using it
 

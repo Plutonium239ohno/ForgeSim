@@ -823,7 +823,10 @@ pub fn step(w: &mut World, dt: f32) {
                     // passes, the next receives); squeezed, it warms, let
                     // expand, it cools (T ∝ ρ^(γ−1)).
                     if c & F_SEALED != 0 {
-                        gtr[x] = nt[i];
+                        // (Its gas and warmth as they are: a sealed space's
+                        // gas is held where it is, evened out by
+                        // bodies::pressure; carried with the flow, warmth
+                        // moved without the gas made or lost heat.)
                     } else {
                         let g0 = ga[i];
                         let g = (g0 + (p - p0[i]) / (GAMMA * tg[i])).max(0.05 * g0).max(1e-4);
