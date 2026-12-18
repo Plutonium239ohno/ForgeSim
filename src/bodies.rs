@@ -1005,12 +1005,7 @@ fn forces(w: &mut World) {
                 );
                 let m = at.sub(b.pos).mul(DX).cross(a);
                 if !w.sealed[j] || w.label.len() != w.mat.len() {
-                    // Less the push of the face's own motion on the air (a
-                    // pressure wave of γ·u/c: slowed sound makes the air
-                    // far stiffer against a body than real air is).
-                    let r = at.sub(b.pos);
-                    let un = (b.vel.x - b.omega * r.y) * dx as f32 + (b.vel.y + b.omega * r.x) * dy as f32;
-                    let band = open_band() + 1.5 * 1.4 * un.abs() / crate::air::SOUND;
+                    let band = open_band();
                     let d = (open_p(w, j) - 1.0).clamp(-1.0, 50.0);
                     let g = (d.abs() - band).max(0.0).copysign(d) * ATM;
                     if g != 0.0 {
@@ -1879,7 +1874,13 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
     // pressure falls, and the gas cools as it spreads: see `adiabatic`).
     // (In from the gas beside it, row by row: a body that moved several
     // cells leaves a band, all of it part of the space it opened onto.)
+    // (A cell passed over in several of the sweep's sub-poses is listed
+    // once per pose: once each here.)
     let mut todo: Vec<usize> = vacated.into_iter().filter(|&i| w.body[i] == 0 && mat::gas_open(w.mat[i])).collect();
+    {
+        let mut once = std::collections::HashSet::new();
+        todo.retain(|&i| once.insert(i));
+    }
     // (Marked until filled in.)
     w.seen_tick = w.seen_tick.wrapping_add(1).max(1);
     if w.seen_tick == 1 {
@@ -1945,15 +1946,17 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
     // behind. (Slowed sound would otherwise pile it up ahead of the body,
     // and the body would plough into its own bow wave.)
     let shoved = std::mem::take(&mut w.bodies.shoved);
-    let have: f32 = shoved.iter().map(|s| s.1).sum();
+    // (Gas shoved into a cell the body then covered went on with that
+    // cell's: counted where it ended up.)
+    let open_gas = |w: &World, j: usize| w.body[j] == 0 && w.gd[j] > 0.0 && mat::gas_open(w.mat[j]);
+    let have: f32 = shoved.iter().filter(|s| open_gas(w, s.0 as usize)).map(|s| s.1).sum();
     let want: f32 = refilled.iter().map(|&i| w.gd[i]).sum();
+    let amb = w.settings.ambient;
     if have > 0.0 && want > 0.0 {
-        let m = have.min(want);
-        let (kh, kw) = (m / have, m / want);
-        let amb = w.settings.ambient;
+        let kh = have.min(want) / have;
         for &(j, g, t0) in &shoved {
             let j = j as usize;
-            if w.gd[j] <= 0.0 {
+            if !open_gas(w, j) {
                 continue;
             }
             let gj = (w.gd[j] - g * kh).max(0.0);
@@ -1962,6 +1965,47 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
             w.gd[j] = gj;
             w.pr[j] = gj * w.t_gas_or_vapour(j).max(1.0) / amb;
         }
+    }
+    // Short of what fills the room left behind (a body turning, or
+    // leaving more room than it took): the gas beside it spreads in,
+    // expanding a little (and cooling as it does).
+    let short = want - have.min(want);
+    if short > 1e-4 {
+        let mut src: Vec<usize> = Vec::new();
+        w.seen_tick = w.seen_tick.wrapping_add(1).max(1);
+        let st = w.seen_tick;
+        for &i in &refilled {
+            w.seen[i] = st;
+        }
+        for &i in &refilled {
+            let (x, y) = (i % w.w, i / w.w);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (0, 2), (0, -2)] {
+                if let Some(j) = w.nb(x, y, dx, dy)
+                    && w.seen[j] != st
+                    && open_gas(w, j)
+                    && !w.sealed[j]
+                {
+                    w.seen[j] = st;
+                    src.push(j);
+                }
+            }
+        }
+        let pool: f32 = src.iter().map(|&j| w.gd[j]).sum();
+        // (Each gives at most a fifth of its gas.)
+        let take = short.min(0.2 * pool);
+        if take > 0.0 {
+            let k = take / pool;
+            for &j in &src {
+                let g0 = w.gd[j];
+                let g1 = g0 * (1.0 - k);
+                let t = w.t_gas_or_vapour(j) * crate::air::pow_k(g1) / crate::air::pow_k(g0);
+                set_gas_t(w, j, t);
+                w.gd[j] = g1;
+                w.pr[j] = g1 * t.max(1.0) / amb;
+            }
+        }
+        // What the room left behind gets: the shoved gas and this.
+        let kw = (have.min(want) + take) / want;
         for &i in &refilled {
             w.gd[i] *= kw;
             w.pr[i] = w.gd[i] * w.t_gas_or_vapour(i).max(1.0) / amb;

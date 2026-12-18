@@ -80,10 +80,16 @@ fn a_block_slides_off_an_edge_and_tips() {
         bodies::make(&mut w, &c)
     }
     .unwrap();
-    run(&mut w, 240);
+    // (How far it turned on the way: it may land flat again, a half turn
+    // round.)
+    let mut turned = 0.0f32;
+    for _ in 0..240 {
+        run(&mut w, 1);
+        turned = turned.max(w.bodies.get(id).unwrap().angle.abs());
+    }
     let b = w.bodies.get(id).unwrap();
     assert!(b.pos.y > 55.0, "fell past the ledge: {:?}", b.pos);
-    assert!(b.angle.abs() > 0.3, "tipped over: {}", b.angle);
+    assert!(turned > 0.3, "tipped over: {turned}");
 }
 
 #[test]
@@ -517,4 +523,59 @@ fn a_piston_slides_in_a_slanted_channel_it_fits() {
     run(&mut w, 60);
     let b = w.bodies.get(id).unwrap();
     assert!(b.pos.y > 100.0, "slid all the way down without catching on the steps: {:?}", b.pos);
+}
+
+/// No energy from nowhere: an engine with nothing to drive it (no fuel,
+/// fan or spark) and a vent in its head, set turning, only ever slows
+/// down; and the air round its piston doesn't heat up as it moves.
+#[test]
+fn an_unfuelled_engine_only_slows_down() {
+    use forge_sim::scenes;
+    let mut w = World::new(778, 450, Settings::default(), 1);
+    w.clear();
+    for y in 444..450 {
+        for x in 0..778 {
+            let i = w.idx(x, y);
+            w.set(i, STONE, 293.0);
+        }
+    }
+    let e = scenes::engine(&mut w, 389, 444).unwrap();
+    for i in 0..w.mat.len() {
+        match w.mat[i] {
+            ALCOHOL_VAPOUR | FAN => w.clear_cell(i),
+            SPAWNER | SPARK => w.set(i, IRON, 293.0),
+            _ => {}
+        }
+    }
+    // A vent 5 wide through the head: never sealed, the piston pumps the
+    // open air.
+    let (cx, cy) = (e.chamber % w.w, e.chamber / w.w);
+    for y in cy - 20..cy {
+        for x in cx - 2..cx + 3 {
+            let i = w.idx(x, y);
+            if w.body[i] == 0 && w.mat[i] != EMPTY {
+                w.clear_cell(i);
+            }
+        }
+    }
+    // Fast (its piston near 1000 cells/s, far past the slowed sound).
+    w.bodies.list.iter_mut().find(|b| b.id == e.flywheel).unwrap().omega = 80.0;
+    w.step(1.0 / 60.0);
+    let ke = |w: &World| -> f32 {
+        w.bodies.list.iter().map(|b| 0.5 * b.mass * (b.vel.len() * 0.005).powi(2) + 0.5 * b.inertia * (0.005f32 * b.omega).powi(2)).sum()
+    };
+    let start = ke(&w);
+    let (mut most, mut hottest) = (start, 0.0f32);
+    for _ in 0..300 {
+        w.step(1.0 / 60.0);
+        most = most.max(ke(&w));
+        for i in 0..w.mat.len() {
+            if w.mat[i] == EMPTY && w.body[i] == 0 {
+                hottest = hottest.max(w.gt[i]);
+            }
+        }
+    }
+    assert!(most < start * 1.05, "energy from nowhere: {start} J -> at most {most} J");
+    // (Squeezed under the vent, some of it warms a few hundred K.)
+    assert!(hottest < 900.0, "the gas it pumps doesn't overheat: {hottest} K");
 }

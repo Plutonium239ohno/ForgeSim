@@ -830,7 +830,33 @@ pub fn step(w: &mut World, dt: f32) {
                     } else {
                         let g0 = ga[i];
                         let g = (g0 + (p - p0[i]) / (GAMMA * tg[i])).max(0.05 * g0).max(1e-4);
-                        let f = if heat_on { pow_k(g) / pow_k(g0) } else { 1.0 };
+                        // Let expand, the gas cools as it does (T ∝ ρ^(γ−1)).
+                        // Pushed in, the gas that comes brings its own
+                        // warmth, and the work of pushing it (its enthalpy,
+                        // γ·T per amount), mixed with what was here: to first
+                        // order the same as squeezing what was here, and
+                        // right where there was next to none (a vacuum
+                        // filled ends up γ times as warm as what filled it,
+                        // not as if a wisp of gas were squeezed a
+                        // thousandfold).
+                        let tb = if c & F_VAPOUR != 0 { ttr[x] } else { nt[i] };
+                        let f = if !heat_on {
+                            1.0
+                        } else if g > g0 {
+                            let (mut sw, mut st) = (0.0f32, 0.0f32);
+                            for k in 0..4 {
+                                if fl & (OPEN_BIT << k) != 0 {
+                                    let j = nb[k].unwrap();
+                                    let gj = ga[j].max(0.0);
+                                    sw += gj;
+                                    st += gj * nt[j];
+                                }
+                            }
+                            let t_in = if sw > 1e-6 { st / sw } else { tb };
+                            ((g0 * tb + (g - g0) * GAMMA * t_in) / g) / tb.max(1.0)
+                        } else {
+                            pow_k(g) / pow_k(g0)
+                        };
                         let t_gas = if c & F_VAPOUR != 0 {
                             ttr[x] *= f;
                             gtr[x] = nt[i];

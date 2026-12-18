@@ -263,8 +263,9 @@ fn a_rocket_chamber_builds_pressure_and_its_jet_pushes() {
             w.t[i] = 1500.0;
         }
     }
-    // A free block in line with the nozzle.
-    fill(&mut w, 70, 22, 76, 38, ALUMINIUM, 293.0);
+    // A free iron block in line with the nozzle. (A light one, aluminium,
+    // is flung off by the first blast and tumbles.)
+    fill(&mut w, 70, 22, 76, 38, IRON, 293.0);
     let cells: Vec<usize> = (22..38).flat_map(|y| (70..76).map(move |x| (x, y))).map(|(x, y)| w.idx(x, y)).collect();
     let id = forge_sim::bodies::make(&mut w, &cells).unwrap();
     let x0 = w.bodies.get(id).unwrap().pos.x;
