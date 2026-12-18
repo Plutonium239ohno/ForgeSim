@@ -32,10 +32,21 @@ fn flame_near(w: &World, cx: usize, cy: usize) -> bool {
             m == mat::FIRE
                 || (m == EMPTY && w.gt[j] > 900.0)
                 || (w.fuel[j] < 1.0 && w.t[j] > 700.0 && mat::get(m).burn.is_some())
+                // A burning pool: its flame spreads over the surface.
+                || liquid_alight(w, j)
                 // A glowing-hot surface (a glow plug, a red-hot wall).
                 || (w.t[j] > 1000.0 && matches!(mat::get(m).kind, Kind::Solid))
         })
     })
+}
+
+/// A liquid fuel that has caught (some of it burnt) and is still past its
+/// flash point: a pool fire's flame sits on the surface, fed by the vapour
+/// coming off, as long as there is fuel and air (not only while the hot gas
+/// it makes stays put).
+fn liquid_alight(w: &World, j: usize) -> bool {
+    let x = mat::get(w.mat[j]);
+    x.kind == Kind::Liquid && w.fuel[j] < 1.0 && x.burn.is_some_and(|b| w.t[j] >= b.flash)
 }
 
 /// Flame within r cells (in any direction) of (cx, cy), for fuel vapour
@@ -181,7 +192,7 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
     let Some(b) = x.burn else { return false };
     // Fuel vapour mixed with air catches from a flame a little way off (a
     // flame front is thicker than the gaps in a mixture).
-    let near = if x.kind == Kind::Gas { flame_within(w, cx, cy, 2) } else { flame_near(w, cx, cy) };
+    let near = if x.kind == Kind::Gas { flame_within(w, cx, cy, 2) } else { liquid_alight(w, i) || flame_near(w, cx, cy) };
     if !(w.t[i] >= b.ignite || (w.t[i] >= b.flash && near)) {
         return false;
     }

@@ -17,9 +17,8 @@ its own temperature, or the gas of the world's atmosphere.
   throws a jet that pushes what it hits; a blast pushes outward, and gas
   warms as it is squeezed and cools as it expands. Gas mass is conserved
   exactly. The speed of sound is slowed to 1 m/s (200 cells/s) so that
-  each step's pressure solve converges; what drag and the speed limit take
-  from the flow goes back into the gas as heat. A pressure view (V) shows
-  it: warm above one atmosphere, blue below.
+  each step's pressure solve converges. A pressure view (V) shows it: warm
+  above one atmosphere, blue below.
 - **Fire** you can paint to light things (it needs oxygen too). Fuels
   catch from a flame at their flash point (gasoline from room
   temperature), or by themselves when hot enough.

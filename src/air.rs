@@ -56,9 +56,6 @@ const TURBINE_DRAG: f32 = 0.2;
 /// sweeps are bound by memory bandwidth: a solve reaching much further
 /// costs more than the rest of the step.)
 pub const SOUND: f32 = 200.0;
-/// The warming (K) per (cell/s)² of speed the flow loses to drag:
-/// ½·(γ−1)/R, R·T_ambient being SOUND²/γ (at 293 K).
-const KE_HEAT: f32 = 0.5 * (GAMMA - 1.0) * GAMMA * 293.0 / (SOUND * SOUND);
 /// Ratio of heat capacities (air).
 pub const GAMMA: f32 = 1.4;
 /// Pressure sweeps per step (from last step's pressure).
@@ -155,10 +152,9 @@ pub struct Bufs {
     /// The gas each cell holds after advection, and before the step.
     ga: Vec<f32>,
     g_old: Vec<f32>,
-    /// The gas's warmth for its density, T/ρ^(γ−1) (what an adiabatic
-    /// squeeze or expansion leaves as it is), times the gas (so where gas
-    /// mixes, the warmth goes as how much of each came), carried along by
-    /// the flow.
+    /// The gas's heat, its amount times its temperature, carried along by
+    /// the flow: where gas mixes, the heat of each part adds up (mixing
+    /// makes no heat; squeezing and expanding are the pressure step's).
     th: Vec<f32>,
     nt: Vec<f32>,
     no: Vec<f32>,
@@ -298,14 +294,8 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
                     }
                 }
                 cc[k] = c;
-                // The gas's warmth for its density, times the gas (see
-                // `Bufs::th`).
-                thc[k] = if o {
-                    let g = gc[k].max(1e-4);
-                    wr.gt[i] * g / pow_k(g)
-                } else {
-                    amb
-                };
+                // The gas's heat (see `Bufs::th`).
+                thc[k] = if o { wr.gt[i] * gc[k].max(1e-4) } else { amb };
                 // Neighbours (from their materials: their mask may not be
                 // refreshed yet).
                 let (up, dn) = row_nbs(y, width, h, wrap);
@@ -362,7 +352,7 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
             w.pr[i] = p;
             let g = (p * amb / w.t_gas_or_vapour(i).max(1.0)).max(1e-4);
             w.gd[i] = g;
-            b.th[i] = w.gt[i] * g / pow_k(g);
+            b.th[i] = w.gt[i] * g;
         }
     }
     // Awake: active, or next to an active tile.
@@ -449,6 +439,11 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
 /// (unless wrapping) points outside the world give `fallback` / `outside`.
 #[inline]
 fn sample(w: &World, f: &[f32], px: f32, py: f32, fallback: f32, outside: f32) -> f32 {
+    sample_by(w, |j| f[j], px, py, fallback, outside)
+}
+
+/// `sample`, of a value worked out per cell.
+fn sample_by(w: &World, f: impl Fn(usize) -> f32, px: f32, py: f32, fallback: f32, outside: f32) -> f32 {
     let (x, y) = (px - 0.5, py - 0.5);
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
@@ -462,7 +457,7 @@ fn sample(w: &World, f: &[f32], px: f32, py: f32, fallback: f32, outside: f32) -
                 cx = cx.rem_euclid(wf);
                 cy = cy.rem_euclid(hf);
                 let j = cy as usize * w.w + cx as usize;
-                if w.open_mask[j] { f[j] } else { fallback }
+                if w.open_mask[j] { f(j) } else { fallback }
             } else if w.settings.edges == Edges::Void {
                 outside
             } else {
@@ -470,7 +465,7 @@ fn sample(w: &World, f: &[f32], px: f32, py: f32, fallback: f32, outside: f32) -
             }
         } else {
             let j = cy as usize * w.w + cx as usize;
-            if w.open_mask[j] { f[j] } else { fallback }
+            if w.open_mask[j] { f(j) } else { fallback }
         };
         acc += wt * val;
     }
@@ -583,15 +578,22 @@ pub fn step(w: &mut World, dt: f32) {
                     let vapour = c & F_VAPOUR != 0;
                     let sealed = c & F_SEALED != 0;
                     let (u, v) = (wr.u[i], wr.v[i]);
-                    let (mut su, mut sv, g, sth, so, ss);
+                    // (gh: the gas the heat is spread through, counted as
+                    // `th` counts it: no less than a wisp in each cell, so
+                    // the temperature is a mean of theirs; a cell just
+                    // opened, its gas not yet put in, is no vacuum to
+                    // divide by.)
+                    let (mut su, mut sv, g, gh, sth, so, ss);
                     if still(u, v, dt) {
                         (su, sv, g, sth, so, ss) = (u, v, wr.gd[i], th[i], wr.o2[i], wr.soot[i]);
+                        gh = wr.gd[i].max(1e-4);
                     } else {
                         let (bx, by) = (x as f32 + 0.5 - u * dt, y as f32 + 0.5 - v * dt);
                         if let Some((cn, k)) = corners(wr, bx, by) {
                             su = mix(&wr.u, &cn, &k);
                             sv = mix(&wr.v, &cn, &k);
                             g = mix(&wr.gd, &cn, &k);
+                            gh = (0..4).map(|n| wr.gd[cn[n]].max(1e-4) * k[n]).sum::<f32>();
                             sth = mix(th, &cn, &k);
                             so = mix(&wr.o2, &cn, &k);
                             ss = mix(&wr.soot, &cn, &k);
@@ -599,6 +601,7 @@ pub fn step(w: &mut World, dt: f32) {
                             su = sample(wr, &wr.u, bx, by, 0.0, 0.0);
                             sv = sample(wr, &wr.v, bx, by, 0.0, 0.0);
                             g = sample(wr, &wr.gd, bx, by, wr.gd[i], 1.0);
+                            gh = sample_by(wr, |j| wr.gd[j].max(1e-4), bx, by, wr.gd[i].max(1e-4), 1.0);
                             sth = sample(wr, th, bx, by, th[i], amb);
                             so = sample(wr, &wr.o2, bx, by, wr.o2[i], gas.o2);
                             ss = sample(wr, &wr.soot, bx, by, wr.soot[i], 0.0);
@@ -610,10 +613,9 @@ pub fn step(w: &mut World, dt: f32) {
                     let g = g.max(0.0);
                     gar[x] = g;
                     gor[x] = wr.gd[i];
-                    let st = if heat_on { (sth * pow_k(g.max(1e-4)) / g.max(1e-4)).max(1.0) } else { amb };
+                    let st = if heat_on { (sth / gh.max(1e-4)).max(1.0) } else { amb };
                     let t_gas = if vapour { wr.t[i] } else { st }.max(1.0);
                     let p = if sealed { wr.pr[i] } else { (g * t_gas / amb).clamp(P_MIN, P_MAX) };
-                    let ke0 = su * su + sv * sv;
                     let (gx, gy) = wr.gravity_at(x, y);
                     if heat_on && (gx != 0.0 || gy != 0.0) {
                         // Hot gas is lighter (density ∝ 1/T): it rises, cold sinks.
@@ -627,8 +629,6 @@ pub fn step(w: &mut World, dt: f32) {
                         su *= porous;
                         sv *= porous;
                     }
-                    // What drag takes from the flow warms the gas.
-                    let st = if heat_on && !vapour { st + KE_HEAT * (ke0 - su * su - sv * sv).max(0.0) } else { st };
                     // A fan pushes its gas along up to its free speed, as
                     // hard as its blades can (against FAN_HEAD of pressure
                     // per cell), and straightens it. (The pressure this
@@ -803,15 +803,12 @@ pub fn step(w: &mut World, dt: f32) {
                         su -= f * 0.5 * (pv(0) - pv(1));
                         sv -= f * 0.5 * (pv(2) - pv(3));
                     }
-                    // The speed limit (what it takes warms the gas);
-                    // turbines take energy out.
+                    // The speed limit; turbines take energy out.
                     let s2 = su * su + sv * sv;
-                    let mut warm = 0.0;
                     if s2 > MAX_SPEED * MAX_SPEED {
                         let f = MAX_SPEED / s2.sqrt();
                         su *= f;
                         sv *= f;
-                        warm = KE_HEAT * (s2 - MAX_SPEED * MAX_SPEED);
                     }
                     if c & F_TURBINE != 0 {
                         let k = 1.0 - TURBINE_DRAG;
@@ -843,11 +840,13 @@ pub fn step(w: &mut World, dt: f32) {
                         let f = if !heat_on {
                             1.0
                         } else if g > g0 {
+                            // (From the neighbours pushing it in: those
+                            // at higher pressure, by how much higher.)
                             let (mut sw, mut st) = (0.0f32, 0.0f32);
                             for k in 0..4 {
                                 if fl & (OPEN_BIT << k) != 0 {
                                     let j = nb[k].unwrap();
-                                    let gj = ga[j].max(0.0);
+                                    let gj = ga[j].max(0.0) * (pv(k) - p).max(0.0);
                                     sw += gj;
                                     st += gj * nt[j];
                                 }
@@ -862,7 +861,7 @@ pub fn step(w: &mut World, dt: f32) {
                             gtr[x] = nt[i];
                             ttr[x]
                         } else {
-                            let t = if heat_on { nt[i] * f + warm } else { amb };
+                            let t = if heat_on { nt[i] * f } else { amb };
                             gtr[x] = t;
                             if w.mat[i] == mat::EMPTY {
                                 ttr[x] = t;
@@ -899,10 +898,86 @@ pub fn step(w: &mut World, dt: f32) {
         w.soot = soot;
         w.power = pw;
     }
+    if heat_on {
+        relax_thin(w, &mut b, sp);
+    }
     lap(4, &mut clock);
     fix_mass(w, &b, sp, dt);
     lap(5, &mut clock);
     w.airb = b;
+}
+
+/// Below this much gas (cells' worth) a cell's temperature is mostly its
+/// neighbours'.
+const THIN: f32 = 0.1;
+
+/// Next to no gas has next to no heat, and no temperature of its own
+/// worth keeping: a wisp's temperature is mostly that of the gas about it
+/// (all the more the thinner it is). Without this a nearly empty cell,
+/// drained and refilled over and over (the pores of a burning coal bed,
+/// the wake of a blast), can ratchet up to any temperature, a little each
+/// time, and let it out when it opens: one coal setting the world alight.
+fn relax_thin(w: &mut World, b: &mut Bufs, sp: &Spans) {
+    let (width, h) = (w.w, w.h);
+    let wrap = w.settings.edges == Edges::Wrap;
+    // The temperatures as they stand (the advected ones aren't needed
+    // any more).
+    {
+        let gt = &w.gt;
+        let mut nt = std::mem::take(&mut b.nt);
+        rows_mut!(width, [nt], |y, (ntr)| {
+            for &(x0, x1) in spans_of(sp, y) {
+                ntr[x0..x1].copy_from_slice(&gt[y * width + x0..y * width + x1]);
+            }
+        });
+        b.nt = nt;
+    }
+    let Bufs { cf, nt, .. } = &*b;
+    let amb = w.settings.ambient;
+    let mut gt = std::mem::take(&mut w.gt);
+    let mut tt = std::mem::take(&mut w.t);
+    let mut pr = std::mem::take(&mut w.pr);
+    let wr: &World = w;
+    rows_mut!(width, [gt, tt, pr], |y, (gtr, ttr, prr)| {
+        let (up, dn) = row_nbs(y, width, h, wrap);
+        let row = y * width;
+        for &(x0, x1) in spans_of(sp, y) {
+            for x in x0..x1 {
+                let i = row + x;
+                let c = cf[i];
+                let g = wr.gd[i];
+                if c & (F_OPEN | F_SEALED | F_VAPOUR) != F_OPEN || g >= THIN {
+                    continue;
+                }
+                let fl = wr.nb_buf[i];
+                let nb = nbs(x, row, width, up, dn, wrap);
+                let (mut sw, mut st) = (0.0f32, 0.0f32);
+                for k in 0..4 {
+                    if fl & (OPEN_BIT << k) != 0 {
+                        let j = nb[k].unwrap();
+                        if cf[j] & F_VAPOUR == 0 {
+                            let gj = wr.gd[j].max(0.0);
+                            sw += gj;
+                            st += gj * nt[j];
+                        }
+                    }
+                }
+                if sw <= 1e-6 {
+                    continue;
+                }
+                let k = 1.0 - g.max(0.0) / THIN;
+                let t = nt[i] + (st / sw - nt[i]) * k;
+                gtr[x] = t;
+                if wr.mat[i] == mat::EMPTY {
+                    ttr[x] = t;
+                }
+                prr[x] = (g * t.max(1.0) / amb).clamp(P_MIN, P_MAX);
+            }
+        }
+    });
+    w.gt = gt;
+    w.t = tt;
+    w.pr = pr;
 }
 
 /// Keep the amount of gas: advection that looks back along the flow, and

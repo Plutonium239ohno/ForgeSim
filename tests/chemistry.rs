@@ -198,3 +198,27 @@ fn save_and_load_round_trip() {
         }
     }
 }
+
+/// A pool fire burns its fuel down, and nothing gets hotter than a flame:
+/// gasoline boiling off beside the flame, the hot thin gas it makes, the
+/// gaps in what chars: none of it runs away (one lit puddle setting the
+/// whole world at a million K).
+#[test]
+fn a_pool_fire_burns_down_and_never_runs_away() {
+    let mut w = world(200, 120, |_| {});
+    fill(&mut w, 0, 110, 200, 120, STONE, 293.0);
+    fill(&mut w, 60, 106, 140, 110, GASOLINE, 293.0);
+    fill(&mut w, 40, 96, 55, 110, WOOD, 293.0);
+    fill(&mut w, 95, 103, 105, 106, FIRE, 1300.0);
+    let start = w.count(GASOLINE);
+    let mut hottest = 0.0f32;
+    for _ in 0..900 {
+        run(&mut w, 1);
+        for i in 0..w.mat.len() {
+            let t = if w.gd[i] >= 0.0 { w.gt[i].max(w.t[i]) } else { w.t[i] };
+            hottest = hottest.max(t);
+        }
+    }
+    assert!(hottest < 2600.0, "nothing hotter than a flame: {hottest} K");
+    assert!(w.count(GASOLINE) < start / 4, "burnt down: {} of {start} left", w.count(GASOLINE));
+}
