@@ -204,3 +204,41 @@ fn copies_keep_their_wires() {
     clip::clear(&mut w, Region { x: 4, y: 4, w: 11, h: 4 });
     assert_eq!(w.links.len(), 2);
 }
+
+/// A contact answers at once: a bar spun fast past one on its parts layer
+/// works a valve on and off every time it goes by (it isn't held on), and
+/// the contact's cells, touched at one end, are all on together and all
+/// off together.
+#[test]
+fn a_fast_cam_works_a_valve_every_pass() {
+    let mut w = world(80, 80);
+    w.edit = 1;
+    w.paint_rect((30.0, 39.0), (50.0, 41.0), &Brush::of(COPPER));
+    let c = bodies::piece(&w, w.idx(40, 40)).unwrap();
+    let id = bodies::make(&mut w, &c).unwrap();
+    assert_eq!(bodies::add_axle(&mut w, bodies::v2(40.5, 40.5), Some(30.0)), 1);
+    // A strip of contact just past the bar's right end.
+    w.paint_rect((51.0, 36.0), (51.0, 44.0), &Brush::of(CONTACT));
+    w.edit = 0;
+    fill(&mut w, 5, 5, 8, 8, VALVE, 0);
+    w.link(end(&w, 1, 51, 40), end(&w, 0, 6, 6)).unwrap();
+    run(&mut w, 60);
+    let om = w.bodies.get(id).unwrap().omega.abs();
+    assert!(om > 20.0, "it spins up: {om} rad/s");
+    let strip: Vec<usize> = (36..=44).map(|y| w.idx(51, y)).collect();
+    let (mut open, mut opened, mut was) = (0, 0, false);
+    for _ in 0..120 {
+        run(&mut w, 1);
+        let o = w.mat[w.idx(6, 6)] == VALVE_OPEN;
+        open += o as usize;
+        opened += (o && !was) as usize;
+        was = o;
+        let lit: Vec<bool> = strip.iter().map(|&i| forge_sim::signals::lit(CONTACT, w.layers[0].aux[i])).collect();
+        assert!(lit.iter().all(|&l| l == lit[0]), "the strip is one switch: {lit:?}");
+    }
+    // A pass every half turn (the bar has two ends): 120 steps at ~30
+    // rad/s is ~19 passes.
+    let passes = (120.0 / 60.0 * om / std::f32::consts::PI) as usize;
+    assert!(opened * 10 >= passes * 7, "the valve opens on (nearly) every pass: {opened} of {passes}");
+    assert!(open < 80, "and is shut between: open {open} of 120 steps");
+}

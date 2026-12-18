@@ -606,6 +606,7 @@ pub fn step(w: &mut World, dt: f32) {
         pay_open(w, &from);
         adiabatic(w, &dv);
         restamp(w, &from);
+        crate::signals::go(w);
         open_push(w, h);
     }
 }
@@ -2011,6 +2012,7 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
     for (bi, b) in list.iter_mut().enumerate() {
         b.stamped.clear();
         if b.layer > 0 {
+            swept_contacts(w, b, from.get(bi).copied());
             let tick = next_tick(w);
             let cand = cover(w, b, tick);
             let l = &mut w.layers[b.layer as usize - 1];
@@ -2414,6 +2416,50 @@ fn next_tick(w: &mut World) -> u32 {
 
 /// The grid cells body b covers where it is now (each with the cell of
 /// the body there), marked with `tick`.
+/// Contacts on a parts layer that a body brushed on its way from where it
+/// was (a cam at speed can sweep past a contact between one go and the
+/// next): it touched one if, at some point along the way, it covered a
+/// cell beside it.
+fn swept_contacts(w: &mut World, b: &Body, from: Option<(V2, f32)>) {
+    let Some((p0, a0)) = from else { return };
+    let (p1, a1) = (b.pos, b.angle);
+    let reach = b.reach();
+    let travel = p1.sub(p0).len() + (a1 - a0).abs() * reach;
+    if travel < 0.5 {
+        return;
+    }
+    let near: Vec<usize> = w
+        .sensors
+        .iter()
+        .filter(|e| e.layer == b.layer && w.mat_at(**e) == mat::CONTACT)
+        .map(|e| e.cell as usize)
+        .filter(|&i| {
+            let c = v2((i % w.w) as f32 + 0.5, (i / w.w) as f32 + 0.5);
+            c.sub(p0).len().min(c.sub(p1).len()) < reach + travel + 2.0
+        })
+        .collect();
+    if near.is_empty() {
+        return;
+    }
+    let n = ((travel / 0.8).ceil() as usize).clamp(1, 256);
+    for &i in &near {
+        let c = v2((i % w.w) as f32 + 0.5, (i / w.w) as f32 + 0.5);
+        for s in 1..n {
+            let t = s as f32 / n as f32;
+            let pos = p0.add(p1.sub(p0).mul(t));
+            let angle = a0 + (a1 - a0) * t;
+            let hit = crate::devices::DIRS.iter().any(|&(dx, dy)| {
+                let q = c.add(v2(dx as f32, dy as f32)).sub(pos).rot(-angle).add(b.com);
+                b.cell_at(q.x.floor() as i32, q.y.floor() as i32).is_some()
+            });
+            if hit {
+                w.contact_hits.push(crate::signals::hit(b.layer, i));
+                break;
+            }
+        }
+    }
+}
+
 fn cover(w: &mut World, b: &Body, tick: u32) -> Vec<(usize, usize)> {
     // Where its layout lands, by sampling back from the grid.
     let corners = [v2(0.0, 0.0), v2(b.lw as f32, 0.0), v2(0.0, b.lh as f32), v2(b.lw as f32, b.lh as f32)].map(|q| b.to_world(q));

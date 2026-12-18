@@ -65,6 +65,12 @@ its own temperature, or the gas of the world's atmosphere.
   all the time. A spark plug fires as its signal comes on. A flipped wire
   is on while its sensor is off, so a heat sensor and a heater make a
   thermostat. Contacts, switches and clocks also go on parts layers.
+  Touching cells of a sensor are one sensor: touched anywhere, a strip of
+  contact is all on, and all off the moment nothing touches it. Valves
+  and spark plugs answer at once, many times a step if need be (they're
+  set again each time the moving objects move, so a cam at a thousand rpm
+  still opens a valve just while it's on its contact); other devices run
+  for a step if their signal was on at any moment of it.
 - **Alcohol** (ethanol) and its vapour: boils at 78 °C, burns with a clean
   flame; mixed with air the vapour burns as a flame front.
 - **Moving solid objects**: select solids and press M and they become one

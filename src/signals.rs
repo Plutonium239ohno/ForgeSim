@@ -68,7 +68,7 @@ fn kind(m: Mat) -> Mat {
 pub fn lit(m: Mat, aux: u16) -> bool {
     match m {
         SWITCH => aux & 1 != 0,
-        CONTACT => aux > 0,
+        CONTACT => aux & (NOW | SEEN) != 0,
         CLOCK | DETECTOR => aux & LIT != 0,
         _ => false,
     }
@@ -164,52 +164,217 @@ pub fn hit(layer: u8, cell: usize) -> u32 {
     (layer as u32) << 24 | cell as u32
 }
 
-/// One step: sensors, then the devices linked to them.
-pub fn step(w: &mut World) {
-    let hits: Vec<u32> = std::mem::take(&mut w.contact_hits);
-    // ---- Sensors ----
+/// A contact is touched now (bit 0) / was at some moment this step
+/// (bit 1: what shows, and what a heater or fan goes by).
+const NOW: u16 = 1;
+const SEEN: u16 = 2;
+
+/// Stretches of linked cells (and of contacts), found once and kept till
+/// the sensors are looked for again.
+#[derive(Default)]
+pub struct Groups {
+    of: HashMap<End, usize>,
+    list: Vec<Vec<End>>,
+    /// Each stretch of contacts.
+    contacts: Vec<usize>,
+    /// How many links there were when last looked (one made or cut: the
+    /// stretches are found again).
+    links_seen: usize,
+}
+
+/// The stretch e is in (worked out once).
+fn group(w: &mut World, e: End) -> usize {
+    if let Some(&g) = w.groups.of.get(&e) {
+        return g;
+    }
+    let s = w.stretch(e);
+    let g = w.groups.list.len();
+    for &c in &s {
+        w.groups.of.insert(c, g);
+    }
+    w.groups.of.insert(e, g);
+    w.groups.list.push(s);
+    g
+}
+
+/// Look for the sensors again (after an edit, and twice a second for
+/// anything else: a sensor melting, a paste).
+fn find_sensors(w: &mut World) {
     let frame = w.frame;
+    if w.sensors_at.is_some_and(|f| frame.wrapping_sub(f) < 30) {
+        return;
+    }
+    w.sensors.clear();
+    w.groups = Groups::default();
+    for layer in 0..crate::world::LAYERS as u8 {
+        let mats: &[Mat] = if layer == 0 { &w.mat } else { &w.layers[layer as usize - 1].mat };
+        if !has(mats, |m| (CONTACT..=CLOCK).contains(&m) | (m == DETECTOR)) {
+            continue;
+        }
+        let found = mats.iter().enumerate().filter(|&(_, &m)| m == CONTACT || m == CLOCK || m == DETECTOR);
+        w.sensors.extend(found.map(|(i, _)| End { layer, cell: i as u32 }));
+    }
+    let contacts: Vec<End> = w.sensors.iter().copied().filter(|&e| w.mat_at(e) == CONTACT).collect();
+    let mut gs = Vec::new();
+    for e in contacts {
+        let known = w.groups.of.contains_key(&e);
+        let g = group(w, e);
+        if !known {
+            gs.push(g);
+        }
+    }
+    w.groups.contacts = gs;
+    w.groups.links_seen = w.links.len();
+    w.sensors_at = Some(frame);
+}
+
+/// The start of a step: what the contacts felt last step is forgotten.
+pub fn begin(w: &mut World) {
+    find_sensors(w);
+    for k in 0..w.groups.contacts.len() {
+        let g = w.groups.contacts[k];
+        for c in 0..w.groups.list[g].len() {
+            let e = w.groups.list[g][c];
+            if w.mat_at(e) == CONTACT {
+                let a = w.aux_at(e) & NOW;
+                *w.aux_mut(e) = a | a << 1;
+            }
+        }
+    }
+}
+
+/// Contacts as the bodies stand now (and those passed over since last
+/// asked). A stretch of contacts is one switch: touched anywhere, it's
+/// all on; let go, it's all off, at once.
+fn contacts(w: &mut World) {
+    let hits: std::collections::HashSet<u32> = std::mem::take(&mut w.contact_hits).into_iter().collect();
     let any_body = !w.bodies.is_empty();
-    // Where the sensors are (looked for again after an edit, and twice a
-    // second for anything else: a sensor melting, a paste).
-    if w.sensors_at.is_none_or(|f| frame.wrapping_sub(f) >= 30) {
-        w.sensors.clear();
-        for layer in 0..crate::world::LAYERS as u8 {
-            let mats: &[Mat] = if layer == 0 { &w.mat } else { &w.layers[layer as usize - 1].mat };
-            if !has(mats, |m| (CONTACT..=CLOCK).contains(&m) | (m == DETECTOR)) {
+    let mut redraw = [false; crate::world::LAYERS];
+    for k in 0..w.groups.contacts.len() {
+        let g = w.groups.contacts[k];
+        let cells = std::mem::take(&mut w.groups.list[g]);
+        let touched = any_body
+            && cells.iter().any(|&e| {
+                let (layer, i) = (e.layer, e.cell as usize);
+                let (x, y) = (i % w.w, i / w.w);
+                hits.contains(&hit(layer, i)) || crate::devices::DIRS.iter().any(|&(dx, dy)| w.nb(x, y, dx, dy).is_some_and(|j| w.body_on(layer, j) != 0))
+            });
+        for &e in &cells {
+            if w.mat_at(e) != CONTACT {
                 continue;
             }
-            let found = mats.iter().enumerate().filter(|&(_, &m)| m == CONTACT || m == CLOCK || m == DETECTOR);
-            w.sensors.extend(found.map(|(i, _)| End { layer, cell: i as u32 }));
+            let a = w.aux_at(e);
+            let na = if touched { NOW | SEEN } else { a & SEEN };
+            if na != a {
+                redraw[e.layer as usize] |= lit(CONTACT, na) != lit(CONTACT, a);
+                *w.aux_mut(e) = na;
+            }
         }
-        w.sensors_at = Some(frame);
+        w.groups.list[g] = cells;
     }
+    for (k, l) in w.layers.iter_mut().enumerate() {
+        if redraw[k + 1] {
+            l.rev = l.rev.wrapping_add(1);
+        }
+    }
+}
+
+/// Is this sensor cell on this moment? (A contact: touched now, not just
+/// at some time this step.)
+fn on_now(m: Mat, aux: u16) -> bool {
+    if m == CONTACT { aux & NOW != 0 } else { lit(m, aux) }
+}
+
+/// Valves and spark plugs answer at once (an engine's cam can pass its
+/// contact many times a second): they're set again after every go of the
+/// bodies' step. Everything else goes by the whole step.
+fn instant(m: Mat) -> bool {
+    matches!(m, SPARK | VALVE | VALVE_OPEN)
+}
+
+/// Mid-step, after a go of the bodies: contacts as they stand, and the
+/// valves and spark plugs linked to them.
+pub fn go(w: &mut World) {
+    if w.links.is_empty() || w.groups.contacts.is_empty() {
+        w.contact_hits.clear();
+        return;
+    }
+    contacts(w);
+    drive(w, true);
+}
+
+/// Set the devices from their links. `only_instant`: just valves and
+/// spark plugs (mid-step). Returns the device cells switched.
+fn drive(w: &mut World, only_instant: bool) -> Vec<End> {
+    // (on now, on at some moment this step) per device stretch.
+    let mut device: Vec<(usize, bool, bool)> = Vec::new();
+    for li in 0..w.links.len() {
+        let l = w.links[li];
+        if only_instant && !instant(w.mat_at(l.to)) {
+            continue;
+        }
+        let gs = group(w, l.from);
+        let gd = group(w, l.to);
+        let cells = &w.groups.list[gs];
+        let now = cells.iter().any(|&c| on_now(w.mat_at(c), w.aux_at(c)));
+        let seen = now || cells.iter().any(|&c| lit(w.mat_at(c), w.aux_at(c)));
+        let (now, seen) = if l.flip { (!now, !seen) } else { (now, seen) };
+        match device.iter_mut().find(|d| d.0 == gd) {
+            Some(d) => {
+                d.1 |= now;
+                d.2 |= seen;
+            }
+            None => device.push((gd, now, seen)),
+        }
+    }
+    let mut out = Vec::new();
+    for (gd, now, seen) in device {
+        let cells = std::mem::take(&mut w.groups.list[gd]);
+        // A spark plug fires as its signal comes on.
+        let fire = now && cells.iter().any(|&c| w.mat_at(c) == SPARK && w.aux_at(c) & WAS == 0);
+        for &c in &cells {
+            let m = w.mat_at(c);
+            let a = w.aux_at(c);
+            match m {
+                SPARK => {
+                    *w.aux_mut(c) = if now { a | WAS } else { a & !WAS };
+                    if fire {
+                        w.spark_hits.push(c.cell);
+                    }
+                }
+                VALVE | VALVE_OPEN => set_valve(w, c, now),
+                m if is_switched(m) => *w.aux_mut(c) = if seen { a & !OFF } else { a | OFF },
+                _ => continue,
+            }
+            out.push(c);
+        }
+        w.groups.list[gd] = cells;
+    }
+    out
+}
+
+/// One step: sensors, then the devices linked to them.
+pub fn step(w: &mut World) {
+    find_sensors(w);
+    // ---- Sensors ----
+    let frame = w.frame;
     let mut redraw = [false; crate::world::LAYERS];
     let sensors = std::mem::take(&mut w.sensors);
     for &e in &sensors {
         let (layer, i) = (e.layer, e.cell as usize);
         let m = w.mat_on(layer, i);
-        if !(m == CONTACT || m == CLOCK || m == DETECTOR) {
+        if !(m == CLOCK || m == DETECTOR) {
             continue;
         }
         let a = w.aux_at(e);
-        let na = match m {
-            CONTACT => {
-                let (x, y) = (i % w.w, i / w.w);
-                let touched = any_body && crate::devices::DIRS.iter().any(|&(dx, dy)| w.nb(x, y, dx, dy).is_some_and(|j| w.body_on(layer, j) != 0));
-                // On for a moment after (a quick brush still counts).
-                if touched { 6 } else { a.saturating_sub(1) }
-            }
-            CLOCK => {
-                let period = (a & !LIT).max(2) as u32;
-                let on = frame % period < period / 2;
-                (a & !LIT) | if on { LIT } else { 0 }
-            }
-            _ => {
-                let set = a & !LIT;
-                let on = set > 0 && layer == 0 && w.t[i] >= set as f32;
-                set | if on { LIT } else { 0 }
-            }
+        let na = if m == CLOCK {
+            let period = (a & !LIT).max(2) as u32;
+            let on = frame % period < period / 2;
+            (a & !LIT) | if on { LIT } else { 0 }
+        } else {
+            let set = a & !LIT;
+            let on = set > 0 && layer == 0 && w.t[i] >= set as f32;
+            set | if on { LIT } else { 0 }
         };
         if na != a {
             redraw[layer as usize] |= lit(m, na) != lit(m, a);
@@ -222,91 +387,27 @@ pub fn step(w: &mut World) {
             l.rev = l.rev.wrapping_add(1);
         }
     }
-    for h in hits {
-        let e = End { layer: (h >> 24) as u8, cell: h & 0xff_ffff };
-        if w.mat_at(e) == CONTACT {
-            let was = lit(CONTACT, w.aux_at(e));
-            *w.aux_mut(e) = 6;
-            if !was && e.layer > 0 {
-                let l = &mut w.layers[e.layer as usize - 1];
-                l.rev = l.rev.wrapping_add(1);
-            }
-        }
-    }
+    contacts(w);
     // ---- Links ----
     // Dead links (an end gone) go.
     let mut links = std::mem::take(&mut w.links);
     links.retain(|l| is_sensor(w.mat_at(l.from)) && is_switched(w.mat_at(l.to)));
     w.links = links;
+    if w.links.len() != w.groups.links_seen {
+        // A link made or cut: stretches worked out afresh.
+        w.groups.links_seen = w.links.len();
+        w.sensors_at = None;
+    }
     // Devices linked last step are free again unless still linked.
     let before = std::mem::take(&mut w.switched);
-    if w.links.is_empty() {
-        for e in before {
-            if is_switched(w.mat_at(e)) {
-                let a = w.aux_at(e);
-                *w.aux_mut(e) = a & !OFF;
-                if w.mat_at(e) == VALVE_OPEN {
-                    // Unlinked, a valve shuts.
-                    set_valve(w, e, false);
-                }
-            }
-        }
-        return;
-    }
-    let mut sensor_on: HashMap<End, bool> = HashMap::new();
-    let mut device: HashMap<End, (Vec<End>, bool)> = HashMap::new();
-    let mut stretch_of: HashMap<End, End> = HashMap::new();
-    for l in w.links.clone() {
-        let on = match sensor_on.get(&l.from) {
-            Some(&v) => v,
-            None => {
-                let s = w.stretch(l.from);
-                let v = s.iter().any(|&c| lit(w.mat_at(c), w.aux_at(c)));
-                for c in s {
-                    sensor_on.insert(c, v);
-                }
-                v
-            }
-        };
-        let key = match stretch_of.get(&l.to) {
-            Some(&k) => k,
-            None => {
-                let s = w.stretch(l.to);
-                for &c in &s {
-                    stretch_of.insert(c, l.to);
-                }
-                device.insert(l.to, (s, false));
-                l.to
-            }
-        };
-        device.get_mut(&key).unwrap().1 |= on != l.flip;
-    }
-    let mut now = Vec::new();
-    for (cells, on) in device.into_values() {
-        // A spark plug fires as its signal comes on.
-        let fire = on && cells.iter().any(|&c| w.mat_at(c) == SPARK && w.aux_at(c) & WAS == 0);
-        for &c in &cells {
-            let m = w.mat_at(c);
-            let a = w.aux_at(c);
-            match m {
-                SPARK => {
-                    let a = if on { a | WAS } else { a & !WAS };
-                    *w.aux_mut(c) = a;
-                    if fire {
-                        w.spark_hits.push(c.cell);
-                    }
-                }
-                VALVE | VALVE_OPEN => set_valve(w, c, on),
-                _ => *w.aux_mut(c) = if on { a & !OFF } else { a | OFF },
-            }
-            now.push(c);
-        }
-    }
+    let now = if w.links.is_empty() { Vec::new() } else { drive(w, false) };
+    let still: std::collections::HashSet<End> = now.iter().copied().collect();
     for e in before {
-        if !stretch_of.contains_key(&e) && is_switched(w.mat_at(e)) {
+        if !still.contains(&e) && is_switched(w.mat_at(e)) {
             let a = w.aux_at(e);
             *w.aux_mut(e) = a & !(OFF | WAS);
             if w.mat_at(e) == VALVE_OPEN {
+                // Unlinked, a valve shuts.
                 set_valve(w, e, false);
             }
         }

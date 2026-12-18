@@ -233,6 +233,8 @@ pub struct World {
     /// Sensor cells (found again after edits, and now and then).
     pub(crate) sensors: Vec<crate::signals::End>,
     pub(crate) sensors_at: Option<u32>,
+    /// Stretches of linked cells, worked out once (cleared with `sensors`).
+    pub(crate) groups: crate::signals::Groups,
     pub alloys: Alloys,
     pub settings: Settings,
     pub rng: Rng,
@@ -448,6 +450,7 @@ impl World {
             switched: Vec::new(),
             sensors: Vec::new(),
             sensors_at: None,
+            groups: Default::default(),
             alloys: Alloys::default(),
             settings,
             rng,
@@ -1089,6 +1092,7 @@ impl World {
     /// changes by `dt × heat_speed`.
     pub fn step(&mut self, dt: f32) {
         self.frame = self.frame.wrapping_add(1).max(1);
+        crate::signals::begin(self);
         crate::motion::step(self);
         crate::bodies::step(self, dt);
         let dh = dt * self.settings.heat_speed;
