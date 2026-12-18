@@ -173,6 +173,10 @@ pub struct Bodies {
     labelled: Vec<u32>,
     sealed_cells: Vec<u32>,
     stray_sealed: Vec<u32>,
+    /// By label: a closed pocket too small to hold sealed (the gap beside
+    /// a piston). It keeps the gas it has: room a body leaves in it isn't
+    /// filled from the air around.
+    pockets: Vec<bool>,
 }
 
 /// A body held with the mouse: its layout point `at` is carried to world
@@ -826,6 +830,7 @@ pub fn pressure(w: &mut World) {
     let mut region: Vec<u32> = Vec::new();
     let mut next = 0u32;
     let mut regions: Vec<(f32, f32)> = vec![(1.0, 0.0)];
+    let mut pockets: Vec<bool> = vec![false];
     let mut any_sealed = false;
     let mut opened: Vec<(u32, f32, f32)> = Vec::new();
     // Only the gas spaces that touch a body matter (and a space bigger
@@ -851,6 +856,7 @@ pub fn pressure(w: &mut World) {
         }
         next += 1;
         regions.push((1.0, 0.0));
+        pockets.push(false);
         region.clear();
         stack.clear();
         stack.push(s as u32);
@@ -898,7 +904,31 @@ pub fn pressure(w: &mut World) {
         // down harder than it had held it up: an engine with nothing in
         // it wound itself up.)
         let was_sealed = 2 * region.iter().filter(|&&i| w.sealed[i as usize]).count() >= region.len();
-        if escapes || (region.len() < SEALED_MIN && !was_sealed) {
+        if !escapes && region.len() < SEALED_MIN && !was_sealed {
+            // A closed pocket too small to hold sealed: not sealed (the
+            // air step's), but no gas comes into it from nowhere. Room in
+            // it is empty till its gas spreads in (as in a sealed space).
+            // (Room beside a piston, filled at the pocket's pressure as
+            // the piston slid, was carried up into the cylinder by the
+            // notches in its wall: a cylinder drawn down filled up, and
+            // its gas warmed as it was squeezed again.)
+            pockets[next as usize] = true;
+            let cells: Vec<usize> = region.iter().map(|&i| i as usize).collect();
+            let (mut moles, mut heat) = (0.0f64, 0.0f64);
+            for &i in &cells {
+                if w.gd[i] < 0.0 {
+                    w.gd[i] = 0.0;
+                }
+                moles += w.gd[i] as f64;
+                heat += w.gd[i] as f64 * w.t_gas_or_vapour(i).max(1.0) as f64;
+                w.sealed[i] = false;
+            }
+            if moles > 0.0 {
+                settle(w, &cells, moles, heat / (cells.len() as f64 * amb as f64));
+            }
+            continue;
+        }
+        if escapes {
             for &i in &region {
                 let i = i as usize;
                 if escapes && w.sealed[i] {
@@ -915,11 +945,9 @@ pub fn pressure(w: &mut World) {
                     }
                     opened.push((i as u32, 0.0, 0.0));
                 } else if w.gd[i] < 0.0 {
+                    // Newly open onto the room: the air around fills it.
                     w.gd[i] = w.pr[i].max(0.0) * amb / w.t_gas_or_vapour(i).max(1.0);
                 }
-                // (Otherwise it keeps its gas: a pocket pinched off a space
-                // stays at that space's pressure, pushing on a body no more
-                // than the space around it does.)
                 w.sealed[i] = false;
             }
             continue;
@@ -992,6 +1020,7 @@ pub fn pressure(w: &mut World) {
     let _ = n;
     w.label = label;
     w.bodies.regions = regions;
+    w.bodies.pockets = pockets;
     if !opened.is_empty() {
         even_out(w, &opened, &[]);
     }
@@ -2146,6 +2175,14 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
         let mut later = Vec::new();
         for &i in &todo {
             let (x, y) = (i % w.w, i / w.w);
+            // It joins the space it opens onto: a sealed one if it
+            // touches one, else the room, else a small pocket. (Taken from
+            // whichever neighbour came first, a row left by a piston beside
+            // a notch in its cylinder's wall came out as the notch's, not
+            // sealed, and was filled from the air around: a cylinder drawn
+            // down filled up with gas from nowhere.)
+            let pocket = |w: &World, j: usize| w.label.get(j).is_some_and(|&l| w.bodies.pockets.get(l as usize).copied().unwrap_or(false));
+            let rank = |w: &World, j: usize| if w.sealed[j] { 0 } else if !pocket(w, j) { 1 } else { 2 };
             let (mut s, mut n, mut from) = (0.0, 0.0, None::<usize>);
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 if let Some(j) = w.nb(x, y, dx, dy)
@@ -2156,7 +2193,9 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
                 {
                     s += w.gt[j];
                     n += 1.0;
-                    from.get_or_insert(j);
+                    if from.is_none_or(|f| rank(w, j) < rank(w, f)) {
+                        from = Some(j);
+                    }
                 }
             }
             let Some(j) = from else {
@@ -2173,7 +2212,10 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
                 w.bodies.stray_sealed.push(i as u32);
             }
             w.pr[i] = w.pr[j];
-            if !w.sealed[j] {
+            if pocket(w, j) {
+                // A small closed pocket: empty till its gas spreads in.
+                w.gd[i] = 0.0;
+            } else if !w.sealed[j] {
                 // Open to the room: the air around fills it at once.
                 w.gd[i] = w.pr[j] * w.settings.ambient / w.t_gas_or_vapour(i).max(1.0);
                 refilled.push(i);
@@ -2818,3 +2860,4 @@ pub fn read(r: &mut &[u8]) -> Option<Bodies> {
     }
     Some(out)
 }
+

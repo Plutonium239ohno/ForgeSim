@@ -616,3 +616,62 @@ fn an_unfuelled_engine_only_slows_down() {
     // (Squeezed under the vent, some of it warms a few hundred K.)
     assert!(hottest < 900.0, "the gas it pumps doesn't overheat: {hottest} K");
 }
+
+/// A cylinder closed at the top, notches in its walls, a piston narrower
+/// than the bore but for its top and bottom rows (a gap down each side):
+/// drawn down hard and let spring back, the gas shut in above it neither
+/// grows (no gas from nowhere as the piston passes the notches) nor comes
+/// back hotter than it went (it cools drawn down, warms squeezed again).
+#[test]
+fn a_cylinder_drawn_down_keeps_its_gas() {
+    let mut w = world(100, 150);
+    fill(&mut w, 30, 20, 33, 140, IRON, 293.0);
+    fill(&mut w, 64, 20, 67, 140, IRON, 293.0);
+    fill(&mut w, 30, 17, 67, 20, IRON, 293.0);
+    for y in (22..140).step_by(3) {
+        for x in [32, 64] {
+            let i = w.idx(x, y);
+            w.clear_cell(i);
+        }
+    }
+    fill(&mut w, 33, 50, 64, 54, IRON, 293.0);
+    fill(&mut w, 34, 54, 63, 74, IRON, 293.0);
+    fill(&mut w, 33, 74, 64, 78, IRON, 293.0);
+    let mut piece = cells(&w, 33, 50, 64, 54);
+    piece.extend(cells(&w, 34, 54, 63, 74));
+    piece.extend(cells(&w, 33, 74, 64, 78));
+    let id = bodies::make(&mut w, &piece).unwrap();
+    w.bodies.list.iter_mut().find(|b| b.id == id).unwrap().upright = true;
+    let above = |w: &World| -> (f64, f64, f32) {
+        let top = w.bodies.get(id).unwrap().pos.y - 14.0;
+        let (mut m, mut e) = (0.0f64, 0.0f64);
+        for y in 20..top.floor() as usize {
+            for x in 33..64 {
+                let i = w.idx(x, y);
+                if w.gd[i] > 0.0 {
+                    m += w.gd[i] as f64;
+                    e += (w.gd[i] * w.gt[i]) as f64;
+                }
+            }
+        }
+        (m, e / m.max(1e-9), top)
+    };
+    run(&mut w, 30);
+    // Let it hang, then yank it down.
+    let (m0, t0, top0) = above(&w);
+    w.bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel.y = 450.0;
+    let (mut most, mut coldest, mut back) = (m0, t0, None);
+    for k in 0..180 {
+        run(&mut w, 1);
+        let (m, t, top) = above(&w);
+        most = most.max(m);
+        coldest = coldest.min(t);
+        if k > 5 && back.is_none() && top <= top0 + 0.5 {
+            back = Some(t);
+        }
+    }
+    assert!(most < m0 * 1.05, "gas from nowhere: {m0:.0} -> up to {most:.0}");
+    assert!(coldest < t0 - 15.0, "drawn down, it cools: {t0:.0} K -> {coldest:.0} K");
+    let back = back.expect("it springs back up");
+    assert!(back < t0 + 8.0, "back where it was, no hotter: {t0:.0} K -> {back:.0} K");
+}
