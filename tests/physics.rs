@@ -183,11 +183,12 @@ fn hot_gas_rises_with_gravity_and_not_without() {
             w.t[i] = 1500.0;
             w.step(1.0 / 60.0);
         }
-        // Centre of the warm gas.
+        // Centre of the hot gas (heating a closed box raises its pressure,
+        // which warms all the gas in it a little: not counted).
         let (mut sy, mut sw) = (0.0, 0.0);
         for i in 0..w.mat.len() {
             if w.mat[i] == EMPTY {
-                let d = (w.gt[i] - 293.15).max(0.0);
+                let d = (w.gt[i] - 313.15).max(0.0);
                 sy += d * (i / w.w) as f32;
                 sw += d;
             }
@@ -228,4 +229,52 @@ fn wood_chars_without_air_and_burns_with_it() {
     };
     let (ch_ar, ash_ar) = heat(Atmosphere::Argon);
     assert!(ch_ar > 20 && ash_ar == 0, "argon: charcoal {ch_ar}, ash {ash_ar}");
+}
+
+/// Hot gas shut in a chamber with a nozzle: it is under pressure, a jet
+/// leaves the nozzle fast, and it shoves a block in its way.
+#[test]
+fn a_rocket_chamber_builds_pressure_and_its_jet_pushes() {
+    let mut w = world(160, 60, |s| {
+        s.edges = Edges::Void;
+        s.gravity = Gravity::Off;
+    });
+    // Chamber: stone walls round x 10..40, y 15..45, a nozzle 4 tall at its
+    // right.
+    fill(&mut w, 8, 13, 42, 15, STONE, 293.0);
+    fill(&mut w, 8, 45, 42, 47, STONE, 293.0);
+    fill(&mut w, 8, 15, 10, 45, STONE, 293.0);
+    fill(&mut w, 40, 15, 42, 28, STONE, 293.0);
+    fill(&mut w, 40, 32, 42, 45, STONE, 293.0);
+    // Heaters along its back keep the gas hot.
+    fill(&mut w, 10, 15, 12, 45, HEATER, 1500.0);
+    for i in 0..w.mat.len() {
+        if w.mat[i] == HEATER {
+            w.aux[i] = 1500;
+        }
+    }
+    // (One step first: the air's first step fills each cell with gas at
+    // one atmosphere for its temperature.) The gas in it, heated at once.
+    run(&mut w, 1);
+    for y in 15..45 {
+        for x in 12..40 {
+            let i = w.idx(x, y);
+            w.gt[i] = 1500.0;
+            w.t[i] = 1500.0;
+        }
+    }
+    // A free block in line with the nozzle.
+    fill(&mut w, 70, 22, 76, 38, ALUMINIUM, 293.0);
+    let cells: Vec<usize> = (22..38).flat_map(|y| (70..76).map(move |x| (x, y))).map(|(x, y)| w.idx(x, y)).collect();
+    let id = forge_sim::bodies::make(&mut w, &cells).unwrap();
+    let x0 = w.bodies.get(id).unwrap().pos.x;
+    run(&mut w, 3);
+    let p = w.pr[w.idx(25, 30)];
+    assert!(p > 2.0, "the chamber is under pressure: {p} atm");
+    run(&mut w, 12);
+    let jet = (28..32).map(|y| w.u[w.idx(44, y)]).sum::<f32>() / 4.0;
+    assert!(jet > 100.0, "a jet leaves the nozzle: {jet} cells/s");
+    run(&mut w, 60);
+    let x1 = w.bodies.get(id).unwrap().pos.x;
+    assert!(x1 > x0 + 1.0, "the jet shoves the block: {x0} -> {x1}");
 }

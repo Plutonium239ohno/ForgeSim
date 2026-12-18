@@ -10,6 +10,7 @@ pub mod world;
 pub mod motion;
 pub mod heat;
 pub mod air;
+pub mod airmg;
 pub mod fire;
 pub mod chem;
 pub mod devices;

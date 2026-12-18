@@ -1003,7 +1003,7 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
 
 // ---------------------------------------------------------------- menu
 
-const KEYS: [(&str, &str); 32] = [
+const KEYS: [(&str, &str); 35] = [
     ("Esc", "this menu"),
     ("1 – 7", "material categories"),
     ("Left / right mouse", "draw / erase (right-click a material to set)"),
@@ -1012,8 +1012,11 @@ const KEYS: [(&str, &str); 32] = [
     ("Ctrl+Shift+click", "flood fill"),
     ("Middle, Alt+click", "pick up a material"),
     ("Tab", "circle, square, triangle brush"),
-    ("Scroll, [ ]", "brush size (Alt+[ ]: by one)"),
-    ("Shift / Ctrl+scroll", "brush width / height"),
+    ("Scroll, middle-drag", "zoom (to the cursor), move the view"),
+    ("Home", "the whole world in view"),
+    ("Ctrl+scroll, [ ]", "brush size (Alt+[ ]: by one)"),
+    ("Shift / Alt+scroll", "brush width / height"),
+    ("D", "measure (drag; Ctrl: a box)"),
     ("L, Shift+L", "next / previous layer"),
     ("S", "select"),
     ("Space, F", "pause, one step"),
@@ -1033,7 +1036,7 @@ const KEYS: [(&str, &str); 32] = [
     ("Delete", "clear (or delete the selection)"),
     ("G E A", "gravity, edges, atmosphere"),
     ("V, U", "view; °C or K"),
-    ("F3", "show fps"),
+    ("F3, F11", "show fps, fullscreen"),
     ("Ctrl+Q", "quit"),
     ("Ctrl+A", "select everything"),
 ];

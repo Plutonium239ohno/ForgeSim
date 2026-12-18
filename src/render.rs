@@ -1,6 +1,6 @@
 //! Drawing the world into a texture, one pixel per cell: material colours,
 //! the glow of hot things (from dull red to white), flames (hot gas),
-//! smoke, and the heat / oxygen / flow views.
+//! smoke, and the heat / oxygen / flow / pressure views.
 
 use forge_sim::mat::{self, Device, Kind, EMPTY};
 use forge_sim::world::World;
@@ -12,16 +12,18 @@ pub enum View {
     Heat,
     Oxygen,
     Flow,
+    Pressure,
 }
 
 impl View {
-    pub const ALL: [View; 4] = [View::Normal, View::Heat, View::Oxygen, View::Flow];
+    pub const ALL: [View; 5] = [View::Normal, View::Heat, View::Oxygen, View::Flow, View::Pressure];
     pub fn name(self) -> &'static str {
         match self {
             View::Normal => "Plain",
             View::Heat => "Heat",
             View::Oxygen => "O₂",
             View::Flow => "Flow",
+            View::Pressure => "Pressure",
         }
     }
 }
@@ -281,6 +283,24 @@ impl Canvas {
                         let s = ((u * u + v * v).sqrt() / 30.0).min(1.0);
                         let a = v.atan2(u);
                         [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * (a + 2.1).cos(), 0.5 + 0.5 * (a + 4.2).cos()].map(|c| c * s + bg[0] * (1.0 - s))
+                    } else {
+                        color.map(|v| v as f32 / 255.0 * 0.35)
+                    }
+                }
+                View::Pressure => {
+                    if (m == EMPTY || x.gas_open || x.kind == Kind::Gas) && w.gd[i] >= 0.0 {
+                        // Above one atmosphere: warm (to white at 30 atm);
+                        // below: blue (to vacuum). By the logarithm.
+                        let l = w.pr[i].max(1e-3).ln();
+                        if l >= 0.0 {
+                            let k = (l / 30f32.ln()).min(1.0);
+                            let a = (k * 4.0).min(1.0);
+                            [bg[0] + (1.0 - bg[0]) * a, bg[1] + (0.55 * a + 0.45 * k), bg[2] + 0.2 * a + 0.8 * k * k]
+                        } else {
+                            let k = (-l / 3f32.ln()).min(1.0);
+                            let a = (k * 3.0).min(1.0);
+                            [bg[0], bg[1] + 0.45 * a * k, bg[2] + (0.95 - bg[2]) * a]
+                        }
                     } else {
                         color.map(|v| v as f32 / 255.0 * 0.35)
                     }

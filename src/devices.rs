@@ -121,6 +121,12 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                             && w.rng.chance(0.3)
                         {
                             w.set(j, s, t);
+                            // Gas fed in adds to what's there (a fuel
+                            // injector raises a chamber's pressure).
+                            if mat::get(s).kind == Kind::Gas && w.gd[j] >= 0.0 {
+                                w.gd[j] += w.settings.ambient / t.max(1.0);
+                                w.pr[j] += 1.0;
+                            }
                         }
                     }
                 }
@@ -130,6 +136,12 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                     if let Some(j) = w.nb(x, y, dx, dy)
                         && takeable(w.mat[j])
                     {
+                        if mat::get(w.mat[j]).kind == Kind::Gas && w.gd[j] > 0.0 {
+                            // Gas taken in: it's gone (the air around
+                            // flows into the space).
+                            w.gd[j] = 0.0;
+                            w.pr[j] = 0.0;
+                        }
                         w.clear_cell(j);
                         w.soot[j] = 0.0;
                     }

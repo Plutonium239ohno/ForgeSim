@@ -151,6 +151,11 @@ pub struct Bodies {
     pub regions: Vec<(f32, f32)>,
     /// Held with the mouse. Not saved.
     pub grab: Option<Grab>,
+    /// Some cells were marked sealed last step.
+    pub had_sealed: bool,
+    /// This step's gas shoved aside into the open air by bodies: the cell
+    /// it went into, how much, and the cell's temperature before.
+    shoved: Vec<(u32, f32, f32)>,
 }
 
 /// A body held with the mouse: its layout point `at` is carried to world
@@ -313,9 +318,7 @@ const SEALED_MIN: usize = 40;
 /// room around.
 const SEALED_MAX: usize = 15_000;
 
-/// Vapour newly boiled off a liquid inside a sealed space is this many
-/// times the gas of the cell it fills (a liquid expands hugely as it boils).
-pub const VAPOUR_GAS: f32 = 3.0;
+pub use crate::world::VAPOUR_GAS;
 
 /// Make a body of these grid cells (the solid ones that aren't in a body
 /// yet). Returns its id.
@@ -555,10 +558,12 @@ pub fn release(w: &mut World, id: u16) {
 
 pub fn step(w: &mut World, dt: f32) {
     if w.bodies.is_empty() {
+        unseal(w);
         return;
     }
     sync(w);
     if w.bodies.is_empty() {
+        unseal(w);
         return;
     }
     pressure(w);
@@ -566,6 +571,14 @@ pub fn step(w: &mut World, dt: f32) {
     let (dv, from) = solve(w, dt, false);
     adiabatic(w, &dv);
     restamp(w, &from);
+}
+
+/// No bodies: no sealed spaces (the gas in them goes on as the rest).
+fn unseal(w: &mut World) {
+    if w.bodies.had_sealed {
+        w.sealed.fill(false);
+        w.bodies.had_sealed = false;
+    }
 }
 
 /// While paused: only the held body moves (to the mouse, kept out of
@@ -745,6 +758,7 @@ pub fn pressure(w: &mut World) {
     let mut region: Vec<u32> = Vec::new();
     let mut next = 0u32;
     let mut regions: Vec<(f32, f32)> = vec![(1.0, 0.0)];
+    let mut any_sealed = false;
     // Only the gas spaces that touch a body matter (and a space bigger
     // than SEALED_MAX is the room: open).
     let mut seeds: Vec<usize> = Vec::new();
@@ -804,9 +818,10 @@ pub fn pressure(w: &mut World) {
             }
         }
         // A pocket only a few cells big (air caught under a puddle, in a
-        // crack beside a wheel) leaks: it's left open.
-        let open = escapes || region.len() < SEALED_MIN;
-        if open {
+        // crack beside a wheel) leaks (to the air step's). A
+        // space open to the room keeps the gas it has: the air step lets it
+        // out (a puff from an opened port) or draws air in.
+        if escapes || region.len() < SEALED_MIN {
             // The air it opens onto (what rushes in if it was below one
             // atmosphere).
             let (mut ts, mut tn) = (0.0f32, 0.0f32);
@@ -820,67 +835,68 @@ pub fn pressure(w: &mut World) {
             let t_out = if tn > 0.0 { ts / tn } else { amb };
             for &i in &region {
                 let i = i as usize;
-                if !w.sealed[i] || w.pr[i] == 1.0 {
-                    // (Nothing to even out.)
-                } else {
-                    let p = w.pr[i];
+                let p = w.pr[i];
+                if escapes && w.sealed[i] && p < 1.0 {
+                    // Below one atmosphere (a piston drew it out): air
+                    // rushes in, warmed by the work the atmosphere does
+                    // pushing it (an evacuated can filled from the room
+                    // ends up γ times as hot), and mixes with what was
+                    // left. Without this, the gas a piston drew out would
+                    // stay as cold as it got.
                     let t = w.t_gas_or_vapour(i).max(1.0);
-                    let t_new = if p > 1.0 {
-                        // Sealed in under pressure and just let out (a port
-                        // opening): it expands to one atmosphere, and cools
-                        // doing it.
-                        t * (1.0 / p).powf(0.4 / 1.4)
-                    } else {
-                        // Below one atmosphere (a piston drew it out): air
-                        // rushes in, warmed by the work the atmosphere does
-                        // pushing it (an evacuated can filled from the room
-                        // ends up γ times as hot), and mixes with what was
-                        // left. Without this, the gas a piston drew out
-                        // would stay as cold as it got.
-                        1.0 / (p / t + (1.0 - p) / (1.4 * t_out.max(1.0)))
-                    };
+                    let t_new = 1.0 / (p.max(0.0) / t + (1.0 - p.max(0.0)) / (1.4 * t_out.max(1.0)));
                     if mat::get(w.mat[i]).kind == Kind::Gas {
                         w.t[i] = t_new;
                     } else {
                         w.gt[i] = t_new;
                         if w.mat[i] == EMPTY {
-                            w.t[i] = w.gt[i];
+                            w.t[i] = t_new;
                         }
                     }
+                    w.pr[i] = 1.0;
+                    w.gd[i] = amb / t_new;
+                } else if escapes && w.sealed[i] && p > 1.0 {
+                    // Sealed in under pressure and just let out (a port
+                    // opening): it blows down to one atmosphere at once,
+                    // cooling as it expands. (Through a real port that
+                    // takes a millisecond or so: sound is far faster than
+                    // the air step's slowed sound, which would choke the
+                    // port and leave it there for a good part of a turn.)
+                    let t = w.t_gas_or_vapour(i).max(1.0);
+                    let t_new = t * (1.0 / p).powf(0.4 / 1.4);
+                    set_gas_t(w, i, t_new);
+                    w.pr[i] = 1.0;
+                    w.gd[i] = amb / t_new;
+                } else if w.gd[i] < 0.0 {
+                    w.gd[i] = w.pr[i].max(0.0) * amb / w.t_gas_or_vapour(i).max(1.0);
                 }
-                w.pr[i] = 1.0;
-                w.gd[i] = amb / w.t_gas_or_vapour(i).max(1.0);
-                w.open_prev[i] = true;
+                // (Otherwise it keeps its gas: open to the room, the air
+                // step lets it out, a puff from the port; a pocket pinched
+                // off a space stays at that space's pressure, pushing on a
+                // body no more than the space around it does.)
                 w.sealed[i] = false;
             }
             continue;
         }
-        // Sealed: the gas in it is kept track of. Cells newly opened start
-        // at the space's last pressure (no change), except vapour just
-        // boiled off a liquid: VAPOUR_GAS times that (boiling in a closed
-        // vessel builds pressure).
+        // Sealed: the gas in it is kept track of. Cells newly opened (with
+        // no gas yet) start at the space's last pressure (no change),
+        // except vapour just boiled off a liquid: VAPOUR_GAS times that
+        // (boiling in a closed vessel builds pressure).
         let (mut moles, mut inv_t) = (0.0f64, 0.0f64);
         let (mut p_old, mut n_old) = (0.0f64, 0.0f64);
         for &i in &region {
             let i = i as usize;
             inv_t += 1.0 / w.t_gas_or_vapour(i).max(1.0) as f64;
-            if w.open_prev[i] {
-                if w.sealed[i] {
-                    moles += w.gd[i] as f64;
-                    p_old += w.pr[i] as f64;
-                    n_old += 1.0;
-                } else {
-                    // Open to the room last step: it was at one
-                    // atmosphere (gas a body pushed into it then went
-                    // out to the room, not into this space).
-                    moles += (amb / w.t_gas_or_vapour(i).max(1.0)) as f64;
-                }
+            if w.gd[i] >= 0.0 {
+                moles += w.gd[i] as f64;
+                p_old += w.pr[i] as f64;
+                n_old += 1.0;
             }
         }
         let p_was = if n_old > 0.0 { p_old / n_old } else { 1.0 };
         for &i in &region {
             let i = i as usize;
-            if !w.open_prev[i] {
+            if w.gd[i] < 0.0 {
                 let born = p_was * amb as f64 / w.t_gas_or_vapour(i).max(1.0) as f64;
                 let k = if mat::get(w.mat[i]).kind == Kind::Gas { VAPOUR_GAS as f64 } else { 1.0 };
                 moles += born * k;
@@ -893,35 +909,55 @@ pub fn pressure(w: &mut World) {
             let i = i as usize;
             w.gd[i] = (per / w.t_gas_or_vapour(i).max(1.0) as f64) as f32;
             w.pr[i] = p;
-            w.open_prev[i] = true;
             w.sealed[i] = true;
         }
+        any_sealed = true;
     }
-    // Everywhere else: open, at one atmosphere.
-    {
+    // Everywhere else: not sealed (the air step's).
+    if w.bodies.had_sealed || any_sealed {
         use rayon::prelude::*;
-        let mats = &w.mat;
-        w.sealed
-            .par_iter_mut()
-            .zip(w.pr.par_iter_mut())
-            .zip(w.open_prev.par_iter_mut())
-            .zip(label.par_iter())
-            .zip(mats.par_iter())
-            .with_min_len(4096)
-            .for_each(|((((s, p), o), &l), &m)| {
-                if l == 0 {
-                    *s = false;
-                    *p = 1.0;
-                    *o = mat::gas_open(m);
-                }
-            });
+        w.sealed.par_iter_mut().zip(label.par_iter()).with_min_len(4096).for_each(|(s, &l)| {
+            if l == 0 {
+                *s = false;
+            }
+        });
     }
+    w.bodies.had_sealed = any_sealed;
     let _ = n;
     w.label = label;
     w.bodies.regions = regions;
 }
 
 /// Gravity and gas pressure on each body (and drag in liquids).
+/// The open air's push on a body is felt above or below one atmosphere by
+/// more than this (atm): a body's own wake (the gas it shoves aside, not
+/// yet spread) is no push on it.
+fn open_band() -> f32 {
+    0.05
+}
+
+/// The open air's pressure against a body's face at gas cell j: the mean
+/// over j and the open gas cells around it (a jet or blast is broad; a
+/// one-cell spike of gas a body just shoved aside is its own wake).
+fn open_p(w: &World, j: usize) -> f32 {
+    let (x, y) = ((j % w.w) as i32, (j / w.w) as i32);
+    let (mut s, mut n) = (0.0f32, 0.0f32);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (xx, yy) = (x + dx, y + dy);
+            if xx < 0 || yy < 0 || xx >= w.w as i32 || yy >= w.h as i32 {
+                continue;
+            }
+            let k = yy as usize * w.w + xx as usize;
+            if w.body[k] == 0 && !w.sealed[k] && w.gd[k] >= 0.0 && mat::gas_open(w.mat[k]) {
+                s += w.pr[k];
+                n += 1.0;
+            }
+        }
+    }
+    if n > 0.0 { s / n } else { w.pr[j] }
+}
+
 fn forces(w: &mut World) {
     let mut list = std::mem::take(&mut w.bodies.list);
     for b in list.iter_mut() {
@@ -959,17 +995,31 @@ fn forces(w: &mut World) {
                     continue;
                 }
                 // The gas pushes on this face, into the body: a sealed
-                // space's push is worked out as the body moves (solve).
-                if !w.sealed[j] || w.label.len() != w.mat.len() {
-                    continue;
-                }
-                let lab = w.label[j];
+                // space's push is worked out as the body moves (solve);
+                // the open air's (a jet's, a blast's) from its pressure
+                // now (above or below the atmosphere's all round).
                 let a = v2(-dx as f32, -dy as f32).mul(FACE);
                 let at = v2(
                     x as f32 + 0.5 + dx as f32 * 0.5,
                     y as f32 + 0.5 + dy as f32 * 0.5,
                 );
                 let m = at.sub(b.pos).mul(DX).cross(a);
+                if !w.sealed[j] || w.label.len() != w.mat.len() {
+                    // Less the push of the face's own motion on the air (a
+                    // pressure wave of γ·u/c: slowed sound makes the air
+                    // far stiffer against a body than real air is).
+                    let r = at.sub(b.pos);
+                    let un = (b.vel.x - b.omega * r.y) * dx as f32 + (b.vel.y + b.omega * r.x) * dy as f32;
+                    let band = open_band() + 1.5 * 1.4 * un.abs() / crate::air::SOUND;
+                    let d = (open_p(w, j) - 1.0).clamp(-1.0, 50.0);
+                    let g = (d.abs() - band).max(0.0).copysign(d) * ATM;
+                    if g != 0.0 {
+                        b.force = b.force.add(a.mul(g));
+                        b.torque += m * g;
+                    }
+                    continue;
+                }
+                let lab = w.label[j];
                 match b.gas.iter_mut().find(|g| g.0 == lab) {
                     Some(g) => {
                         g.1 = g.1.add(a);
@@ -1687,6 +1737,7 @@ fn open_dir(
 /// no such room (water shut in under a piston) the body stops where it
 /// last had room.
 fn restamp(w: &mut World, from: &[(V2, f32)]) {
+    w.bodies.shoved.clear();
     // Lift.
     let mut vacated: Vec<usize> = Vec::new();
     let list = std::mem::take(&mut w.bodies.list);
@@ -1714,7 +1765,6 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
                 w.u[i] = 0.0;
                 w.v[i] = 0.0;
                 w.gd[i] = 0.0;
-                w.open_prev[i] = false;
                 vacated.push(i);
             }
         }
@@ -1771,13 +1821,12 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
                 }
                 // The gas here is squeezed into a neighbour (warming as
                 // it's squeezed: see `adiabatic`).
-                if w.open_prev[i]
+                if w.gd[i] > 0.0
                     && let Some(j) = gas_dest(w, i, tick)
                 {
-                    w.gd[j] += w.gd[i];
+                    squeeze(w, i, j);
                 }
                 w.gd[i] = 0.0;
-                w.open_prev[i] = false;
                 if s < n {
                     // Passed over: filled in again behind it below.
                     vacated.push(i);
@@ -1808,10 +1857,11 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
                     None => w.clear_cell(i),
                 }
             }
-            if w.open_prev[i]
+            if w.gd[i] > 0.0
+                && gas_open(w.mat[i])
                 && let Some(j) = gas_dest(w, i, tick)
             {
-                w.gd[j] += w.gd[i];
+                squeeze(w, i, j);
             }
             let c = &b.cells[k];
             w.mat[i] = c.mat;
@@ -1819,8 +1869,7 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
             w.latent[i] = c.latent;
             w.fuel[i] = c.fuel;
             w.aux[i] = c.aux;
-            w.gd[i] = 0.0;
-            w.open_prev[i] = false;
+            w.gd[i] = -1.0;
             w.body[i] = b.id;
             b.stamped.push((i as u32, k as u32));
         }
@@ -1831,6 +1880,17 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
     // (In from the gas beside it, row by row: a body that moved several
     // cells leaves a band, all of it part of the space it opened onto.)
     let mut todo: Vec<usize> = vacated.into_iter().filter(|&i| w.body[i] == 0 && mat::gas_open(w.mat[i])).collect();
+    // (Marked until filled in.)
+    w.seen_tick = w.seen_tick.wrapping_add(1).max(1);
+    if w.seen_tick == 1 {
+        w.seen.fill(0);
+    }
+    let vt = w.seen_tick;
+    for &i in &todo {
+        w.seen[i] = vt;
+    }
+    let vac_mark = |w: &World, j: usize| w.seen[j] == vt;
+    let mut refilled: Vec<usize> = Vec::new();
     for _ in 0..24 {
         let before = todo.len();
         let mut later = Vec::new();
@@ -1840,7 +1900,8 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 if let Some(j) = w.nb(x, y, dx, dy)
                     && w.body[j] == 0
-                    && w.open_prev[j]
+                    && w.gd[j] >= 0.0
+                    && !vac_mark(w, j)
                     && mat::gas_open(w.mat[j])
                 {
                     s += w.gt[j];
@@ -1856,9 +1917,14 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
             if w.mat[i] == EMPTY {
                 w.t[i] = w.gt[i];
             }
-            w.open_prev[i] = true;
+            w.seen[i] = 0;
             w.sealed[i] = w.sealed[j];
             w.pr[i] = w.pr[j];
+            if !w.sealed[j] {
+                // Open to the room: the air around fills it at once.
+                w.gd[i] = w.pr[j] * w.settings.ambient / w.t_gas_or_vapour(i).max(1.0);
+                refilled.push(i);
+            }
         }
         todo = later;
         if todo.is_empty() || todo.len() == before {
@@ -1871,9 +1937,72 @@ fn restamp(w: &mut World, from: &[(V2, f32)]) {
         if w.mat[i] == EMPTY {
             w.t[i] = w.gt[i];
         }
-        w.open_prev[i] = false;
+        w.gd[i] = -1.0;
     }
+    // In the open air, the gas a body shoved aside goes round it into the
+    // room it left (as real air does, sound being so much faster than any
+    // body): taken back from where it was shoved, as far as there is room
+    // behind. (Slowed sound would otherwise pile it up ahead of the body,
+    // and the body would plough into its own bow wave.)
+    let shoved = std::mem::take(&mut w.bodies.shoved);
+    let have: f32 = shoved.iter().map(|s| s.1).sum();
+    let want: f32 = refilled.iter().map(|&i| w.gd[i]).sum();
+    if have > 0.0 && want > 0.0 {
+        let m = have.min(want);
+        let (kh, kw) = (m / have, m / want);
+        let amb = w.settings.ambient;
+        for &(j, g, t0) in &shoved {
+            let j = j as usize;
+            if w.gd[j] <= 0.0 {
+                continue;
+            }
+            let gj = (w.gd[j] - g * kh).max(0.0);
+            let t1 = w.t_gas_or_vapour(j);
+            set_gas_t(w, j, t1 + (t0 - t1) * kh);
+            w.gd[j] = gj;
+            w.pr[j] = gj * w.t_gas_or_vapour(j).max(1.0) / amb;
+        }
+        for &i in &refilled {
+            w.gd[i] *= kw;
+            w.pr[i] = w.gd[i] * w.t_gas_or_vapour(i).max(1.0) / amb;
+        }
+    }
+    w.bodies.shoved = shoved;
     w.bodies.list = list;
+}
+
+/// The gas in cell i pushed into cell j: squeezed in with j's, both warm
+/// as they are packed tighter (T ∝ ρ^(γ−1)), and the pressure up.
+fn squeeze(w: &mut World, i: usize, j: usize) {
+    let (gi, gj) = (w.gd[i].max(0.0), w.gd[j].max(0.0));
+    let g = gi + gj;
+    if !w.sealed[j] && gi > 0.0 {
+        let t0 = w.t_gas_or_vapour(j);
+        w.bodies.shoved.push((j as u32, gi, t0));
+    }
+    // (In a sealed space the warming is the whole space's: `pressure`.)
+    if g > 0.0 && !w.sealed[j] && w.settings.gas_heat {
+        let ti = w.t_gas_or_vapour(i).max(1.0);
+        let tj = w.t_gas_or_vapour(j).max(1.0);
+        let pk = crate::air::pow_k;
+        let t = (gi * ti * pk(g) / pk(gi.max(1e-4)) + gj * tj * pk(g) / pk(gj.max(1e-4))) / g;
+        set_gas_t(w, j, t);
+    }
+    w.gd[j] = g;
+    w.pr[j] = g * w.t_gas_or_vapour(j).max(1.0) / w.settings.ambient;
+}
+
+/// A cell's gas temperature (a vapour's is its own; empty space's matter
+/// is its gas).
+fn set_gas_t(w: &mut World, i: usize, t: f32) {
+    if mat::get(w.mat[i]).kind == Kind::Gas {
+        w.t[i] = t;
+    } else {
+        w.gt[i] = t;
+        if w.mat[i] == EMPTY {
+            w.t[i] = t;
+        }
+    }
 }
 
 /// A fresh mark for the cells a body is about to cover.
@@ -2017,7 +2146,7 @@ fn gas_dest(w: &World, i: usize, tick: u32) -> Option<usize> {
                 if same
                     && w.body[j] == 0
                     && w.claim[j] != tick
-                    && w.open_prev[j]
+                    && w.gd[j] >= 0.0
                     && gas_open(w.mat[j])
                 {
                     let d = dx * dx + dy * dy;

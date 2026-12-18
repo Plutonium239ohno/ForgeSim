@@ -36,6 +36,11 @@ fn speed(w: &World, i: usize) -> f32 {
     (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt()
 }
 
+#[inline]
+fn gas_amount(gd: &[f32], i: usize) -> f32 {
+    gd[i].clamp(0.05, 50.0)
+}
+
 /// Materials that hold gas inside them (vapours, fans, turbines) trade
 /// heat with it.
 #[inline]
@@ -60,7 +65,7 @@ pub fn conduct(w: &mut World, dt: f32) {
             for x in 0..width {
                 let i = y * width + x;
                 if wr.mat[i] == EMPTY {
-                    cr[x] = cg;
+                    cr[x] = cg * wr.gas_amount(i);
                     kr[x] = 0.0;
                 } else {
                     cr[x] = wr.cap(i);
@@ -85,9 +90,12 @@ pub fn conduct(w: &mut World, dt: f32) {
                 let (mut e, mut g) = (0.0, 0.0);
                 let mi = wr.mat[i];
                 let empty_i = mi == EMPTY;
-                let (ti, ci, ki) = if empty_i { (wr.gt[i], cg, 0.0) } else { (wr.t[i], cap[i], cond[i]) };
+                // The gas in it (or beside it): its heat capacity goes as
+                // how much of it there is.
+                let cgi = cg * wr.gas_amount(i);
+                let (ti, ci, ki) = if empty_i { (wr.gt[i], cgi, 0.0) } else { (wr.t[i], cap[i], cond[i]) };
                 if gas_on && holds_gas(mi) {
-                    let q = flow(4.0 * h_conv(speed(wr, i)) * FACE, dt, ti, wr.gt[i], ci, cg);
+                    let q = flow(4.0 * h_conv(speed(wr, i)) * FACE, dt, ti, wr.gt[i], ci, cgi);
                     e -= q;
                     g += q;
                 }
@@ -104,17 +112,17 @@ pub fn conduct(w: &mut World, dt: f32) {
                         (true, true) => {
                             if gas_on {
                                 // Gas to gas: conduction plus small-scale mixing.
-                                g -= flow(kg * DX * 4.0, dt, ti, wr.gt[j], cg, cg);
+                                g -= flow(kg * DX * 4.0, dt, ti, wr.gt[j], cgi, cap[j]);
                             }
                         }
                         (false, true) => {
                             if gas_on {
-                                e -= flow(h_conv(speed(wr, j)) * FACE, dt, ti, wr.gt[j], ci, cg);
+                                e -= flow(h_conv(speed(wr, j)) * FACE, dt, ti, wr.gt[j], ci, cap[j]);
                             }
                         }
                         (true, false) => {
                             if gas_on {
-                                g -= flow(h_conv(speed(wr, i)) * FACE, dt, ti, wr.t[j], cg, cap[j]);
+                                g -= flow(h_conv(speed(wr, i)) * FACE, dt, ti, wr.t[j], cgi, cap[j]);
                             }
                         }
                     }
@@ -126,7 +134,7 @@ pub fn conduct(w: &mut World, dt: f32) {
     }
     // Apply (in parallel; each cell only its own).
     {
-        let (mats, de, dg, cap) = (&w.mat, &de, &dg, &cap);
+        let (mats, de, dg, cap, gd) = (&w.mat, &de, &dg, &cap, &w.gd);
         w.t.par_chunks_mut(width).zip(w.gt.par_chunks_mut(width)).enumerate().for_each(|(y, (tr, gr))| {
             for x in 0..width {
                 let i = y * width + x;
@@ -135,10 +143,10 @@ pub fn conduct(w: &mut World, dt: f32) {
                         tr[x] = (tr[x] + de[i] / cap[i]).max(1.0);
                     }
                     if gas_on && dg[i] != 0.0 {
-                        gr[x] = (gr[x] + dg[i] / cg).max(1.0);
+                        gr[x] = (gr[x] + dg[i] / (cg * gas_amount(gd, i))).max(1.0);
                     }
                 } else if gas_on && (de[i] != 0.0 || dg[i] != 0.0) {
-                    gr[x] = (gr[x] + (de[i] + dg[i]) / cg).max(1.0);
+                    gr[x] = (gr[x] + (de[i] + dg[i]) / cap[i]).max(1.0);
                 }
             }
         });
@@ -284,6 +292,9 @@ pub fn phases(w: &mut World) {
                 w.t[i] = down.t;
                 if -w.latent[i] >= down.latent * mass {
                     let extra = -w.latent[i] - down.latent * mass;
+                    if x.kind == Kind::Gas && !mat::gas_open(down.to) {
+                        w.vapour_condensed(i);
+                    }
                     w.mat[i] = down.to;
                     w.latent[i] = 0.0;
                     crate::chem::changed(w, i, m);

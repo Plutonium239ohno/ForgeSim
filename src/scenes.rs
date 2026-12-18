@@ -248,7 +248,7 @@ pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
     let ph = 12i32;
     let top_tdc = pin_tdc - ph / 2; // piston top at the top of its stroke
     let top_bdc = pin_bdc - ph / 2;
-    let head = top_tdc - 6; // chamber roof
+    let head = top_tdc - 10; // chamber roof
     let (xl, xr) = (cx - bore / 2, cx + bore / 2); // bore x0..x1
     let wall_end = pin_bdc + ph / 2 + 1;
     // Cylinder walls and head.

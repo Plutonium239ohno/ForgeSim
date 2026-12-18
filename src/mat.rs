@@ -394,6 +394,29 @@ pub const MERCURY: Mat = metal_molten(13);
 
 pub static MATERIALS: LazyLock<Vec<Material>> = LazyLock::new(build);
 
+/// What the hot loops need of each material, in a table indexed by the
+/// material (no bounds check, one cache line or two).
+#[derive(Clone, Copy)]
+pub struct Lite {
+    pub kind: Kind,
+    /// Gas can be in it (empty space, vapour, a powder's gaps, a fan...).
+    pub open: bool,
+}
+
+static LITE: LazyLock<[Lite; 256]> = LazyLock::new(|| {
+    let mut t = [Lite { kind: Kind::Solid, open: false }; 256];
+    for (i, m) in MATERIALS.iter().enumerate().take(256) {
+        t[i] = Lite { kind: m.kind, open: m.gas_open || matches!(m.kind, Kind::Empty | Kind::Gas | Kind::Powder) };
+    }
+    t
+});
+
+/// The table of `Lite`s (fetch it once outside a loop).
+#[inline]
+pub fn lite() -> &'static [Lite; 256] {
+    &LITE
+}
+
 fn build() -> Vec<Material> {
     use Group as G;
     use Kind as K;

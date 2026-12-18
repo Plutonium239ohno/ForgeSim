@@ -185,6 +185,18 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
     if !(w.t[i] >= b.ignite || (w.t[i] >= b.flash && near)) {
         return false;
     }
+    // A vapour hot enough to light itself takes a while to (ignition
+    // delay: a few tenths of a second just past its autoignition point,
+    // milliseconds well beyond): a quick squeeze in a cylinder needn't
+    // set the charge off before the spark does, but hold it hot and it
+    // knocks.
+    if x.kind == Kind::Gas && !(near && w.t[i] >= b.flash) {
+        let real_dt = k.dt / w.settings.heat_speed.max(1.0);
+        let delay = IGNITION_DELAY * (-(w.t[i] - b.ignite) / IGNITION_EFOLD).exp();
+        if !w.rng.chance((real_dt / delay).min(1.0)) {
+            return false;
+        }
+    }
     let Ctx { gas_on, cg, o2_cell, gas_mass, amb_o2, dt } = *k;
     // A vapour cell holds a cell of gas, not of liquid: it burns
     // like a gas, all at once where the flame meets it (a premixed
@@ -237,7 +249,8 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
         }
         any_air = true;
         // Gaps in a powder hold less air than an open cell.
-        let room_o2 = if flame { o2_cell } else { o2_cell * PORES };
+        // (Squeezed gas holds more oxygen, hot thin gas less.)
+        let room_o2 = if flame { o2_cell } else { o2_cell * PORES } * w.gas_amount(j);
         let want = b.rate * RATE_PER_FACE * f * dt * if flame { 1.0 } else { 0.5 };
         let avail = w.o2[j] * room_o2;
         // Burning stalls as the fuel nears the flame temperature
@@ -245,7 +258,7 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
         let cap = flame_limit(amb_o2.max(w.o2[j]));
         // The gas the flame heats: open space beside it, or the
         // air in the gaps of the bed (less of it).
-        let cgj = if flame { cg } else { cg * PORES };
+        let cgj = if flame { cg } else { cg * PORES } * w.gas_amount(j);
         let mut room_heat = ((cap - w.t[i]) * ci).max(0.0);
         if gas_on {
             room_heat += ((cap - w.gt[j]) * cgj).max(0.0);
@@ -305,6 +318,11 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
     }
     false
 }
+
+/// Ignition delay of a fuel vapour at its autoignition temperature (s),
+/// and the warming over that which cuts it e-fold (K).
+const IGNITION_DELAY: f32 = 0.3;
+const IGNITION_EFOLD: f32 = 80.0;
 
 /// Gas this hot lights fuel vapour near it (a flame is ~2000 K; burnt gas
 /// let out of a cylinder is well under this).

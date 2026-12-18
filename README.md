@@ -11,6 +11,15 @@ its own temperature, or the gas of the world's atmosphere.
 - **The atmosphere**: air, oxygen, nitrogen, argon, CO₂ or vacuum. The gas
   flows: hot gas rises, chimneys draw, and air seeps through the gaps of
   powders (Darcy flow), so a fire breathes through its bed.
+- **Pressure**: the gas is compressible. Each cell holds an amount of gas,
+  and its pressure follows from that and its temperature (P ∝ ρT). Heat a
+  closed vessel and its pressure climbs; a burning chamber with a nozzle
+  throws a jet that pushes what it hits; a blast pushes outward, and gas
+  warms as it is squeezed and cools as it expands. Gas mass is conserved
+  exactly. The speed of sound is slowed to 1 m/s (200 cells/s) so that
+  each step's pressure solve converges; what drag and the speed limit take
+  from the flow goes back into the gas as heat. A pressure view (V) shows
+  it: warm above one atmosphere, blue below.
 - **Fire** you can paint to light things (it needs oxygen too). Fuels
   catch from a flame at their flash point (gasoline from room
   temperature), or by themselves when hot enough.
@@ -82,8 +91,12 @@ its own temperature, or the gas of the world's atmosphere.
   two-stroke alcohol engine built from these: a fan blows fuel and air in
   through the ports, the flywheel's cam passes a contact near the top of
   the stroke, wired to the spark plug in the head, and the piston drives
-  the crank through a rod on parts layer 1 (the flywheel is on layer 2). It runs on
-  its own at about 200–280 rpm; without fuel it coasts to a stop.
+  the crank through a rod on parts layer 1 (the flywheel is on layer 2).
+  With real compression it starts and runs at 150–300 rpm for a few seconds,
+  then misfires: it needs re-tuning. (In the open air, gas an object shoves
+  aside flows round it into the space it leaves, as real air does. An
+  opened port lets a sealed space down to one atmosphere at once, since real
+  sound would empty it in about a millisecond.)
 
 ## Using it
 
@@ -92,8 +105,8 @@ right mouse erases (or draws the material you right-clicked in a list).
 Shift+drag draws a line, Ctrl+drag a box, Ctrl+Shift+click flood fills,
 and a line close to a multiple of 45° snaps to it (a nearly square box to a square); hold Alt to snap always.
 Middle click or Alt+click picks up the material under the mouse. Tab
-switches the brush between circle, square and triangle (it sits on the cell under the mouse, and its outline follows the cells it covers); scroll or [ ]
-resizes it (Shift+scroll: width only, Ctrl+scroll: height only). Ctrl+C or
+switches the brush between circle, square and triangle (it sits on the cell under the mouse, and its outline follows the cells it covers); Ctrl+scroll or [ ]
+resizes it (Shift+scroll: width only, Alt+scroll: height only). Ctrl+C or
 Ctrl+X with nothing selected lets you drag a box to copy or cut; Ctrl+V
 pastes (click to place, R turns, Shift+R and Ctrl+Shift+R mirror,
 right-click cancels). S picks a region to move, turn, delete or make move.
@@ -131,6 +144,14 @@ selection takes its wires along (a copy wired to something outside it is
 wired to the same thing). The Signals scene
 shows each kind.
 
+The scroll wheel zooms the view in and out about the cursor, down to the
+whole world and up to 40 px a cell; a middle-drag moves it, and Home shows
+the whole world again. D measures: drag a line for its length (cells, and
+mm or cm), angle and Δx/Δy, Ctrl+drag a box for its size and area (Shift:
+15° steps; right-click clears). It starts fullscreen (F11 toggles it).
+Moving objects are drawn between steps, so they move smoothly whatever
+the frame rate.
+
 Z opens a zoom window (click to lock it, then draw inside it). Everything
 else is in the menu on **Esc**: world settings (gravity, edges,
 atmosphere, ambient temperature), scenes, saves, drawing and display
@@ -149,8 +170,10 @@ Saves go to `~/.local/share/forge-sim/saves`.
 | Ctrl+Shift+click | flood fill | S | select |
 | Middle / Alt+click | pick up a material | Ctrl+S | save |
 | Tab | circle, square, triangle brush | Delete | clear (or delete the selection) |
-| Scroll, [ ] | brush size (Alt+[ ]: by one) | G E A | gravity, edges, atmosphere |
-| Shift / Ctrl+scroll | brush width / height | V | view: plain, heat, O₂, flow |
+| Scroll, middle-drag | zoom, move the view | Home | whole world in view |
+| Ctrl+scroll, [ ] | brush size (Alt+[ ]: by one) | G E A | gravity, edges, atmosphere |
+| Shift / Alt+scroll | brush width / height | V | view: plain, heat, O₂, flow, pressure |
+| D | measure (Ctrl: a box) | F11 | fullscreen |
 | L, Shift+L | next / previous layer | U | °C or K |
 | Space / F | pause / one step | O | paint over things |
 | - = | slower / faster | F3 | frame rate |

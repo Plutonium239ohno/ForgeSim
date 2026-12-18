@@ -122,6 +122,10 @@ impl Atmosphere {
 /// come out right in heat time.
 pub const GAS_PER_HEAT_SPEED: f32 = 4.0;
 
+/// Cells' worth of gas a cell of vapour (steam, fuel vapour) is born as:
+/// boiling in a closed vessel raises the pressure, condensing lets it fall.
+pub const VAPOUR_GAS: f32 = 3.0;
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub gravity: Gravity,
@@ -184,21 +188,17 @@ pub struct World {
     /// Gas velocity (cells/s).
     pub u: Vec<f32>,
     pub v: Vec<f32>,
-    pub p: Vec<f32>,
     pub(crate) scratch: Vec<f32>,
     pub(crate) scratch2: Vec<f32>,
     pub(crate) scratch3: Vec<f32>,
     /// Pressure solve: face weights and inverse totals per cell.
-    pub(crate) coef: Vec<[f32; 4]>,
-    pub(crate) inv: Vec<f32>,
-    pub(crate) div: Vec<f32>,
     pub(crate) de: Vec<f32>,
     pub(crate) open_mask: Vec<bool>,
     pub(crate) nb_buf: Vec<u8>,
-    /// How readily oxygen gets through each cell (air step).
-    pub(crate) perm: Vec<f32>,
+    /// The air step's working buffers.
+    pub(crate) airb: crate::air::Bufs,
     /// Air tiles awake last step (the air sleeps where it's still).
-    pub(crate) air_awake: Vec<bool>,
+    pub air_awake: Vec<bool>,
     // ---- Moving solid objects ----
     /// Which body each cell belongs to (0: none).
     pub body: Vec<u16>,
@@ -207,12 +207,12 @@ pub struct World {
     pub layers: Vec<Layer>,
     /// The layer painting goes to (0: the world).
     pub edit: u8,
-    /// Gas pressure (atm) and amount of gas (cells' worth at ambient) in
-    /// each open cell: sealed spaces hold their own pressure.
+    /// Gas pressure (atm) and amount of gas (cells' worth at ambient
+    /// temperature and one atmosphere: −1 in a cell with no gas) in each
+    /// cell. The gas travels with the cell's contents; sealed spaces next
+    /// to moving bodies hold an even pressure (bodies::pressure).
     pub pr: Vec<f32>,
     pub gd: Vec<f32>,
-    /// The cell was open to gas last step.
-    pub(crate) open_prev: Vec<bool>,
     /// The cell's gas space was sealed off last step.
     pub sealed: Vec<bool>,
     pub label: Vec<u32>,
@@ -422,17 +422,13 @@ impl World {
             soot: vec![0.0; n],
             u: vec![0.0; n],
             v: vec![0.0; n],
-            p: vec![0.0; n],
             scratch: vec![0.0; n],
             scratch2: vec![0.0; n],
             scratch3: vec![0.0; n],
-            coef: Vec::new(),
-            inv: Vec::new(),
-            div: vec![0.0; n],
             de: vec![0.0; n],
-            open_mask: vec![true; n],
+            open_mask: Vec::new(),
             nb_buf: Vec::new(),
-            perm: Vec::new(),
+            airb: Default::default(),
             air_awake: Vec::new(),
             body: vec![0; n],
             bodies: Default::default(),
@@ -440,7 +436,6 @@ impl World {
             edit: 0,
             pr: vec![1.0; n],
             gd: vec![1.0; n],
-            open_prev: vec![true; n],
             sealed: vec![false; n],
             label: Vec::new(),
             claim: vec![0; n],
@@ -551,7 +546,6 @@ impl World {
         }
         self.u.fill(0.0);
         self.v.fill(0.0);
-        self.p.fill(0.0);
         self.time = s.time;
         self.body.fill(0);
         for &(i, b) in &s.body {
@@ -566,12 +560,7 @@ impl World {
             l.set_cells(c, amb);
         }
         crate::bodies::reindex(self);
-        self.pr.fill(1.0);
-        self.open_prev.fill(true);
-        self.sealed.fill(false);
-        for i in 0..self.gd.len() {
-            self.gd[i] = self.settings.ambient / self.t_gas_or_vapour(i).max(1.0);
-        }
+        self.reset_gas();
         true
     }
 
@@ -749,7 +738,8 @@ impl World {
         247.0 + 75.0 * p * p
     }
 
-    /// Heat capacity of the gas in one cell (J/K); 0 in vacuum.
+    /// Heat capacity of a cell's worth of gas at the ambient temperature
+    /// and one atmosphere (J/K); 0 in vacuum. A cell holds `gd` times that.
     #[inline]
     pub fn gas_capacity(&self) -> f32 {
         let g = self.settings.atmosphere.gas();
@@ -795,6 +785,7 @@ impl World {
         self.o2.swap(a, b);
         self.soot.swap(a, b);
         self.gd.swap(a, b);
+        self.pr.swap(a, b);
     }
 
     /// Put material `m` at cell i at temperature `temp`.
@@ -988,7 +979,6 @@ impl World {
         self.soot.fill(0.0);
         self.u.fill(0.0);
         self.v.fill(0.0);
-        self.p.fill(0.0);
         self.time = 0.0;
         self.lost = 0;
         self.energy_out = 0.0;
@@ -999,10 +989,64 @@ impl World {
         for l in self.layers.iter_mut() {
             l.set_cells(&[], amb);
         }
+        self.reset_gas();
+    }
+
+    /// Vapour at cell i has condensed: its gas is gone, and so is the
+    /// extra it was born with (VAPOUR_GAS cells' worth: it had spread into
+    /// the gas around), taken back from its neighbours. Boiling in a closed
+    /// vessel raises the pressure; condensing there lowers it again.
+    pub fn vapour_condensed(&mut self, i: usize) {
+        let p = self.pr[i].max(0.0);
+        self.gd[i] = -1.0;
+        let (x, y) = (i % self.w, i / self.w);
+        let amb = self.settings.ambient;
+        let mut nb = [0usize; 8];
+        let mut n = 0;
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            if let Some(j) = self.nb(x, y, dx, dy)
+                && self.gd[j] > 0.0
+                && crate::mat::gas_open(self.mat[j])
+            {
+                nb[n] = j;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return;
+        }
+        let share = (VAPOUR_GAS - 1.0) * p / n as f32;
+        for &j in &nb[..n] {
+            let t = self.t_gas_or_vapour(j).max(1.0);
+            let take = (share * amb / t).min(0.7 * self.gd[j]);
+            self.pr[j] *= 1.0 - take / self.gd[j];
+            self.gd[j] -= take;
+        }
+    }
+
+    /// The cell held gas at the last air step.
+    pub fn open_mask_at(&self, i: usize) -> bool {
+        self.open_mask.get(i).copied().unwrap_or(false)
+    }
+
+    /// How much gas cell i holds, for its heat capacity and oxygen
+    /// (cells' worth; kept from 0 so a thin cell stays stable).
+    #[inline]
+    pub fn gas_amount(&self, i: usize) -> f32 {
+        self.gd[i].clamp(0.05, 50.0)
+    }
+
+    /// The gas everywhere back to one atmosphere (its amount worked out
+    /// again from its temperature).
+    pub fn reset_gas(&mut self) {
+        self.open_mask.clear();
+        self.air_awake.clear();
         self.pr.fill(1.0);
-        self.gd.fill(1.0);
-        self.open_prev.fill(true);
         self.sealed.fill(false);
+        for i in 0..self.gd.len() {
+            let t = self.t_gas_or_vapour(i).max(1.0);
+            self.gd[i] = self.settings.ambient / t;
+        }
     }
 
     /// A new atmosphere: the gas is replaced everywhere at the ambient
@@ -1015,6 +1059,7 @@ impl World {
         self.soot.fill(0.0);
         self.u.fill(0.0);
         self.v.fill(0.0);
+        self.reset_gas();
     }
 
     /// Heat held by the materials (J, from 0 K, plus stored latent heat).

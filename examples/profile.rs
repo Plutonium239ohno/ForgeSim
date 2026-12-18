@@ -7,7 +7,11 @@ fn main() {
     let scene: usize = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(8);
     let steps: usize = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(300);
     let mut w = World::new(778, 450, Settings::default(), 1);
-    scenes::load(&mut w, scene);
+    if let Ok(path) = std::env::var("SAVE") {
+        w = save::load(std::path::Path::new(&path), 1).expect("load");
+    } else {
+        scenes::load(&mut w, scene);
+    }
     for _ in 0..60 { w.step(1.0 / 60.0); }
     let names = ["motion", "bodies", "devices", "air", "conduct", "radiate", "fire", "chem", "phases", "hold"];
     let mut t = [0f64; 10];
@@ -32,4 +36,9 @@ fn main() {
     let total = t0.elapsed().as_secs_f64() * 1000.0 / steps as f64;
     for k in 0..10 { println!("{:8} {:6.2} ms", names[k], t[k] * 1000.0 / steps as f64); }
     println!("total    {total:6.2} ms/step");
+    for (k, nme) in ["refresh", "advect", "setup", "solve", "apply", "fixmass"].iter().enumerate() {
+        println!("  air {nme:8} {:6.2}", air::TIMES[k].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / (steps + 60) as f64);
+    }
+    let awake = w.air_awake.iter().filter(|&&a| a).count();
+    println!("awake tiles {awake}/{}", w.air_awake.len());
 }

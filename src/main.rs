@@ -29,6 +29,7 @@ fn conf() -> Conf {
         window_width: 1600,
         window_height: 900,
         window_resizable: true,
+        fullscreen: std::env::var("FORGE_WINDOWED").is_err(),
         high_dpi: false,
         // Multisampling: smooth edges on the icons and shapes.
         sample_count: 4,
@@ -110,8 +111,9 @@ impl Zoom {
         Rect::new(self.center.x - s / 2.0, self.center.y - s / 2.0, s, s)
     }
     /// The window, on the side away from the source.
-    fn dst(&self, view_w: f32) -> Rect {
-        let x = if self.center.x < view_w * 0.5 { view_w - self.size - 10.0 } else { 10.0 };
+    /// (`cx`: the source's centre on screen.)
+    fn dst(&self, cx: f32, view_w: f32) -> Rect {
+        let x = if cx < view_w * 0.5 { view_w - self.size - 10.0 } else { 10.0 };
         Rect::new(x.max(0.0), 10.0, self.size, self.size)
     }
     fn clamp(&mut self, w: f32, h: f32) {
@@ -125,6 +127,90 @@ impl Zoom {
         cam.zoom.y = -cam.zoom.y;
         cam.viewport = Some((dst.x as i32, (screen_height() - dst.y - dst.h) as i32, dst.w as i32, dst.h as i32));
         cam
+    }
+}
+
+/// Screen px to a cell, zoomed all the way in.
+const MAX_PX: f32 = 40.0;
+
+/// The main view's camera: the part of the world (in main-view px,
+/// CELL_PX to a cell) that fills the view. The scroll wheel zooms it about
+/// the cursor, a middle-drag pans it; zoomed out, the whole world is in
+/// view, and no further.
+struct Cam {
+    zoom: f32,
+    center: Vec2,
+}
+
+impl Cam {
+    /// The view on screen (left of the panel).
+    fn view() -> Rect {
+        Rect::new(0.0, 0.0, (screen_width() - ui::PANEL_W).max(1.0), screen_height().max(1.0))
+    }
+    /// The zoom that just fits the whole world in view.
+    fn fit(dest: Rect) -> f32 {
+        let v = Self::view();
+        (v.w / dest.w).min(v.h / dest.h)
+    }
+    fn src(&self) -> Rect {
+        let s = Self::view().size() / self.zoom;
+        Rect::new(self.center.x - s.x / 2.0, self.center.y - s.y / 2.0, s.x, s.y)
+    }
+    fn clamp(&mut self, dest: Rect) {
+        let lo = Self::fit(dest).min(MAX_PX / CELL_PX);
+        self.zoom = self.zoom.clamp(lo, MAX_PX / CELL_PX);
+        let s = self.src().size();
+        // (Smaller than the view across: centred.)
+        let axis = |c: f32, s: f32, d: f32| if s >= d { d / 2.0 } else { c.clamp(s / 2.0, d - s / 2.0) };
+        self.center = vec2(axis(self.center.x, s.x, dest.w), axis(self.center.y, s.y, dest.h));
+    }
+    /// Screen → main-view px.
+    fn to_px(&self, m: Vec2) -> Vec2 {
+        self.src().point() + m / self.zoom
+    }
+    /// Main-view px → screen.
+    fn to_screen(&self, p: Vec2) -> Vec2 {
+        (p - self.src().point()) * self.zoom
+    }
+    /// Zoom by `k` keeping the main-view point under screen point `at` there.
+    fn zoom_at(&mut self, k: f32, at: Vec2, dest: Rect) {
+        let p = self.to_px(at);
+        let lo = Self::fit(dest).min(MAX_PX / CELL_PX);
+        self.zoom = (self.zoom * k).clamp(lo, MAX_PX / CELL_PX);
+        self.center += p - self.to_px(at);
+        self.clamp(dest);
+    }
+    fn camera(&self) -> Camera2D {
+        let mut cam = Camera2D::from_display_rect(self.src());
+        cam.zoom.y = -cam.zoom.y;
+        let v = Self::view();
+        cam.viewport = Some((0, (screen_height() - v.h) as i32, v.w as i32, v.h as i32));
+        cam
+    }
+}
+
+/// A measurement: from a to b (cells), a box if `area`.
+#[derive(Clone, Copy)]
+struct Ruler {
+    a: Vec2,
+    b: Vec2,
+    area: bool,
+}
+
+/// What a measurement says.
+fn ruler_text(r: Ruler) -> String {
+    let d = r.b - r.a;
+    let mm = |c: f32| {
+        let v = c * forge_sim::mat::DX * 1000.0;
+        if v.abs() >= 1000.0 { format!("{:.2} m", v / 1000.0) } else if v.abs() >= 100.0 { format!("{:.1} cm", v / 10.0) } else { format!("{v:.0} mm") }
+    };
+    if r.area {
+        let (w, h) = (d.x.abs(), d.y.abs());
+        format!("{w:.0} × {h:.0} cells  ({} × {})  ·  {:.0} cells²", mm(w), mm(h), w * h)
+    } else {
+        let len = d.length();
+        let deg = (-d.y).atan2(d.x).to_degrees().rem_euclid(360.0);
+        format!("{len:.1} cells  ({})  ·  {deg:.0}°  ·  Δx {:.0}  Δy {:.0}", mm(len), d.x, -d.y)
     }
 }
 
@@ -469,7 +555,8 @@ async fn main() {
     let mut settings = Settings::default();
     // Dev automation: FORGE_ATMO=air|oxygen|nitrogen|argon|co2|vacuum,
     // FORGE_GRAVITY=vertical|radial|off, FORGE_EDGES=void|solid|wrap,
-    // FORGE_SCENE=<k>, FORGE_OPEN=world|scenes, FORGE_VIEW=heat|oxygen|flow,
+    // FORGE_SCENE=<k>, FORGE_OPEN=world|scenes,
+    // FORGE_VIEW=heat|oxygen|flow|pressure, FORGE_WINDOWED (not fullscreen),
     // FORGE_GROUP=<k>, FORGE_MAT=<id>, FORGE_AXLES (axle tool),
     // FORGE_SHOT=<png> saves frame
     // FORGE_FRAMES (240) and exits.
@@ -500,6 +587,12 @@ async fn main() {
     let (cw, ch) = world_size();
     let mut w = World::new(cw, ch, settings, seed);
     scenes::load(&mut w, env("FORGE_SCENE").and_then(|s| s.parse().ok()).unwrap_or(1));
+    // Dev: FORGE_LOAD=<path> opens a save (read only).
+    if let Some(p) = env("FORGE_LOAD")
+        && let Ok(v) = save::load(std::path::Path::new(&p), seed)
+    {
+        w = v;
+    }
     let mut canvas = Canvas::new(w.w, w.h);
     let mut gui = Gui::new();
     gui.size = 13.0;
@@ -536,6 +629,7 @@ async fn main() {
         Some("heat") => app.view = View::Heat,
         Some("oxygen") => app.view = View::Oxygen,
         Some("flow") => app.view = View::Flow,
+        Some("pressure") => app.view = View::Pressure,
         _ => {}
     }
     let auto_shot = env("FORGE_SHOT");
@@ -554,6 +648,16 @@ async fn main() {
     let mut marks: Vec<Arrow> = Vec::new();
     let mut fps = 60.0f32;
     let mut zoom = Zoom { state: ZoomState::Off, center: Vec2::ZERO, factor: 4.0, size: 380.0 };
+    let mut cam = Cam { zoom: 0.0, center: Vec2::ZERO };
+    // A middle-drag: where it started (screen) and the view's centre then;
+    // and whether it has moved enough to be a pan (not a pick).
+    let mut pan: Option<(Vec2, Vec2, bool)> = None;
+    let mut ruler: Option<Ruler> = None;
+    let mut measuring = false;
+    let mut fullscreen = env("FORGE_WINDOWED").is_none();
+    // Each moving object's place before the last step (drawn between it
+    // and where it is now, as far as the next step is due).
+    let mut before: std::collections::HashMap<u16, (bodies::V2, f32)> = Default::default();
     let mut sel = Sel::default();
     // Dev: FORGE_ZOOM=1 locks a zoom window on the middle; FORGE_SELECT=1
     // selects everything (Select tool).
@@ -584,6 +688,40 @@ async fn main() {
 
         let dest = Rect::new(0.0, 0.0, w.w as f32 * CELL_PX, w.h as f32 * CELL_PX);
         let mouse: Vec2 = mouse_position().into();
+        cam.clamp(dest);
+        // ---- The view: scroll zooms (about the cursor), middle-drag pans ----
+        if is_mouse_button_pressed(MouseButton::Middle) && Cam::view().contains(mouse) {
+            pan = Some((mouse, cam.center, false));
+        }
+        if let Some((m0, c0, moved)) = pan.as_mut() {
+            if !*moved && (mouse - *m0).length() > 4.0 {
+                *moved = true;
+            }
+            if *moved {
+                cam.center = *c0 - (mouse - *m0) / cam.zoom;
+                cam.clamp(dest);
+            }
+        }
+        // (Let go without moving: a middle click, picking up a material.)
+        let pick_click = is_mouse_button_released(MouseButton::Middle) && pan.is_some_and(|p| !p.2);
+        if !is_mouse_button_down(MouseButton::Middle) {
+            pan = None;
+        }
+        // Dev: FORGE_CAMZOOM=k zooms k times about the view's middle;
+        // FORGE_RULER=x0,y0,x1[,y1][,box] puts down a measurement (cells).
+        if frame == 3 {
+            if let Some(k) = env("FORGE_CAMZOOM").and_then(|s| s.parse::<f32>().ok()) {
+                cam.zoom_at(k, Cam::view().center(), dest);
+            }
+            if let Some(v) = env("FORGE_RULER") {
+                let n: Vec<f32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+                if n.len() >= 4 {
+                    measuring = true;
+                    ruler = Some(Ruler { a: vec2(n[0], n[1]), b: vec2(n[2], n[3]), area: v.ends_with("box") });
+                }
+            }
+        }
+        let vmouse = cam.to_px(mouse);
         gui.begin();
         let over_ui = ui::blocks(&app, mouse);
         if dev_zoom {
@@ -596,10 +734,10 @@ async fn main() {
         }
         // ---- Zoom: aim, lock, and where the mouse points in the world ----
         if zoom.state == ZoomState::Aiming {
-            zoom.center = mouse;
+            zoom.center = vmouse;
         }
         zoom.clamp(dest.w, dest.h);
-        let zdst = zoom.dst(dest.w);
+        let zdst = zoom.dst(cam.to_screen(zoom.center).x, Cam::view().w);
         let in_window = zoom.state == ZoomState::Locked && zdst.contains(mouse) && !over_ui;
         let mut click_used = false;
         if zoom.state == ZoomState::Aiming && is_mouse_button_pressed(MouseButton::Left) && !over_ui {
@@ -607,12 +745,12 @@ async fn main() {
             click_used = true;
         }
         // The world point under the mouse (in main-view px), and its cell.
-        let pt = if in_window { zoom.src().point() + (mouse - zdst.point()) / zoom.factor } else { mouse };
+        let pt = if in_window { zoom.src().point() + (mouse - zdst.point()) / zoom.factor } else { vmouse };
         let cell = (pt - dest.point()) / CELL_PX;
         // Drawing snaps to the grid: the brush sits on the middle of the
         // cell under the mouse (the mechanics tools keep the exact point).
         let gcell = cell.floor() + Vec2::splat(0.5);
-        let in_world = (in_window || (dest.contains(mouse) && !over_ui && !(zoom.state == ZoomState::Locked && zdst.contains(mouse)))) && zoom.state != ZoomState::Aiming && !click_used;
+        let in_world = (in_window || (Cam::view().contains(mouse) && dest.contains(vmouse) && !over_ui && !(zoom.state == ZoomState::Locked && zdst.contains(mouse)))) && zoom.state != ZoomState::Aiming && !click_used;
         let cell_u = (cell.x.clamp(0.0, w.w as f32 - 1.0) as usize, cell.y.clamp(0.0, w.h as f32 - 1.0) as usize);
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
@@ -635,18 +773,21 @@ async fn main() {
                 0.0 => "Motor: stopped (holds still)".to_string(),
                 _ => format!("Motor: {:.0} rpm {}", (m * 60.0 / std::f32::consts::TAU).abs(), if m > 0.0 { "clockwise" } else { "anticlockwise" }),
             });
-        } else if wheel != 0.0 && in_world && !app.menu {
-            // As in TPT: Shift: across only, Ctrl: up and down only.
+        } else if wheel != 0.0 && in_world && !app.menu && (ctrl || shift || alt) {
+            // The brush: Ctrl: its size; Shift: across only, Alt: up and
+            // down only.
             let grow = |r: f32| {
                 let step = if r < 2.0 { 0.5 } else { (r * 0.1).ceil() };
                 (r + if wheel > 0.0 { step } else { -step }).clamp(0.5, 60.0)
             };
-            if !ctrl {
+            if !alt || ctrl {
                 app.brush = grow(app.brush);
             }
-            if !shift {
+            if !shift || ctrl {
                 app.brush_y = grow(app.brush_y);
             }
+        } else if wheel != 0.0 && !app.menu && Cam::view().contains(mouse) && !over_ui {
+            cam.zoom_at(if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }, mouse, dest);
         }
         let left = is_mouse_button_down(MouseButton::Left);
         let right = is_mouse_button_down(MouseButton::Right);
@@ -908,11 +1049,22 @@ async fn main() {
         // ---- Drawing, as in TPT ----
         // Shift+drag: a line; Ctrl+drag: a box; Ctrl+Shift+click: flood
         // fill; middle click or Alt+click: pick up what's under the mouse.
-        let middle = is_mouse_button_pressed(MouseButton::Middle);
+        let middle = pick_click;
         if in_world && !app.menu && (middle || (alt && is_mouse_button_pressed(MouseButton::Left) && !shift && !ctrl)) {
             let m = w.mat_on(w.edit, w.idx(cell_u.0, cell_u.1));
             let msg = app.sample(m);
             app.say(msg);
+        } else if measuring && in_world && !app.menu {
+            // The ruler: drag from one point to another (Ctrl: a box;
+            // Shift: in steps of 15°); right-click clears it.
+            if is_mouse_button_pressed(MouseButton::Left) {
+                ruler = Some(Ruler { a: gcell, b: gcell, area: ctrl });
+            } else if is_mouse_button_pressed(MouseButton::Right) {
+                ruler = None;
+            }
+            if left && let Some(r) = ruler.as_mut() {
+                r.b = if shift && !r.area { r.a + snap_vec(gcell - r.a, std::f32::consts::PI / 12.0) } else { gcell };
+            }
         } else if pressed && in_world && !selecting && !axles && !wires {
             history.save(&w);
             if right || !heat_mode {
@@ -926,7 +1078,7 @@ async fn main() {
                 }
             }
         }
-        let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles && !wires && !(ctrl && shift) && !(alt && !app.menu);
+        let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles && !wires && !measuring && !(ctrl && shift) && !(alt && !app.menu);
         if painting {
             let from = last_cell.unwrap_or(gcell);
             if heat_mode && !right {
@@ -998,6 +1150,8 @@ async fn main() {
             // (And no more than ~20 ms of them: if the physics is slow, it
             // runs slower rather than the picture stuttering.)
             while step_debt >= 1.0 && n < 3 && (n == 0 || t0.elapsed().as_secs_f32() * 1000.0 + app.step_ms < 22.0) {
+                before.clear();
+                before.extend(w.bodies.list.iter().map(|b| (b.id, (b.pos, b.angle))));
                 w.step(1.0 / 60.0);
                 step_debt -= 1.0;
                 n += 1;
@@ -1016,13 +1170,29 @@ async fn main() {
         // ---- Draw ----
         clear_background(Color::from_rgba(8, 8, 11, 255));
         canvas.paint(&w, app.view);
-        canvas.draw(&w, dest, w.edit);
-        for l in &labels {
-            let tw = gui.text_width(&l.text, 11.0);
-            let (x, y) = ((l.at.x - tw * 0.5 - 3.0).max(0.0), (l.at.y - 17.0).max(0.0));
-            draw_rectangle(x, y, tw + 6.0, 14.0, Color::new(0.0, 0.0, 0.0, 0.6));
-            gui.text(&l.text, x + 3.0, y + 1.0, 11.0, Color::new(1.0, 0.92, 0.5, 1.0));
+        // Moving objects are drawn between where they were before the last
+        // step and where they are, as far on as the next step is due: they
+        // move smoothly however the steps fall among the frames. (Put back
+        // after drawing.)
+        let shown_at = if app.paused { 1.0 } else { step_debt.clamp(0.0, 1.0) };
+        let held = w.bodies.grab.map(|g| g.id);
+        let mut real_poses = Vec::new();
+        for b in w.bodies.list.iter_mut() {
+            real_poses.push((b.pos, b.angle));
+            if Some(b.id) == held {
+                continue;
+            }
+            if let Some(&(p0, a0)) = before.get(&b.id)
+                && b.pos.sub(p0).len() < 60.0
+            {
+                let k = shown_at as f32;
+                b.pos = p0.add(b.pos.sub(p0).mul(k));
+                let da = (b.angle - a0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                b.angle = a0 + da * k;
+            }
         }
+        set_camera(&cam.camera());
+        canvas.draw(&w, dest, w.edit);
         if let Some(f) = &sel.floating
             && sel.ghost.as_ref().is_none_or(|g| g.1 != sel.version)
         {
@@ -1209,7 +1379,48 @@ async fn main() {
                 }
             }
         };
-        overlays(1.0);
+        overlays(1.0 / cam.zoom);
+        // The ruler.
+        if let Some(r) = ruler.filter(|_| measuring) {
+            let (a, b) = (r.a * CELL_PX, r.b * CELL_PX);
+            let c = Color::new(1.0, 0.85, 0.3, 0.95);
+            let px = 1.0 / cam.zoom;
+            if r.area {
+                let rect = Rect::new(a.x.min(b.x), a.y.min(b.y), (b.x - a.x).abs(), (b.y - a.y).abs());
+                draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::new(1.0, 0.85, 0.3, 0.08));
+                draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5 * px, c);
+            } else {
+                draw_line(a.x, a.y, b.x, b.y, 1.5 * px, c);
+                for e in [a, b] {
+                    draw_circle(e.x, e.y, 2.5 * px, c);
+                }
+            }
+        }
+        let zframe = zoom.src();
+        if zoom.state != ZoomState::Off {
+            let frame_col = if zoom.state == ZoomState::Locked { Color::new(1.0, 0.85, 0.3, 0.9) } else { Color::new(1.0, 1.0, 1.0, 0.7) };
+            draw_rectangle_lines(zframe.x, zframe.y, zframe.w, zframe.h, 1.0 / cam.zoom, frame_col);
+        }
+        set_default_camera();
+        for l in &labels {
+            let at = cam.to_screen(l.at);
+            if !Cam::view().contains(at) {
+                continue;
+            }
+            let tw = gui.text_width(&l.text, 11.0);
+            let (x, y) = ((at.x - tw * 0.5 - 3.0).max(0.0), (at.y - 17.0).max(0.0));
+            draw_rectangle(x, y, tw + 6.0, 14.0, Color::new(0.0, 0.0, 0.0, 0.6));
+            gui.text(&l.text, x + 3.0, y + 1.0, 11.0, Color::new(1.0, 0.92, 0.5, 1.0));
+        }
+        if let Some(r) = ruler.filter(|_| measuring) {
+            let t = ruler_text(r);
+            let tw = gui.text_width(&t, 12.0);
+            let at = cam.to_screen(r.b * CELL_PX) + vec2(12.0, 10.0);
+            let v = Cam::view();
+            let (x, y) = (at.x.min(v.w - tw - 10.0).max(0.0), at.y.min(v.h - 22.0).max(0.0));
+            draw_rectangle(x, y, tw + 10.0, 18.0, Color::new(0.0, 0.0, 0.0, 0.7));
+            gui.text(&t, x + 5.0, y + 2.0, 12.0, Color::new(1.0, 0.9, 0.55, 1.0));
+        }
         // The snapped angle, by the cursor.
         let angle_of = |d: Vec2| (-d.y).atan2(d.x).to_degrees().rem_euclid(360.0).round() as i32 % 360;
         let shown = match drag_from {
@@ -1223,14 +1434,12 @@ async fn main() {
             && sel.floating.is_none()
             && sel.active(&app)
         {
-            let r = region_px(rg);
-            gui.text("drag to move · R turn · H mirror · Ctrl+C / X · Del", r.x, (r.y - 16.0).max(0.0), 11.0, Color::new(0.6, 0.8, 1.0, 0.85));
+            let r = cam.to_screen(region_px(rg).point());
+            gui.text("drag to move · R turn · H mirror · Ctrl+C / X · Del", r.x.max(0.0), (r.y - 16.0).max(0.0), 11.0, Color::new(0.6, 0.8, 1.0, 0.85));
         }
         // The zoom window.
         if zoom.state != ZoomState::Off {
-            let src = zoom.src();
             let frame_col = if zoom.state == ZoomState::Locked { Color::new(1.0, 0.85, 0.3, 0.9) } else { Color::new(1.0, 1.0, 1.0, 0.7) };
-            draw_rectangle_lines(src.x, src.y, src.w, src.h, 1.0, frame_col);
             draw_rectangle(zdst.x, zdst.y, zdst.w, zdst.h, Color::from_rgba(8, 8, 11, 255));
             set_camera(&zoom.camera(zdst));
             canvas.draw(&w, dest, w.edit);
@@ -1240,10 +1449,17 @@ async fn main() {
             let hint = if zoom.state == ZoomState::Aiming { "click to lock, scroll to zoom" } else { "Z / Esc to close, scroll to zoom" };
             gui.text(&format!("×{:.1}  {hint}", zoom.factor), zdst.x + 6.0, zdst.y + zdst.h - 18.0, 12.0, frame_col);
         }
+        for (b, &(p, a)) in w.bodies.list.iter_mut().zip(&real_poses) {
+            (b.pos, b.angle) = (p, a);
+        }
+        if measuring && ruler.is_none() {
+            gui.text("Measure: drag (Ctrl: a box, Shift: 15° steps) · D to stop", 10.0, 10.0, 12.0, Color::new(1.0, 0.9, 0.55, 0.9));
+        }
         if let Some((msg, _)) = &app.message {
             let tw = gui.text_width(msg, 13.0);
-            draw_rectangle(10.0, dest.h - 34.0, tw + 16.0, 22.0, Color::new(0.06, 0.065, 0.09, 0.9));
-            gui.text(msg, 18.0, dest.h - 30.0, 13.0, col::TEXT);
+            let vh = Cam::view().h;
+            draw_rectangle(10.0, vh - 34.0, tw + 16.0, 22.0, Color::new(0.06, 0.065, 0.09, 0.9));
+            gui.text(msg, 18.0, vh - 30.0, 13.0, col::TEXT);
         }
         let act = ui::draw(&mut gui, &mut w, &mut app, fps);
         // Hover: what's under the mouse.
@@ -1460,6 +1676,18 @@ async fn main() {
             if is_key_pressed(KeyCode::F3) {
                 app.show_fps = !app.show_fps;
             }
+            if is_key_pressed(KeyCode::D) {
+                measuring = !measuring;
+                ruler = None;
+            }
+            if is_key_pressed(KeyCode::F11) {
+                fullscreen = !fullscreen;
+                set_fullscreen(fullscreen);
+            }
+            if is_key_pressed(KeyCode::Home) {
+                cam.zoom = 0.0;
+                cam.clamp(dest);
+            }
             // [ ]: brush size (Alt: by one cell), as in TPT.
             for (key, up) in [(KeyCode::LeftBracket, false), (KeyCode::RightBracket, true)] {
                 if is_key_pressed(key) {
@@ -1579,7 +1807,9 @@ fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
                 l += &format!(" · smoke {:.0} %", w.soot[i] * 100.0);
             }
             if w.sealed.get(i).copied().unwrap_or(false) {
-                l += &format!(" · sealed, {:.1} atm", w.pr[i]);
+                l += &format!(" · sealed, {:.2} atm", w.pr[i]);
+            } else if (w.pr[i] - 1.0).abs() >= 0.005 {
+                l += &format!(" · {:.2} atm", w.pr[i]);
             }
             l
         }
