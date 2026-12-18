@@ -106,8 +106,25 @@ fn fire_cell(w: &mut World, i: usize, cx: usize, cy: usize, dh: f32) {
         w.mat[i] = EMPTY;
         w.aux[i] = 0;
         if w.gas_active() {
-            w.gt[i] = w.gt[i].max(t);
+            leave_gas(w, i, t, w.gas_capacity());
         }
+    }
+}
+
+/// The gas a cell leaves when what was in it is gone (call before it
+/// goes). A vapour or flame cell's gas was its own, at its temperature;
+/// a liquid's or powder's gas shares out the heat the cell had with it,
+/// by heat capacity. (It was put at the hotter of the two: a burnt-out
+/// fuel cell raised the gas about it to the flame's temperature however
+/// much gas there was, heat from nowhere that the next charge of air
+/// took round the engine and lit the air with.)
+fn leave_gas(w: &mut World, i: usize, t: f32, cg: f32) {
+    let m = w.mat[i];
+    if mat::get(m).kind == Kind::Gas || w.gd[i] < 0.0 {
+        w.gt[i] = t;
+    } else {
+        let (c, cgas) = (w.cap(i), cg * w.gd[i].max(0.05));
+        w.gt[i] = (c * t + cgas * w.gt[i]) / (c + cgas).max(1e-12);
     }
 }
 
@@ -307,10 +324,10 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
         if w.fuel[i] <= 0.0 {
             let t = w.t[i];
             if b.ash == EMPTY || !w.rng.chance(b.ash_chance) {
-                w.mat[i] = EMPTY;
                 if gas_on {
-                    w.gt[i] = w.gt[i].max(t.min(flame_limit(amb_o2)));
+                    leave_gas(w, i, t.min(flame_limit(amb_o2)), k.cg);
                 }
+                w.mat[i] = EMPTY;
             } else {
                 w.set(i, b.ash, t);
             }
@@ -322,8 +339,8 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
     // than lingering half-lit to relight the next fresh charge.
     if gas && gas_on && !any_air && w.fuel[i] < 0.999 {
         let t = w.t[i];
+        leave_gas(w, i, t.min(flame_limit(amb_o2)), k.cg);
         w.mat[i] = EMPTY;
-        w.gt[i] = w.gt[i].max(t.min(flame_limit(amb_o2)));
         w.soot[i] = (w.soot[i] + 0.3).min(1.0);
         return true;
     }

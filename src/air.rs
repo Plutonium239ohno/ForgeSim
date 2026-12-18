@@ -121,6 +121,23 @@ pub fn pow_k(g: f32) -> f32 {
     f32::from_bits(((ei as i32 + 127) as u32) << 23) * p
 }
 
+/// r^(γ−1), the warming of gas squeezed by r (or cooling, r < 1). Exact
+/// enough that squeezing and letting out again cancel: the bit-pattern
+/// `pow_k` taken as a ratio was a few per cent off in its slope, more or
+/// less by where the amount fell between powers of two, so a sound wave
+/// through thin hot gas and dense cool gas warmed one more than it
+/// cooled the other: heat from nowhere, every step.
+#[inline]
+pub fn squeeze_k(r: f32) -> f32 {
+    let x = r - 1.0;
+    if x.abs() < 0.25 {
+        // (1 + x)^0.4, to x⁵ (better than 1e-5 here).
+        1.0 + x * (0.4 + x * (-0.12 + x * (0.064 + x * (-0.0416 + x * 0.029_952))))
+    } else {
+        r.max(1e-6).powf(GAMMA - 1.0)
+    }
+}
+
 /// Side of the tiles the air sleeps in.
 const TILE: usize = 32;
 
@@ -527,6 +544,9 @@ pub fn step(w: &mut World, dt: f32) {
     b.fit(width, h);
     let mut clock = std::time::Instant::now();
     let (spans, edge) = refresh_open(w, &mut b);
+    // The gas's heat (Σ amount × temperature) in the awake air before the
+    // step: what `fix_energy` holds it to.
+    let e0 = if w.settings.gas_heat { gas_heat(w, &b.cf, &spans) } else { 0.0 };
     lap(0, &mut clock);
     let sp = &spans;
     let porous = 1.0 / (1.0 + POROUS_DRAG * dt);
@@ -840,9 +860,16 @@ pub fn step(w: &mut World, dt: f32) {
                         // not as if a wisp of gas were squeezed a
                         // thousandfold).
                         let tb = if c & F_VAPOUR != 0 { ttr[x] } else { nt[i] };
+                        // (Only where there was next to none: squeezing what
+                        // was here is adiabatic. Given the warmth of the
+                        // neighbours pushing in for every squeeze, a cool
+                        // cell beside hot gas took T_hot/T_cool times the
+                        // heat the hot gas gave up, each time a sound wave
+                        // went by: a hot plume heated the air around it
+                        // from nowhere, wisps to thousands of K.)
                         let f = if !heat_on {
                             1.0
-                        } else if g > g0 {
+                        } else if g > 2.0 * g0 {
                             // (From the neighbours pushing it in: those
                             // at higher pressure, by how much higher.)
                             let (mut sw, mut st) = (0.0f32, 0.0f32);
@@ -857,7 +884,7 @@ pub fn step(w: &mut World, dt: f32) {
                             let t_in = if sw > 1e-6 { st / sw } else { tb };
                             ((g0 * tb + (g - g0) * GAMMA * t_in) / g) / tb.max(1.0)
                         } else {
-                            pow_k(g) / pow_k(g0)
+                            squeeze_k(g / g0.max(1e-6))
                         };
                         let t_gas = if c & F_VAPOUR != 0 {
                             ttr[x] *= f;
@@ -906,6 +933,9 @@ pub fn step(w: &mut World, dt: f32) {
     }
     lap(4, &mut clock);
     fix_mass(w, &b, sp, dt);
+    if heat_on {
+        fix_energy(w, &b, sp, dt, e0);
+    }
     lap(5, &mut clock);
     w.airb = b;
 }
@@ -1028,10 +1058,13 @@ fn fix_mass(w: &mut World, b: &Bufs, sp: &Spans, dt: f32) {
         return;
     }
     let k = err / wsum as f32;
+    let heat_on = w.settings.gas_heat;
     let mut gd = std::mem::take(&mut w.gd);
     let mut pr = std::mem::take(&mut w.pr);
+    let mut gt = std::mem::take(&mut w.gt);
+    let mut tt = std::mem::take(&mut w.t);
     let wr: &World = w;
-    rows_mut!(width, [gd, pr], |y, (gdr, prr)| {
+    rows_mut!(width, [gd, pr, gt, tt], |y, (gdr, prr, gtr, ttr)| {
         for &(x0, x1) in spans_of(sp, y) {
             for x in x0..x1 {
                 let i = y * width + x;
@@ -1041,11 +1074,125 @@ fn fix_mass(w: &mut World, b: &Bufs, sp: &Spans, dt: f32) {
                 let g = gdr[x];
                 let ng = (g + k * ((g - g_old[i]).abs() + 1e-3 * g)).max(0.1 * g);
                 gdr[x] = ng;
-                prr[x] = (ng * wr.t_gas_or_vapour(i).max(1.0) / amb).clamp(P_MIN, P_MAX);
+                let vapour = cf[i] & F_VAPOUR != 0;
+                if heat_on && !vapour && g > 1e-6 {
+                    // Gas put back or taken is a squeeze or a letting out:
+                    // warm or cool it so. (Taken with its warmth kept, a
+                    // near-empty pocket refilled each step warmed γ-fold
+                    // each time and kept it: wisps at thousands of K.)
+                    let t = gtr[x] * squeeze_k(ng / g);
+                    gtr[x] = t;
+                    if wr.mat[i] == mat::EMPTY {
+                        ttr[x] = t;
+                    }
+                }
+                let t = if vapour { ttr[x] } else { gtr[x] };
+                prr[x] = (ng * t.max(1.0) / amb).clamp(P_MIN, P_MAX);
             }
         }
     });
     w.gd = gd;
+    w.pr = pr;
+    w.gt = gt;
+    w.t = tt;
+}
+
+/// Σ amount × temperature over the awake open air (not sealed spaces,
+/// not vapour cells, which keep their own).
+fn gas_heat(w: &World, cf: &[u8], sp: &Spans) -> f64 {
+    let width = w.w;
+    (0..w.h)
+        .into_par_iter()
+        .map(|y| {
+            let mut e = 0.0f64;
+            for &(x0, x1) in spans_of(sp, y) {
+                for x in x0..x1 {
+                    let i = y * width + x;
+                    if cf[i] & (F_OPEN | F_SEALED | F_VAPOUR) == F_OPEN {
+                        e += (w.gd[i].max(0.0) * w.gt[i]) as f64;
+                    }
+                }
+            }
+            e
+        })
+        .sum()
+}
+
+/// Keep the gas's heat. The step works out each cell's squeezing from
+/// its own change of pressure, not from gas passed between cells, so its
+/// warming and cooling don't quite pair up (`fix_mass` puts the gas back,
+/// but not the heat): in a hot plume shaken by sound, heat came from
+/// nowhere, a little each step, until wisps of gas were at thousands of
+/// K and a closed world full of air glowed for ever. What the awake air
+/// gained or lost, beyond what crossed void edges, is given back (or
+/// taken) through all of it, in proportion to each cell's heat (handed to
+/// the cells that changed most, it went into the flames, the hottest of
+/// all). (Its motion's energy, a tiny part, is let be.)
+fn fix_energy(w: &mut World, b: &Bufs, sp: &Spans, dt: f32, e0: f64) {
+    let (width, h) = (w.w, w.h);
+    let amb = w.settings.ambient;
+    let cf = &b.cf;
+    let wr: &World = w;
+    let (e1, wsum, edge) = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let mut acc = (0.0f64, 0.0f64, 0.0f64);
+            for &(x0, x1) in spans_of(sp, y) {
+                for x in x0..x1 {
+                    let i = y * width + x;
+                    if cf[i] & (F_OPEN | F_SEALED | F_VAPOUR) != F_OPEN {
+                        continue;
+                    }
+                    let e = wr.gd[i].max(0.0) * wr.gt[i];
+                    acc.0 += e as f64;
+                    acc.1 += e as f64;
+                    let fl = wr.nb_buf[i];
+                    if fl & 0xf0 != 0 {
+                        for d in 0..4 {
+                            if fl & (OUT_BIT << d) != 0 {
+                                // In from outside: fresh air (amount 1 at
+                                // the ambient temperature); out: this cell's.
+                                let inflow = -(wr.u[i] * EX[d] + wr.v[i] * EY[d]);
+                                acc.2 += (dt * inflow * if inflow > 0.0 { amb } else { e }) as f64;
+                            }
+                        }
+                    }
+                }
+            }
+            acc
+        })
+        .reduce(|| (0.0, 0.0, 0.0), |a, c| (a.0 + c.0, a.1 + c.1, a.2 + c.2));
+    let err = (e0 + edge - e1) as f32;
+    if wsum <= 0.0 || err.abs() < 1e-6 * e0 as f32 {
+        return;
+    }
+    let k = err / wsum as f32;
+    let mut gt = std::mem::take(&mut w.gt);
+    let mut tt = std::mem::take(&mut w.t);
+    let mut pr = std::mem::take(&mut w.pr);
+    let wr: &World = w;
+    rows_mut!(width, [gt, tt, pr], |y, (gtr, ttr, prr)| {
+        for &(x0, x1) in spans_of(sp, y) {
+            for x in x0..x1 {
+                let i = y * width + x;
+                if cf[i] & (F_OPEN | F_SEALED | F_VAPOUR) != F_OPEN {
+                    continue;
+                }
+                let g = wr.gd[i].max(0.0);
+                if g <= 1e-6 {
+                    continue;
+                }
+                let t = (gtr[x] * (1.0 + k).clamp(0.95, 1.05)).max(1.0);
+                gtr[x] = t;
+                if wr.mat[i] == mat::EMPTY {
+                    ttr[x] = t;
+                }
+                prr[x] = (g * t / amb).clamp(P_MIN, P_MAX);
+            }
+        }
+    });
+    w.gt = gt;
+    w.t = tt;
     w.pr = pr;
 }
 

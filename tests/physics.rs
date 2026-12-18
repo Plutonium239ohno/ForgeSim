@@ -306,3 +306,49 @@ fn pressure_goes_back_to_normal() {
     let out = w.idx(5, 5);
     assert!((w.pr[out] - 1.0).abs() < 0.05, "outside too: {}", w.pr[out]);
 }
+
+/// A closed box of air, warmed by a hot patch for a while and then let be,
+/// keeps the heat it was given: its pressure stays where the warming left
+/// it, and nothing gets hotter than the patch. (The sound of the warming
+/// made heat from nowhere, a little each step, until the plume glowed at
+/// thousands of K and the box's pressure crept up for ever.)
+#[test]
+fn a_closed_box_of_air_makes_no_heat_of_its_own() {
+    let mut w = world(240, 160, |s| s.edges = Edges::Solid);
+    let mean_p = |w: &World| {
+        let (mut s, mut n) = (0.0f64, 0);
+        for i in 0..w.pr.len() {
+            if w.gd[i] >= 0.0 {
+                s += w.pr[i] as f64;
+                n += 1;
+            }
+        }
+        s / n as f64
+    };
+    let mut hottest = 0.0f32;
+    for f in 0..1200 {
+        if f < 600 {
+            for y in 140..150 {
+                for x in 100..140 {
+                    let i = w.idx(x, y);
+                    w.gt[i] = 2000.0;
+                    w.t[i] = 2000.0;
+                }
+            }
+        }
+        w.step(1.0 / 60.0);
+        if f >= 600 {
+            hottest = hottest.max((0..w.gt.len()).filter(|&i| w.gd[i] >= 0.0).map(|i| w.gt[i]).fold(0.0, f32::max));
+        }
+        if f == 660 {
+            // (A second for it to settle.)
+            hottest = 0.0;
+        }
+    }
+    let p0 = mean_p(&w);
+    run(&mut w, 600);
+    let p2 = mean_p(&w);
+    assert!(p0 > 1.05, "the patch warmed it: {p0} atm");
+    assert!((p2 - p0).abs() < 0.01 * p0, "left be, its pressure holds: {p0} -> {p2} atm");
+    assert!(hottest < 2100.0, "nothing hotter than the patch: {hottest} K");
+}
