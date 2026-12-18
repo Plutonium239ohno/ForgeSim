@@ -747,9 +747,11 @@ async fn main() {
         // The world point under the mouse (in main-view px), and its cell.
         let pt = if in_window { zoom.src().point() + (mouse - zdst.point()) / zoom.factor } else { vmouse };
         let cell = (pt - dest.point()) / CELL_PX;
-        // Drawing snaps to the grid: the brush sits on the middle of the
-        // cell under the mouse (the mechanics tools keep the exact point).
+        // Drawing snaps to the grid: the brush, axles, pistons' lines and
+        // wires sit on the middle of the cell under the mouse (only
+        // dragging an object keeps the exact point).
         let gcell = cell.floor() + Vec2::splat(0.5);
+        let gpt = gcell * CELL_PX;
         let in_world = (in_window || (Cam::view().contains(mouse) && dest.contains(vmouse) && !over_ui && !(zoom.state == ZoomState::Locked && zdst.contains(mouse)))) && zoom.state != ZoomState::Aiming && !click_used;
         let cell_u = (cell.x.clamp(0.0, w.w as f32 - 1.0) as usize, cell.y.clamp(0.0, w.h as f32 - 1.0) as usize);
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -764,7 +766,7 @@ async fn main() {
             zoom.factor = (zoom.factor * if wheel > 0.0 { 1.25 } else { 0.8 }).clamp(1.5, 24.0);
         } else if wheel != 0.0 && w.bodies.grab.is_some() {
             // Turning what's carried (below).
-        } else if wheel != 0.0 && in_world && !app.menu && app.mode == Mode::Axle && let Some(k) = bodies::motor_near(&w, bodies::v2(cell.x, cell.y), 3.0) {
+        } else if wheel != 0.0 && in_world && !app.menu && app.mode == Mode::Axle && let Some(k) = bodies::motor_near(&w, bodies::v2(gcell.x, gcell.y), 3.0) {
             // Scrolling over a motor: its speed (through nought: the other way).
             let m = w.bodies.joints[k].motor.get_or_insert(0.0);
             *m = (*m + if wheel > 0.0 { 1.0 } else { -1.0 }).clamp(-40.0, 40.0);
@@ -829,7 +831,9 @@ async fn main() {
         // ---- Mechanics (J): move things, axles, motors ----
         let axles = app.mode == Mode::Axle && !selecting;
         if axles && in_world && !app.menu {
-            let p = bodies::v2(cell.x, cell.y);
+            // (Grabbing an object takes hold of it at the exact point.)
+            let exact = bodies::v2(cell.x, cell.y);
+            let p = bodies::v2(gcell.x, gcell.y);
             let i = w.idx(cell_u.0, cell_u.1);
             if is_mouse_button_pressed(MouseButton::Left) {
                 history.save(&w);
@@ -853,10 +857,10 @@ async fn main() {
                             }
                         };
                         if let Some(b) = id.and_then(|id| w.bodies.get(id)) {
-                            w.bodies.grab = Some(bodies::Grab { id: b.id, at: b.to_local(p), to: p, angle: b.angle });
+                            w.bodies.grab = Some(bodies::Grab { id: b.id, at: b.to_local(exact), to: exact, angle: b.angle });
                         }
                     }
-                    Mech::Slide => slide_from = Some(cell),
+                    Mech::Slide => slide_from = Some(gcell),
                     Mech::Axle | Mech::Motor => {
                         let motor = app.mech == Mech::Motor;
                         if let Some(k) = bodies::axle_near(&w, p, 1.5) {
@@ -940,7 +944,7 @@ async fn main() {
         {
             slide_from = None;
             let i = w.idx((a.x.max(0.0) as usize).min(w.w - 1), (a.y.max(0.0) as usize).min(w.h - 1));
-            let d = slide_vec(cell - a, alt);
+            let d = slide_vec(gcell - a, alt);
             let mut id = w.body_on(w.edit, i);
             if id == 0 && d.length() > 2.0 {
                 match bodies::piece(&w, i) {
@@ -972,7 +976,7 @@ async fn main() {
                 match here.flatten() {
                     Some(e) => wire_from = Some(e),
                     None => {
-                        if let Some(k) = link_near(&w, cell, 1.5) {
+                        if let Some(k) = link_near(&w, gcell, 1.5) {
                             history.save(&w);
                             w.links[k].flip = !w.links[k].flip;
                             app.say(if w.links[k].flip { "Flipped: on while its sensor is off" } else { "On while its sensor is on" });
@@ -981,7 +985,7 @@ async fn main() {
                 }
             }
             if is_mouse_button_pressed(MouseButton::Right) && in_world {
-                if let Some(k) = link_near(&w, cell, 1.5) {
+                if let Some(k) = link_near(&w, gcell, 1.5) {
                     history.save(&w);
                     w.links.remove(k);
                     app.say("Wire cut");
@@ -1256,7 +1260,7 @@ async fn main() {
                 }
                 if let Some(e) = wire_from {
                     let a = end_pos(&w, e) * CELL_PX;
-                    draw_line(a.x, a.y, pt.x, pt.y, 1.5 * px, Color::new(1.0, 0.85, 0.35, 0.9));
+                    draw_line(a.x, a.y, gpt.x, gpt.y, 1.5 * px, Color::new(1.0, 0.85, 0.35, 0.9));
                 }
             }
             // Tool preview.
@@ -1291,7 +1295,7 @@ async fn main() {
                             let (x, y) = ((i % w.w) as f32 * CELL_PX, (i / w.w) as f32 * CELL_PX);
                             draw_rectangle(x, y, CELL_PX, CELL_PX, Color::new(1.0, 0.85, 0.35, 0.16));
                         }
-                        let near = bodies::axle_near(&w, bodies::v2(pt.x / CELL_PX, pt.y / CELL_PX), 1.5);
+                        let near = bodies::axle_near(&w, bodies::v2(gcell.x, gcell.y), 1.5);
                         match app.mech {
                             Mech::Move => draw_circle(pt.x, pt.y, 1.5 * px, c),
                             Mech::Slide => {
@@ -1304,12 +1308,12 @@ async fn main() {
                                     }
                                 }
                                 if let Some(a) = slide_from {
-                                    let d = slide_vec(cell - a, alt);
+                                    let d = slide_vec(gcell - a, alt);
                                     let (p0, p1) = (a * CELL_PX, (a + d) * CELL_PX);
                                     draw_line(p0.x, p0.y, p1.x, p1.y, 1.5 * px, c);
                                     draw_circle(p0.x, p0.y, 2.0 * px, c);
                                 } else {
-                                    draw_circle_lines(pt.x, pt.y, 3.0 * px, px, c);
+                                    draw_circle_lines(gpt.x, gpt.y, 3.0 * px, px, c);
                                 }
                             }
                             _ => {
@@ -1319,11 +1323,11 @@ async fn main() {
                                 let out = near.is_some_and(|k| app.mech == Mech::Axle || w.bodies.joints[k].motor.is_some());
                                 let c = if out { Color::new(1.0, 0.4, 0.4, 0.9) } else { c };
                                 let r = 1.6 * CELL_PX;
-                                draw_circle_lines(pt.x, pt.y, r, px, c);
-                                draw_line(pt.x - r * 0.5, pt.y, pt.x + r * 0.5, pt.y, px, c);
-                                draw_line(pt.x, pt.y - r * 0.5, pt.x, pt.y + r * 0.5, px, c);
+                                draw_circle_lines(gpt.x, gpt.y, r, px, c);
+                                draw_line(gpt.x - r * 0.5, gpt.y, gpt.x + r * 0.5, gpt.y, px, c);
+                                draw_line(gpt.x, gpt.y - r * 0.5, gpt.x, gpt.y + r * 0.5, px, c);
                                 if app.mech == Mech::Motor && !out {
-                                    draw_arrow_arc(pt, r * 1.5, px, c);
+                                    draw_arrow_arc(gpt, r * 1.5, px, c);
                                 }
                             }
                         }
@@ -1342,7 +1346,7 @@ async fn main() {
                                 draw_rectangle(q.x - CELL_PX * 0.5, q.y - CELL_PX * 0.5, CELL_PX, CELL_PX, Color::new(1.0, 0.85, 0.35, 0.25));
                             }
                         }
-                        draw_circle_lines(pt.x, pt.y, 3.0 * px, px, c);
+                        draw_circle_lines(gpt.x, gpt.y, 3.0 * px, px, c);
                     }
                     // Ctrl+Shift: a fill; Ctrl: a box's corner.
                     None if ctrl && shift && !heat_mode => draw_circle(pt.x, pt.y, 3.0 * px, c),

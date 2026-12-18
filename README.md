@@ -111,6 +111,9 @@ Drawing works as in The Powder Toy. Left mouse draws the picked material,
 right mouse erases (or draws the material you right-clicked in a list).
 Shift+drag draws a line, Ctrl+drag a box, Ctrl+Shift+click flood fills,
 and a line close to a multiple of 45° snaps to it (a nearly square box to a square); hold Alt to snap always.
+Everything you place snaps to the middle of the cell under the mouse:
+the brush, axles and motors, pistons' lines and wires (only dragging an
+object takes hold of it at the exact point).
 Middle click or Alt+click picks up the material under the mouse. Tab
 switches the brush between circle, square and triangle (it sits on the cell under the mouse, and its outline follows the cells it covers); Ctrl+scroll or [ ]
 resizes it (Shift+scroll: width only, Alt+scroll: height only). Ctrl+C or
