@@ -1610,7 +1610,7 @@ async fn main() {
         // Plain keys wait a moment after Ctrl is let go (Ctrl+X, C, S... let
         // go of in the wrong order shouldn't erase, cool, select).
         if !ctrl && !app.menu && get_time() - ctrl_at > 0.2 {
-            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7];
+            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8];
             for (k, key) in digits.iter().enumerate() {
                 if is_key_pressed(*key) {
                     app.open = if app.open == Some(k) { None } else { Some(k) };

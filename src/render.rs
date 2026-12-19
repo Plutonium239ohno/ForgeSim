@@ -106,6 +106,22 @@ fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
             let bar = (x + y).rem_euclid(3) == 0;
             if w.mat[i] == mat::VALVE_OPEN { c.map(|v| v * if bar { 0.8 } else { 0.35 }) } else { c.map(|v| v * if bar { 0.6 } else { 1.0 }) }
         }
+        Device::Filter => {
+            // A mesh, fine for the gas filters, coarse for the rest.
+            let n = if mat::gas_open(w.mat[i]) { 2 } else { 3 };
+            let f = if x.rem_euclid(n) == 0 || y.rem_euclid(n) == 0 { 0.62 } else { 1.0 };
+            c.map(|v| v * f)
+        }
+        Device::Check => {
+            // Arrowheads the way it lets things through; faint while open.
+            let (dx, dy) = forge_sim::devices::DIRS[(w.aux[i] & 3) as usize];
+            let along = x * dx + y * dy;
+            let across = (x * dy - y * dx).abs();
+            let k = (along + across).rem_euclid(4);
+            let f = if k == 0 { 0.55 } else { 1.0 };
+            let o = if w.mat[i] == mat::CHECK_OPEN { 0.6 } else { 1.0 };
+            c.map(|v| v * f * o)
+        }
         Device::Detector | Device::Heater | Device::Cooler | Device::Drain | Device::Spawner => {
             let edge = (x + y).rem_euclid(2) == 0;
             c.map(|v| v * if edge { 1.0 } else { 0.85 })

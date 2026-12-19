@@ -243,6 +243,8 @@ pub struct World {
     pub time: f64,
     /// Cells lost through open edges.
     pub lost: u64,
+    /// Cells deleted by drains.
+    pub drained: u64,
     /// Energy that left the world (J): radiation out, gas out of open edges.
     pub energy_out: f64,
 }
@@ -457,6 +459,7 @@ impl World {
             frame: 1,
             time: 0.0,
             lost: 0,
+            drained: 0,
             energy_out: 0.0,
         }
     }
@@ -984,6 +987,7 @@ impl World {
         self.v.fill(0.0);
         self.time = 0.0;
         self.lost = 0;
+        self.drained = 0;
         self.energy_out = 0.0;
         self.body.fill(0);
         self.bodies = Default::default();

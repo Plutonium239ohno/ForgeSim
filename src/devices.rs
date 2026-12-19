@@ -9,7 +9,7 @@ use crate::world::World;
 pub const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
 pub fn is_device(m: Mat) -> bool {
-    (HEATER..=TURBINE).contains(&m) || (SPARK..=VALVE_OPEN).contains(&m)
+    mat::get(m).device.is_some()
 }
 
 /// Things a spawner can copy and a drain can take.
@@ -73,6 +73,31 @@ fn sparks(w: &mut World) {
     }
 }
 
+/// A one-way valve opens while the gas behind it (the first open cell
+/// past the valve, however thick) is at a higher pressure than in front;
+/// otherwise it shuts (a reed valve).
+fn check_valve(w: &mut World, i: usize, x: usize, y: usize) {
+    let (dx, dy) = DIRS[(w.aux[i] & 3) as usize];
+    let p = |w: &World, sx: i32, sy: i32| -> Option<f32> {
+        let (mut ax, mut ay) = (x, y);
+        for _ in 0..256 {
+            let j = w.nb(ax, ay, sx, sy)?;
+            if matches!(w.mat[j], CHECK_VALVE | CHECK_OPEN) {
+                (ax, ay) = (j % w.w, j / w.w);
+                continue;
+            }
+            return (w.gd[j] >= 0.0).then_some(w.pr[j]);
+        }
+        None
+    };
+    let (back, front) = (p(w, -dx, -dy), p(w, dx, dy));
+    let open = match (back, front) {
+        (Some(b), Some(f)) => b > f + 1e-3 || (w.mat[i] == CHECK_OPEN && b > f),
+        _ => false,
+    };
+    w.mat[i] = if open { CHECK_OPEN } else { CHECK_VALVE };
+}
+
 /// Heaters and coolers back to their set temperature (after heat has
 /// flowed: they are sources and sinks without limit).
 pub fn hold(w: &mut World) {
@@ -131,49 +156,9 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                     }
                 }
             }
-            DRAIN => {
-                for (dx, dy) in DIRS {
-                    if let Some(j) = w.nb(x, y, dx, dy)
-                        && takeable(w.mat[j])
-                    {
-                        if mat::get(w.mat[j]).kind == Kind::Gas && w.gd[j] > 0.0 {
-                            // Gas taken in: it's gone (the air around
-                            // flows into the space).
-                            w.gd[j] = 0.0;
-                            w.pr[j] = 0.0;
-                        }
-                        w.clear_cell(j);
-                        w.soot[j] = 0.0;
-                    }
-                }
-            }
-            FAN => {
-                // Vapours (steam, smoke-laden gas, fuel vapour) drawn in
-                // behind the fan are blown through it and out the front.
-                let (dx, dy) = DIRS[(w.aux[i] & 3) as usize];
-                let Some(src) = w.nb(x, y, -dx, -dy) else { continue };
-                if mat::get(w.mat[src]).kind != Kind::Gas || w.moved[src] == frame {
-                    continue;
-                }
-                let (mut ax, mut ay) = (x, y);
-                let mut dst = None;
-                for _ in 0..64 {
-                    let Some(j) = w.nb(ax, ay, dx, dy) else { break };
-                    if w.mat[j] == FAN {
-                        ax = j % w.w;
-                        ay = j / w.w;
-                        continue;
-                    }
-                    if w.mat[j] == EMPTY {
-                        dst = Some(j);
-                    }
-                    break;
-                }
-                if let Some(j) = dst {
-                    w.swap_cells(src, j);
-                    w.moved[j] = frame;
-                }
-            }
+            // Drains and fans act on what passes into them (motion.rs),
+            // fans on the gas too (air.rs).
+            CHECK_VALVE | CHECK_OPEN => check_valve(w, i, x, y),
             PUMP => {
                 // Takes what's behind it and puts it out past the end of the
                 // pump line in front (a line of pumps is a pipe).

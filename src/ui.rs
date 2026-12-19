@@ -90,6 +90,7 @@ pub struct App {
     pub heater_t: f32,
     /// A heat sensor comes on above this (K).
     pub sensor_t: f32,
+    pub filter_t: f32,
     /// A clock's period (s).
     pub clock_s: f32,
     pub cooler_t: f32,
@@ -145,6 +146,7 @@ impl App {
             replace: false,
             heater_t: 1273.15,
             sensor_t: 373.15,
+            filter_t: 373.15,
             clock_s: 1.0,
             cooler_t: 253.15,
             dir: 0,
@@ -196,7 +198,8 @@ impl App {
         match self.material {
             mat::HEATER => self.heater_t as u16,
             mat::COOLER => self.cooler_t as u16,
-            mat::FAN | mat::PUMP => self.dir as u16,
+            mat::FAN | mat::PUMP | mat::CHECK_VALVE => self.dir as u16,
+            mat::HOT_FILTER | mat::COLD_FILTER => self.filter_t as u16,
             mat::DETECTOR => self.sensor_t as u16,
             // In steps (60 a second).
             mat::CLOCK => (self.clock_s * 60.0).round().clamp(2.0, 30000.0) as u16,
@@ -469,6 +472,11 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                 disc(cx, cy, s * 0.68, c);
                 disc(cx, cy, s * 0.28, bg);
             }
+            Group::Filters => {
+                // A funnel.
+                fill_poly(&[vec2(cx - s * 0.95, cy - s * 0.7), vec2(cx + s * 0.95, cy - s * 0.7), vec2(cx + s * 0.2, cy + s * 0.15), vec2(cx - s * 0.2, cy + s * 0.15)], c);
+                rrect(cx - s * 0.2, cy + s * 0.1, s * 0.4, s * 0.75, 1.0, c);
+            }
             Group::Hidden => {}
         },
     }
@@ -690,6 +698,11 @@ fn options_h(app: &App, g: Group) -> f32 {
     match g {
         Group::Metals => 48.0,
         Group::Solids => 26.0,
+        Group::Filters => match app.material {
+            mat::HOT_FILTER | mat::COLD_FILTER => 38.0,
+            mat::CHECK_VALVE => 34.0,
+            _ => 0.0,
+        },
         Group::Devices => match app.material {
             mat::HEATER | mat::COOLER | mat::DETECTOR | mat::CLOCK => 38.0,
             mat::FAN | mat::PUMP => 34.0,
@@ -996,6 +1009,28 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
             _ => {}
         }
     }
+    if g == Group::Filters {
+        let celsius = app.celsius;
+        let ft = move |v: f32| if celsius { format!("{:.0} °C", v - 273.15) } else { format!("{v:.0} K") };
+        match app.material {
+            mat::HOT_FILTER => {
+                c.slider("Passes above", &mut app.filter_t, 100.0, 3000.0, false, ft);
+            }
+            mat::COLD_FILTER => {
+                c.slider("Passes below", &mut app.filter_t, 100.0, 3000.0, false, ft);
+            }
+            mat::CHECK_VALVE => {
+                c.text("Lets by", c.x, c.y + 7.0, FS_S + 1.0, col::DIM);
+                for d in 0..4u8 {
+                    let br = Rect::new(c.x + 50.0 + d as f32 * 27.0, c.y, 25.0, 25.0);
+                    if c.icon(br, Icon::Arrow(d), app.dir == d) {
+                        app.dir = d;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     // Picking something without options closes the list.
     if picked && options_h(app, g) == 0.0 {
         app.open = None;
@@ -1006,7 +1041,7 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
 
 const KEYS: [(&str, &str); 35] = [
     ("Esc", "this menu"),
-    ("1 – 7", "material categories"),
+    ("1 – 8", "material categories"),
     ("Left / right mouse", "draw / erase (right-click a material to set)"),
     ("Shift+drag", "line (snaps near 45°; Alt: always)"),
     ("Ctrl+drag", "box (Alt: square)"),

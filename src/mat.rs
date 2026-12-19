@@ -41,6 +41,8 @@ pub enum Group {
     Fuels,
     Explosives,
     Devices,
+    /// Filters and one-way valves.
+    Filters,
     /// Not in the palette (molten metals: paint the metal with Molten on;
     /// alloys: made by mixing).
     Hidden,
@@ -114,6 +116,10 @@ pub enum Device {
     Clock,
     /// Opens while it's on.
     Valve,
+    /// Lets only some things through (see `filter_passes`).
+    Filter,
+    /// Lets gas and matter through one way only.
+    Check,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +276,46 @@ pub const CLOCK: Mat = ALCOHOL + 5;
 /// A valve: a wall that opens (to gas, liquids and powders) while it's on.
 pub const VALVE: Mat = ALCOHOL + 6;
 pub const VALVE_OPEN: Mat = ALCOHOL + 7;
+/// Filters: walls that let some things through (across, however thick, to
+/// the first cell past them). Air and gas filters let the gas through too.
+pub const AIR_FILTER: Mat = ALCOHOL + 8;
+pub const GAS_FILTER: Mat = ALCOHOL + 9;
+pub const LIQUID_FILTER: Mat = ALCOHOL + 10;
+pub const POWDER_FILTER: Mat = ALCOHOL + 11;
+pub const METAL_FILTER: Mat = ALCOHOL + 12;
+pub const ALLOY_FILTER: Mat = ALCOHOL + 13;
+/// Lets through what is hotter (colder) than its set temperature (aux).
+pub const HOT_FILTER: Mat = ALCOHOL + 14;
+pub const COLD_FILTER: Mat = ALCOHOL + 15;
+/// Lets through only one material: the first to try (aux, 0 till then).
+pub const ONLY_FILTER: Mat = ALCOHOL + 16;
+/// A one-way valve: open while the pressure behind it is higher than in
+/// front (gas and matter pass the way it points, aux & 3).
+pub const CHECK_VALVE: Mat = ALCOHOL + 17;
+pub const CHECK_OPEN: Mat = ALCOHOL + 18;
+
+/// A filter (of any kind).
+pub fn is_filter(m: Mat) -> bool {
+    (AIR_FILTER..=ONLY_FILTER).contains(&m)
+}
+
+/// Does filter `f` (its aux `aux`) let material `m` at `t` K through?
+pub fn filter_passes(f: Mat, aux: u16, m: Mat, t: f32) -> bool {
+    let x = get(m);
+    let moves = matches!(x.kind, Kind::Liquid | Kind::Powder | Kind::Gas);
+    moves
+        && match f {
+            GAS_FILTER => x.kind == Kind::Gas,
+            LIQUID_FILTER => x.kind == Kind::Liquid,
+            POWDER_FILTER => x.kind == Kind::Powder,
+            METAL_FILTER => is_molten_metal(m) || unpowdered(m).is_some_and(|b| get(b).metal.is_some()),
+            ALLOY_FILTER => is_alloy(m),
+            HOT_FILTER => t > aux as f32,
+            COLD_FILTER => t < aux as f32,
+            ONLY_FILTER => aux == 0 || aux as Mat == m,
+            _ => false,
+        }
+}
 
 /// Solids that come powdered too (paint with Powdered on), and the name
 /// of the powder.
@@ -620,9 +666,11 @@ fn build() -> Vec<Material> {
     add(HEATER, dev("Heater", [214, 84, 44], Device::Heater, 50.0, false, "stays at its set temperature"));
     add(COOLER, dev("Cooler", [70, 150, 226], Device::Cooler, 50.0, false, "stays at its set temperature"));
     add(SPAWNER, dev("Spawner", [60, 196, 120], Device::Spawner, 1.0, false, "keeps making whatever first touches it"));
-    add(DRAIN, dev("Drain", [96, 48, 128], Device::Drain, 1.0, false, "removes what touches it"));
+    // Gas, and the heat it carries, pass through a drain as through open
+    // space; it has next to no heat of its own.
+    add(DRAIN, Material { rho: 30.0, cp: 1000.0, eps: 0.05, ..dev("Drain", [96, 48, 128], Device::Drain, 0.03, true, "deletes whatever falls, flows or drifts into it; air, pressure and heat pass through") });
     add(DETECTOR, dev("Heat sensor", [226, 206, 80], Device::Detector, 50.0, false, "reads the temperature where it is; on above the temperature it's set to (link it with the wire tool, W)"));
-    add(FAN, dev("Fan", [150, 170, 192], Device::Fan, 1.0, true, "blows gas the way it was drawn"));
+    add(FAN, dev("Fan", [150, 170, 192], Device::Fan, 1.0, true, "blows gas the way it was drawn, harder the deeper the fan; anything that falls or drifts into it is thrown out the front"));
     add(PUMP, dev("Pump", [86, 116, 200], Device::Pump, 1.0, false, "moves liquids and powders the way it was drawn"));
     add(TURBINE, dev("Turbine", [182, 178, 120], Device::Turbine, 1.0, true, "turned by gas flowing through: power"));
     add(ALLOY, Material { name: "Alloy", group: G::Hidden, color: [150, 140, 120], rho: 8000.0, weight: 8000.0, cp: 400.0, k: 50.0, eps: 0.5, desc: "metals mixed while molten", ..BASE });
@@ -816,6 +864,18 @@ fn build() -> Vec<Material> {
         group: Group::Hidden,
         ..dev("Valve (open)", [190, 160, 120], Device::Valve, 30.0, true, "an open valve")
     });
+    let filter = |name: &'static str, color: [u8; 3], open: bool, desc: &'static str| Material { group: Group::Filters, ..dev(name, color, Device::Filter, 1.0, open, desc) };
+    v.push(filter("Air filter", [196, 214, 224], true, "a fine mesh: air (its pressure, flow and heat) passes, nothing else"));
+    v.push(filter("Gas filter", [170, 200, 214], true, "air and gases pass (steam, fuel vapour, smoke...); liquids and powders don't"));
+    v.push(filter("Liquid filter", [92, 140, 214], false, "only liquids pass (no gas, no powder)"));
+    v.push(filter("Powder filter", [196, 170, 120], false, "a sieve: only powders pass"));
+    v.push(filter("Metal filter", [150, 150, 160], false, "only metals pass: molten, or powdered"));
+    v.push(filter("Alloy filter", [170, 150, 110], false, "only molten alloys pass"));
+    v.push(filter("Heat filter", [226, 120, 80], false, "only what's hotter than its set temperature passes"));
+    v.push(filter("Cold filter", [110, 170, 230], false, "only what's colder than its set temperature passes"));
+    v.push(filter("Picky filter", [200, 150, 210], false, "only one material passes: the first that tries"));
+    v.push(Material { group: Group::Filters, ..dev("One-way valve", [140, 190, 150], Device::Check, 30.0, false, "opens while the pressure behind it is higher than in front (a reed valve): gas and anything else pass only the way it points") });
+    v.push(Material { group: Group::Hidden, ..dev("One-way valve (open)", [170, 220, 180], Device::Check, 30.0, true, "an open one-way valve") });
     v
 }
 
@@ -872,7 +932,7 @@ pub fn molten_of(m: Mat) -> Mat {
 }
 
 /// The palette groups, in order.
-pub const GROUPS: [(Group, &str); 7] = [
+pub const GROUPS: [(Group, &str); 8] = [
     (Group::Solids, "Solids"),
     (Group::Metals, "Metals"),
     (Group::Liquids, "Liquids"),
@@ -880,6 +940,7 @@ pub const GROUPS: [(Group, &str); 7] = [
     (Group::Fuels, "Fuels"),
     (Group::Explosives, "Explosives"),
     (Group::Devices, "Devices"),
+    (Group::Filters, "Filters"),
 ];
 
 pub fn in_group(g: Group) -> Vec<Mat> {
@@ -923,6 +984,8 @@ mod tests {
         assert!(!is_molten_metal(HEMATITE));
         assert_eq!(get(ALCOHOL_VAPOUR).name, "Alcohol vapour");
         assert_eq!(get(SPARK).name, "Spark plug");
+        assert_eq!(get(AIR_FILTER).name, "Air filter");
+        assert_eq!(get(CHECK_OPEN).name, "One-way valve (open)");
         assert!(count() < 255);
     }
 }

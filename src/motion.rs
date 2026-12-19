@@ -109,6 +109,8 @@ fn try_move(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind,
             if can_enter(w, kind, wm, j) {
                 swap(w, i, j);
                 Ok(Some(j))
+            } else if let Some(r) = pass(w, i, j, dx, dy) {
+                Ok(r)
             } else {
                 Err(())
             }
@@ -205,6 +207,17 @@ fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm:
                         drop = Some(free);
                         break;
                     }
+                }
+                // Right beside it, something it can pass through (a
+                // filter, a drain, a fan).
+                Some(j) if free == 0 && gate(w.mat[j]) => {
+                    if let Some(r) = pass(w, i, j, dx, dy) {
+                        if let Some(k) = r {
+                            set_way(w, k, go_right);
+                        }
+                        return r;
+                    }
+                    break;
                 }
                 _ => break,
             }
@@ -323,6 +336,7 @@ fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Opti
     for _ in 0..n {
         let d = dir_index(ax, ay, w.rng.f32());
         let mut step = None;
+        let mut through = None;
         for s in [0, 1, 7] {
             let (dx, dy) = DIRS[(d + s) % 8];
             match w.nb(x, y, dx, dy) {
@@ -330,6 +344,7 @@ fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Opti
                     step = Some(j);
                     break;
                 }
+                Some(j) if s == 0 && gate(w.mat[j]) => through = Some((j, dx, dy)),
                 None if w.settings.edges == Edges::Void => {
                     w.clear_cell(at);
                     w.lost += 1;
@@ -338,7 +353,15 @@ fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Opti
                 _ => {}
             }
         }
-        let Some(j) = step else { break };
+        let Some(j) = step else {
+            // Nowhere free: through a filter, drain or fan ahead?
+            if let Some((j, dx, dy)) = through
+                && let Some(r) = pass(w, at, j, dx, dy)
+            {
+                return r;
+            }
+            break;
+        };
         swap(w, at, j);
         at = j;
         x = j % w.w;
@@ -346,4 +369,131 @@ fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Opti
         went = true;
     }
     if went { Some(at) } else { None }
+}
+
+/// Things a moving grain, drop or vapour may pass through (some of them,
+/// some of the time: see `pass`).
+fn gate(m: mat::Mat) -> bool {
+    matches!(m, mat::DRAIN | mat::FAN | mat::VALVE_OPEN | mat::CHECK_VALVE | mat::CHECK_OPEN) || mat::is_filter(m)
+}
+
+/// How far past a fan what it throws can fly, per fan cell it crossed.
+const THROW: usize = 2;
+
+/// Cell i's grain, drop or vapour, moving (dx, dy) into cell j: does it
+/// pass through? A drain deletes it; a fan throws it out of its front
+/// (further the deeper the fan); a filter that lets it through, an open
+/// valve or a one-way valve the way it points puts it in the first free
+/// cell past (however thick). None: it doesn't (j is a wall to it).
+/// Some(None): it's gone. Some(Some(k)): it's now at k.
+pub fn pass(w: &mut World, i: usize, j: usize, dx: i32, dy: i32) -> Option<Option<usize>> {
+    let g = w.mat[j];
+    let m = w.mat[i];
+    if !gate(g) || m == mat::FIRE || crate::devices::is_device(m) {
+        return None;
+    }
+    let off = w.aux[j] & crate::signals::OFF != 0;
+    let kind = mat::get(m).kind;
+    match g {
+        mat::DRAIN if !off => {
+            w.clear_cell(i);
+            // The space it leaves: empty (the gas around flows in).
+            w.gd[i] = 0.0;
+            w.pr[i] = 0.0;
+            w.soot[i] = 0.0;
+            w.drained += 1;
+            Some(None)
+        }
+        mat::DRAIN => None,
+        mat::FAN if !off => {
+            let (fx, fy) = crate::devices::DIRS[(w.aux[j] & 3) as usize];
+            let (mut x, mut y) = (j % w.w, j / w.w);
+            let mut depth = 1;
+            // Through the fan, the way it blows.
+            loop {
+                let k = w.nb(x, y, fx, fy)?;
+                if w.mat[k] != mat::FAN {
+                    break;
+                }
+                (x, y) = (k % w.w, k / w.w);
+                depth += 1;
+                if depth > 256 {
+                    return None;
+                }
+            }
+            // Out and on, as far as it flies.
+            let mut to = None;
+            for _ in 0..(depth * THROW).clamp(1, 16) {
+                match w.nb(x, y, fx, fy) {
+                    Some(k) if w.mat[k] == mat::EMPTY && k != i => {
+                        to = Some(k);
+                        (x, y) = (k % w.w, k / w.w);
+                    }
+                    _ => break,
+                }
+            }
+            let k = to?;
+            swap(w, i, k);
+            Some(Some(k))
+        }
+        mat::FAN => None,
+        _ => {
+            let ok = match g {
+                mat::VALVE_OPEN => true,
+                mat::CHECK_VALVE | mat::CHECK_OPEN => {
+                    let (cx, cy) = crate::devices::DIRS[(w.aux[j] & 3) as usize];
+                    dx * cx + dy * cy > 0
+                }
+                f => {
+                    if f == mat::ONLY_FILTER && w.aux[j] == 0 && matches!(kind, Kind::Liquid | Kind::Powder | Kind::Gas) {
+                        learn(w, j, m);
+                    }
+                    mat::filter_passes(f, w.aux[j], m, w.t[i])
+                }
+            };
+            if !ok {
+                return None;
+            }
+            let same = |a: mat::Mat| a == g || (matches!(g, mat::CHECK_VALVE | mat::CHECK_OPEN) && matches!(a, mat::CHECK_VALVE | mat::CHECK_OPEN));
+            let (mut x, mut y) = (j % w.w, j / w.w);
+            for _ in 0..256 {
+                let k = w.nb(x, y, dx, dy)?;
+                if same(w.mat[k]) {
+                    (x, y) = (k % w.w, k / w.w);
+                    continue;
+                }
+                let kk = mat::get(w.mat[k]).kind;
+                if w.mat[k] == mat::EMPTY || (kk == Kind::Gas && kind != Kind::Gas && w.mat[k] != mat::FIRE) {
+                    swap(w, i, k);
+                    return Some(Some(k));
+                }
+                return None;
+            }
+            None
+        }
+    }
+}
+
+/// A picky filter that hasn't picked yet takes `m`: it and every picky
+/// filter cell joined to it that hasn't picked either.
+fn learn(w: &mut World, j: usize, m: mat::Mat) {
+    let mut stack = vec![j];
+    w.aux[j] = m as u16;
+    let mut n = 0;
+    while let Some(c) = stack.pop() {
+        n += 1;
+        if n > 1 << 16 {
+            break;
+        }
+        let (x, y) = (c % w.w, c / w.w);
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if let Some(k) = w.nb(x, y, dx, dy)
+                && w.mat[k] == mat::ONLY_FILTER
+                && w.aux[k] == 0
+            {
+                w.aux[k] = m as u16;
+                stack.push(k);
+            }
+        }
+    }
 }
