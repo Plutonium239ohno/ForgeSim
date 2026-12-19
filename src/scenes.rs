@@ -268,7 +268,8 @@ pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
     let dl = xl - 34;
     put(w, dl, pt - 3, xl - 4, pt, iron, 0);
     put(w, dl, pb, xl - 4, pb + 3, iron, 0);
-    put(w, xl - 14, pt, xl - 12, pb, FAN, 0);
+    // (A fan's push adds up cell by cell: six deep, a blower.)
+    put(w, xl - 18, pt, xl - 12, pb, FAN, 0);
     // (Set into the duct's floor, only their tops open: the mix about right.)
     put(w, xl - 9, pb, xl - 6, pb + 1, SPAWNER, ALCOHOL_VAPOUR as u16);
     // Exhaust: a short pipe to the right, turning up.

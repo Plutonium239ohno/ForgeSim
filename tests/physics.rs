@@ -272,8 +272,13 @@ fn a_rocket_chamber_builds_pressure_and_its_jet_pushes() {
     run(&mut w, 3);
     let p = w.pr[w.idx(25, 30)];
     assert!(p > 2.0, "the chamber is under pressure: {p} atm");
-    run(&mut w, 12);
-    let jet = (28..32).map(|y| w.u[w.idx(44, y)]).sum::<f32>() / 4.0;
+    // (Its fastest: stiff gas blows down quickly, the jet over in a
+    // fraction of a second.)
+    let mut jet = f32::MIN;
+    for _ in 0..12 {
+        run(&mut w, 1);
+        jet = jet.max((28..32).map(|y| w.u[w.idx(44, y)]).sum::<f32>() / 4.0);
+    }
     assert!(jet > 100.0, "a jet leaves the nozzle: {jet} cells/s");
     run(&mut w, 60);
     let x1 = w.bodies.get(id).unwrap().pos.x;
@@ -351,4 +356,78 @@ fn a_closed_box_of_air_makes_no_heat_of_its_own() {
     assert!(p0 > 1.05, "the patch warmed it: {p0} atm");
     assert!((p2 - p0).abs() < 0.01 * p0, "left be, its pressure holds: {p0} -> {p2} atm");
     assert!(hottest < 2100.0, "nothing hotter than the patch: {hottest} K");
+}
+
+/// A fan wall across a closed box, blowing into one side of it: it stalls
+/// at its head, the gas barely packed or drawn down (stiff, as air is),
+/// barely warmed or chilled. (With sound slowed to a crawl a fan packed
+/// one side to twice the pressure, 330 K, and drew the other down to a
+/// tenth, at 130 K.)
+#[test]
+fn a_stalled_fan_barely_squeezes_the_air() {
+    let mut w = world(200, 100, |s| s.edges = Edges::Solid);
+    for y in 0..100 {
+        for x in 99..101 {
+            let i = w.idx(x, y);
+            w.set_aux(i, FAN, 293.0, 0);
+        }
+    }
+    run(&mut w, 180);
+    let (mut pmin, mut pmax, mut tmin, mut tmax) = (f32::MAX, 0.0f32, f32::MAX, 0.0f32);
+    for i in 0..w.mat.len() {
+        if w.mat[i] == EMPTY {
+            pmin = pmin.min(w.pr[i]);
+            pmax = pmax.max(w.pr[i]);
+            tmin = tmin.min(w.gt[i]);
+            tmax = tmax.max(w.gt[i]);
+        }
+    }
+    assert!(pmax - pmin > 0.005, "it blows: {pmin}..{pmax} atm");
+    assert!(pmax - pmin < 0.06, "but barely packs it: {pmin}..{pmax} atm");
+    assert!(tmin > 288.0 && tmax < 298.0, "nor warms or chills it: {tmin}..{tmax} K");
+}
+
+/// Gas stirred by a fan in a closed box (thin walls, the room around at
+/// another pressure) stays in the box: what the flow's steps get wrong is
+/// put right in the box, not by the whole world.
+#[test]
+fn gas_stirred_in_a_closed_box_stays_there() {
+    let mut w = world(200, 120, |s| s.edges = Edges::Void);
+    let (x0, y0, x1, y1) = (61, 41, 139, 79);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if x == x0 || x == x1 || y == y0 || y == y1 {
+                let i = w.idx(x, y);
+                w.set(i, IRON, 293.0);
+            }
+        }
+    }
+    run(&mut w, 1);
+    for y in y0 + 1..y1 {
+        for x in x0 + 1..x1 {
+            let i = w.idx(x, y);
+            w.gd[i] *= 2.0;
+            w.pr[i] *= 2.0;
+        }
+    }
+    for y in 50..70 {
+        let i = w.idx(100, y);
+        w.set_aux(i, FAN, 293.0, 1);
+    }
+    let inside = |w: &World| {
+        let mut g = 0.0f64;
+        for y in y0 + 1..y1 {
+            for x in x0 + 1..x1 {
+                let i = w.idx(x, y);
+                if w.gd[i] >= 0.0 {
+                    g += w.gd[i] as f64;
+                }
+            }
+        }
+        g
+    };
+    let g0 = inside(&w);
+    run(&mut w, 600);
+    let g1 = inside(&w);
+    assert!((g1 - g0).abs() < 0.005 * g0, "kept: {g0:.0} -> {g1:.0}");
 }

@@ -644,11 +644,13 @@ fn a_cylinder_drawn_down_keeps_its_gas() {
     piece.extend(cells(&w, 33, 74, 64, 78));
     let id = bodies::make(&mut w, &piece).unwrap();
     w.bodies.list.iter_mut().find(|b| b.id == id).unwrap().upright = true;
+    // The gas above the piston: down to its top (where the middle column
+    // stops being gas), the notches in the walls counted.
     let above = |w: &World| -> (f64, f64, f32) {
-        let top = w.bodies.get(id).unwrap().pos.y - 14.0;
+        let top = (20..140).find(|&y| w.gd[w.idx(48, y)] < 0.0).unwrap_or(140) as f32;
         let (mut m, mut e) = (0.0f64, 0.0f64);
-        for y in 20..top.floor() as usize {
-            for x in 33..64 {
+        for y in 20..top as usize {
+            for x in 32..65 {
                 let i = w.idx(x, y);
                 if w.gd[i] > 0.0 {
                     m += w.gd[i] as f64;

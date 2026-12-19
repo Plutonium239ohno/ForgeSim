@@ -13,7 +13,8 @@
 //! then an implicit sound-wave solve for the new pressure (stable at any
 //! speed), the push of its gradient on the flow, and the warming or
 //! cooling of the gas as it is squeezed or let expand. Sound is slowed
-//! (SOUND) so one step's solve reaches only a few cells.
+//! (SOUND), but kept well above the flow's speeds: the gas is stiff, as
+//! air is.
 
 use crate::devices::DIRS;
 use crate::mat::{self, Kind, DX, FAN, TURBINE, VOL};
@@ -43,23 +44,25 @@ const MAX_SPEED: f32 = 600.0;
 /// The speed a fan blows at in the open (cells/s), and the pressure each
 /// cell of fan can push against (atm): a row of fans across a duct adds up
 /// to a blower that can force air through a bed of coal or into a boiler.
-const FAN_SPEED: f32 = 120.0;
-const FAN_HEAD: f32 = 0.25;
+const FAN_SPEED: f32 = 150.0;
+const FAN_HEAD: f32 = 0.015;
 /// Share of the flow's speed a turbine takes, per step.
 const TURBINE_DRAG: f32 = 0.2;
-/// Speed of sound in gas at the ambient temperature (cells/s). The real
-/// one (340 m/s) is 68 000 cells/s. Slowed this far, pressure evens out
-/// across a room in a few seconds and a jet leaves a nozzle far faster
-/// than any draught, while a step's pressure solve (whose reach goes as
-/// SOUND·dt) converges in the sweeps it gets: faster, and a blast's
-/// unsettled pressures fling the gas and heat it from nothing. (The
-/// sweeps are bound by memory bandwidth: a solve reaching much further
-/// costs more than the rest of the step.)
-pub const SOUND: f32 = 200.0;
+/// Speed of sound in gas at the ambient temperature (cells/s): 5 m/s.
+/// The real one (340 m/s) is 68 000 cells/s; what matters is that it's
+/// well above the gas's own speeds (a fan's 150, a jet's 600 at most), so
+/// moving gas is barely squeezed: a fan blowing into a closed box builds a
+/// hundredth of an atmosphere and warms it a kelvin, not (as at 200) half
+/// an atmosphere, the gas behind it drawn down to 130 K. A step's solve
+/// reaches across the world (see airmg).
+pub const SOUND: f32 = 1000.0;
 /// Ratio of heat capacities (air).
 pub const GAMMA: f32 = 1.4;
-/// Pressure sweeps per step (from last step's pressure).
-const PRESSURE_ITERS: usize = 16;
+/// The pressure solve: sweeps of the full grid first and after each round
+/// of coarse correction, and the rounds (see airmg::Mg::solve).
+const FIRST_SWEEPS: usize = 6;
+const SWEEPS: usize = 8;
+const ROUNDS: usize = 2;
 /// Pressure limits (atm).
 const P_MIN: f32 = 0.01;
 const P_MAX: f32 = 400.0;
@@ -228,7 +231,7 @@ fn give(cf: u8, porous: f32) -> f32 {
 /// it to their speed, all but this much (a blower: it builds a head of
 /// pressure, but not without limit, as a pump would).
 fn fan_give() -> f32 {
-    0.1
+    1.0
 }
 
 /// How readily oxygen diffuses through an open cell (gas: freely; a
@@ -546,13 +549,14 @@ pub fn step(w: &mut World, dt: f32) {
     let (spans, edge) = refresh_open(w, &mut b);
     // The gas's heat (Σ amount × temperature) in the awake air before the
     // step: what `fix_energy` holds it to.
-    let e0 = if w.settings.gas_heat { gas_heat(w, &b.cf, &spans) } else { 0.0 };
+    let rg = Regions::find(&b.cf, &spans, width, h, wrap);
+    let e0 = if w.settings.gas_heat { gas_heat(w, &b.cf, &rg) } else { Vec::new() };
     lap(0, &mut clock);
     let sp = &spans;
     let porous = 1.0 / (1.0 + POROUS_DRAG * dt);
-    // A fan's push (cells/s²) that FAN_HEAD of pressure across a cell
-    // balances (for gas of ambient density).
-    let fan_acc = 2.0 * FAN_HEAD * SOUND * SOUND / GAMMA;
+    // A fan's push (cells/s² at ambient density) that FAN_HEAD of
+    // pressure across a cell balances.
+    let fan_acc = FAN_HEAD * SOUND * SOUND / GAMMA;
     // Smoke thins out as it mixes into the air.
     let decay = 1.0 - 0.12 * dt;
 
@@ -573,7 +577,7 @@ pub fn step(w: &mut World, dt: f32) {
                     vr[x] = 0.0;
                     let open = cf[i] & F_OPEN != 0;
                     pr0[x] = if open { wr.pr[i] } else { 1.0 };
-                    psr[sx(x, he)] = pr0[x];
+                    psr[sx(x, he)] = pr0[x] - 1.0;
                     tr[x] = wr.gt[i];
                     or[x] = wr.o2[i];
                     sr[x] = wr.soot[i];
@@ -588,7 +592,7 @@ pub fn step(w: &mut World, dt: f32) {
                         ur[x] = 0.0;
                         vr[x] = 0.0;
                         pr0[x] = 1.0;
-                        psr[sx(x, he)] = 1.0;
+                        psr[sx(x, he)] = 0.0;
                         tr[x] = wr.gt[i];
                         or[x] = wr.o2[i];
                         sr[x] = wr.soot[i];
@@ -649,24 +653,58 @@ pub fn step(w: &mut World, dt: f32) {
                         su *= porous;
                         sv *= porous;
                     }
-                    // A fan pushes its gas along up to its free speed, as
-                    // hard as its blades can (against FAN_HEAD of pressure
-                    // per cell), and straightens it. (The pressure this
-                    // builds ahead and behind takes back much of the
-                    // speed: its free speed is the blades' unloaded one.)
+                    // A fan pushes its gas along as a fan does: hardest
+                    // when the gas stands still (FAN_HEAD of pressure per
+                    // cell of fan, what it can blow against: a row of
+                    // fans adds up), less as it speeds up, nothing at its
+                    // free speed; and straightens it. Its gas is like any
+                    // other: it gives to pressure, so a fan blowing into a
+                    // closed box stalls at its head instead of packing it
+                    // without end (squeezed hot ahead, drawn freezing
+                    // behind).
+                    //
+                    // (The push is spread over the fan and the cells just
+                    // before and after it, ¼ ½ ¼: the jump of pressure it
+                    // makes is felt by all three, the grid's pressure and
+                    // flow sharing their points; pushed only in the fan,
+                    // its neighbours ran backwards and little got
+                    // through.)
+                    let rho = (p / (t_gas / amb)).max(RHO_MIN);
+                    let push = |su: f32, sv: f32, dx: f32, dy: f32| fan_acc / rho * (1.0 - (su * dx + sv * dy) / FAN_SPEED).clamp(0.0, 2.0) * dt;
+                    let mut fx = 0.0;
+                    let mut fy = 0.0;
+                    for (k, &(ox, oy)) in DIRS.iter().enumerate() {
+                        let (nx, ny) = (x as i32 + ox, y as i32 + oy);
+                        if nx < 0 || ny < 0 || nx >= width as i32 || ny >= h as i32 {
+                            continue;
+                        }
+                        let j = ny as usize * width + nx as usize;
+                        if cf[j] & F_FAN != 0 {
+                            let (dx, dy) = DIRS[(wr.aux[j] & 3) as usize];
+                            // On its axis: just before or after it.
+                            if (dx, dy) == (ox, oy) || (dx, dy) == (-ox, -oy) {
+                                let (dx, dy) = (dx as f32, dy as f32);
+                                let a = 0.25 * push(su, sv, dx, dy);
+                                fx += a * dx;
+                                fy += a * dy;
+                            }
+                        }
+                        let _ = k;
+                    }
                     if c & F_FAN != 0 {
                         let (dx, dy) = DIRS[(wr.aux[i] & 3) as usize];
                         let (dx, dy) = (dx as f32, dy as f32);
-                        let along = su * dx + sv * dy;
-                        let to = if along < FAN_SPEED { (along + fan_acc * dt).min(FAN_SPEED) } else { along };
+                        let along = su * dx + sv * dy + 0.5 * push(su, sv, dx, dy);
                         let across = (-su * dy + sv * dx) * 0.5;
-                        su = dx * to - dy * across;
-                        sv = dy * to + dx * across;
+                        su = dx * along - dy * across;
+                        sv = dy * along + dx * across;
                     }
+                    su += fx;
+                    sv += fy;
                     ur[x] = su;
                     vr[x] = sv;
                     pr0[x] = p;
-                    psr[sx(x, he)] = p;
+                    psr[sx(x, he)] = p - 1.0;
                     tr[x] = st;
                     or[x] = so;
                     sr[x] = ss;
@@ -694,7 +732,7 @@ pub fn step(w: &mut World, dt: f32) {
         let l0 = &mut mg.levels[0];
         let edge = &edge;
         let he = l0.he;
-        rows_mut!(width, [l0.ce, l0.cs, l0.idg, l0.m, l0.b], |y, (er, sr, ir, mr, br)| {
+        rows_mut!(width, [l0.ce, l0.cs, l0.idg, l0.m, l0.b, l0.mass], |y, (er, sr, ir, mr, br, msr)| {
             let (up, dn) = row_nbs(y, width, h, wrap);
             let row = y * width;
             // Not solved (asleep, closed, sealed): held as it is.
@@ -753,16 +791,21 @@ pub fn step(w: &mut World, dt: f32) {
                     // Squeezed or let expand by the flow as it stands.
                     let e = dt * GAMMA * div;
                     let k = sx(x, he);
-                    br[k] = p0[i] * (1.0 - e).clamp(0.25, 2.0) / ti + out;
+                    // (Solved for the pressure less one atmosphere, the outside's:
+                    // pressures near 1 times couplings in the thousands
+                    // would leave nothing of f32's digits for the change.)
+                    br[k] = (p0[i] * (1.0 - e).clamp(0.25, 2.0) - 1.0) / ti;
+                    let _ = out;
                     ir[k] = 1.0 / (1.0 / ti + sum + out);
                     mr[k] = 1.0;
+                    msr[k] = 1.0 / ti;
                 }
             }
         });
     }
     lap(2, &mut clock);
     let active: Vec<bool> = sp.iter().map(|r| !r.is_empty()).collect();
-    b.mg.solve(&active, TILE, PRESSURE_ITERS);
+    b.mg.solve(&active, TILE, FIRST_SWEEPS, SWEEPS, ROUNDS, 1);
     lap(3, &mut clock);
     let ps = &b.mg.levels[0].x;
     let he = b.mg.levels[0].he;
@@ -797,7 +840,7 @@ pub fn step(w: &mut World, dt: f32) {
                     }
                     let fl = flags[i];
                     let nb = nbs(x, row, width, up, dn, wrap);
-                    let p = ps[row + sx(x, he)].clamp(P_MIN, P_MAX);
+                    let p = (1.0 + ps[row + sx(x, he)]).clamp(P_MIN, P_MAX);
                     // The pressure solved for at neighbour k (where the
                     // solve keeps it: rows split even / odd).
                     let pv = |k: usize| {
@@ -808,7 +851,7 @@ pub fn step(w: &mut World, dt: f32) {
                                 2 => dn.unwrap_or(0) + sx(x, he),
                                 _ => up.unwrap_or(0) + sx(x, he),
                             };
-                            ps[j].clamp(P_MIN, P_MAX)
+                            (1.0 + ps[j]).clamp(P_MIN, P_MAX)
                         } else if fl & (OUT_BIT << k) != 0 {
                             1.0
                         } else {
@@ -932,9 +975,9 @@ pub fn step(w: &mut World, dt: f32) {
         relax_thin(w, &mut b, sp);
     }
     lap(4, &mut clock);
-    fix_mass(w, &b, sp, dt);
+    fix_mass(w, &b, &rg, dt);
     if heat_on {
-        fix_energy(w, &b, sp, dt, e0);
+        fix_energy(w, &b, &rg, dt, &e0);
     }
     lap(5, &mut clock);
     w.airb = b;
@@ -1020,44 +1063,43 @@ fn relax_thin(w: &mut World, b: &mut Bufs, sp: &Spans) {
 /// given to) its cells in proportion to how much each changed this step:
 /// where the error was made. (A proportional mass fixer, as weather models
 /// use with this kind of advection.)
-fn fix_mass(w: &mut World, b: &Bufs, sp: &Spans, dt: f32) {
-    let (width, h) = (w.w, w.h);
+fn fix_mass(w: &mut World, b: &Bufs, rg: &Regions, dt: f32) {
+    let width = w.w;
     let amb = w.settings.ambient;
     let (cf, g_old) = (&b.cf, &b.g_old);
     let wr: &World = w;
-    let (old, new, wsum, edge) = (0..h)
-        .into_par_iter()
-        .map(|y| {
-            let mut acc = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-            for &(x0, x1) in spans_of(sp, y) {
-                for x in x0..x1 {
-                    let i = y * width + x;
-                    if cf[i] & (F_OPEN | F_SEALED) != F_OPEN {
-                        continue;
-                    }
-                    let (go, g) = (g_old[i], wr.gd[i]);
-                    acc.0 += go as f64;
-                    acc.1 += g as f64;
-                    acc.2 += ((g - go).abs() + 1e-3 * g) as f64;
-                    let fl = wr.nb_buf[i];
-                    if fl & 0xf0 != 0 {
-                        for d in 0..4 {
-                            if fl & (OUT_BIT << d) != 0 {
-                                let inflow = -(wr.u[i] * EX[d] + wr.v[i] * EY[d]);
-                                acc.3 += (dt * inflow * if inflow > 0.0 { 1.0 } else { g }) as f64;
-                            }
-                        }
+    // Per run: gas before, after, weight, and what crossed void edges.
+    let sums: Vec<[f64; 4]> = rg.per_run(|y, x0, x1| {
+        let mut acc = [0.0f64; 4];
+        for x in x0..x1 {
+            let i = y * width + x;
+            let (go, g) = (g_old[i], wr.gd[i]);
+            acc[0] += go as f64;
+            acc[1] += g as f64;
+            acc[2] += ((g - go).abs() + 1e-3 * g) as f64;
+            let fl = wr.nb_buf[i];
+            if fl & 0xf0 != 0 {
+                for d in 0..4 {
+                    if fl & (OUT_BIT << d) != 0 {
+                        let inflow = -(wr.u[i] * EX[d] + wr.v[i] * EY[d]);
+                        acc[3] += (dt * inflow * if inflow > 0.0 { 1.0 } else { g }) as f64;
                     }
                 }
             }
-            acc
+        }
+        acc
+    });
+    let reg = rg.sum_regions(&sums);
+    let k: Vec<f32> = reg
+        .iter()
+        .map(|a| {
+            let err = (a[0] + a[3] - a[1]) as f32;
+            if a[2] <= 0.0 || err.abs() < 1e-5 * a[0] as f32 { 0.0 } else { err / a[2] as f32 }
         })
-        .reduce(|| (0.0, 0.0, 0.0, 0.0), |a, c| (a.0 + c.0, a.1 + c.1, a.2 + c.2, a.3 + c.3));
-    let err = (old + edge - new) as f32;
-    if wsum <= 0.0 || err.abs() < 1e-5 * old as f32 {
+        .collect();
+    if k.iter().all(|&k| k == 0.0) {
         return;
     }
-    let k = err / wsum as f32;
     let heat_on = w.settings.gas_heat;
     let mut gd = std::mem::take(&mut w.gd);
     let mut pr = std::mem::take(&mut w.pr);
@@ -1065,12 +1107,13 @@ fn fix_mass(w: &mut World, b: &Bufs, sp: &Spans, dt: f32) {
     let mut tt = std::mem::take(&mut w.t);
     let wr: &World = w;
     rows_mut!(width, [gd, pr, gt, tt], |y, (gdr, prr, gtr, ttr)| {
-        for &(x0, x1) in spans_of(sp, y) {
+        for (j, &(x0, x1)) in rg.rows[y].iter().enumerate() {
+            let k = k[rg.reg[rg.start[y] + j] as usize];
+            if k == 0.0 {
+                continue;
+            }
             for x in x0..x1 {
                 let i = y * width + x;
-                if cf[i] & (F_OPEN | F_SEALED) != F_OPEN {
-                    continue;
-                }
                 let g = gdr[x];
                 let ng = (g + k * ((g - g_old[i]).abs() + 1e-3 * g)).max(0.1 * g);
                 gdr[x] = ng;
@@ -1097,25 +1140,141 @@ fn fix_mass(w: &mut World, b: &Bufs, sp: &Spans, dt: f32) {
     w.t = tt;
 }
 
-/// Σ amount × temperature over the awake open air (not sealed spaces,
-/// not vapour cells, which keep their own).
-fn gas_heat(w: &World, cf: &[u8], sp: &Spans) -> f64 {
-    let width = w.w;
-    (0..w.h)
-        .into_par_iter()
-        .map(|y| {
-            let mut e = 0.0f64;
-            for &(x0, x1) in spans_of(sp, y) {
-                for x in x0..x1 {
-                    let i = y * width + x;
-                    if cf[i] & (F_OPEN | F_SEALED | F_VAPOUR) == F_OPEN {
-                        e += (w.gd[i].max(0.0) * w.gt[i]) as f64;
+/// The awake open gas (not sealed spaces), as the stretches of each row
+/// it fills (runs) and the connected bodies of gas they make up (regions).
+/// Gas and heat put right are put right in the body of gas they went
+/// astray in: taken back from the whole world, gas stirred in a closed box
+/// leaked out through its walls, a little each step.
+pub struct Regions {
+    /// Each row's runs (x0..x1).
+    rows: Vec<Vec<(usize, usize)>>,
+    /// Index of each row's first run.
+    start: Vec<usize>,
+    /// Each run's region.
+    reg: Vec<u32>,
+    n: usize,
+}
+
+impl Regions {
+    fn find(cf: &[u8], sp: &Spans, width: usize, h: usize, wrap: bool) -> Regions {
+        let ok = |i: usize| cf[i] & (F_OPEN | F_SEALED) == F_OPEN;
+        let rows: Vec<Vec<(usize, usize)>> = (0..h)
+            .into_par_iter()
+            .map(|y| {
+                let mut v: Vec<(usize, usize)> = Vec::new();
+                for &(x0, x1) in spans_of(sp, y) {
+                    let mut x = x0;
+                    while x < x1 {
+                        if ok(y * width + x) {
+                            let s = x;
+                            while x < x1 && ok(y * width + x) {
+                                x += 1;
+                            }
+                            // (Spans that meet: one run.)
+                            match v.last_mut() {
+                                Some(l) if l.1 == s => l.1 = x,
+                                _ => v.push((s, x)),
+                            }
+                        } else {
+                            x += 1;
+                        }
                     }
                 }
+                v
+            })
+            .collect();
+        let mut start = Vec::with_capacity(h + 1);
+        let mut n = 0;
+        for r in &rows {
+            start.push(n);
+            n += r.len();
+        }
+        start.push(n);
+        let mut parent: Vec<u32> = (0..n as u32).collect();
+        fn root(p: &mut [u32], mut a: u32) -> u32 {
+            while p[a as usize] != a {
+                p[a as usize] = p[p[a as usize] as usize];
+                a = p[a as usize];
             }
-            e
-        })
-        .sum()
+            a
+        }
+        let mut join = |p: &mut Vec<u32>, a: usize, b: usize| {
+            let (ra, rb) = (root(p, a as u32), root(p, b as u32));
+            if ra != rb {
+                p[ra.max(rb) as usize] = ra.min(rb);
+            }
+        };
+        let link_rows = |p: &mut Vec<u32>, ya: usize, yb: usize, join: &mut dyn FnMut(&mut Vec<u32>, usize, usize)| {
+            let (ra, rb) = (&rows[ya], &rows[yb]);
+            let (mut i, mut j) = (0, 0);
+            while i < ra.len() && j < rb.len() {
+                let (a, b) = (ra[i], rb[j]);
+                if a.0 < b.1 && b.0 < a.1 {
+                    join(p, start[ya] + i, start[yb] + j);
+                }
+                if a.1 < b.1 { i += 1 } else { j += 1 }
+            }
+        };
+        for y in 0..h {
+            let r = &rows[y];
+            if wrap && r.len() > 1 && r[0].0 == 0 && r[r.len() - 1].1 == width {
+                join(&mut parent, start[y], start[y] + r.len() - 1);
+            }
+            if y > 0 {
+                link_rows(&mut parent, y - 1, y, &mut join);
+            }
+        }
+        if wrap && h > 1 {
+            link_rows(&mut parent, h - 1, 0, &mut join);
+        }
+        let mut id = vec![u32::MAX; n];
+        let mut reg = vec![0u32; n];
+        let mut regions = 0u32;
+        for r in 0..n {
+            let t = root(&mut parent, r as u32) as usize;
+            if id[t] == u32::MAX {
+                id[t] = regions;
+                regions += 1;
+            }
+            reg[r] = id[t];
+        }
+        Regions { rows, start, reg, n: regions as usize }
+    }
+
+    /// A sum for each run, in run order.
+    fn per_run<const K: usize>(&self, f: impl Fn(usize, usize, usize) -> [f64; K] + Sync) -> Vec<[f64; K]> {
+        let per_row: Vec<Vec<[f64; K]>> = self.rows.par_iter().enumerate().map(|(y, r)| r.iter().map(|&(x0, x1)| f(y, x0, x1)).collect()).collect();
+        per_row.into_iter().flatten().collect()
+    }
+
+    /// The runs' sums added up by region.
+    fn sum_regions<const K: usize>(&self, runs: &[[f64; K]]) -> Vec<[f64; K]> {
+        let mut out = vec![[0.0f64; K]; self.n];
+        for (r, a) in runs.iter().enumerate() {
+            let o = &mut out[self.reg[r] as usize];
+            for k in 0..K {
+                o[k] += a[k];
+            }
+        }
+        out
+    }
+}
+
+/// Σ amount × temperature over each awake body of open air (vapour cells,
+/// which keep their own, left out), by region.
+fn gas_heat(w: &World, cf: &[u8], rg: &Regions) -> Vec<f64> {
+    let width = w.w;
+    let runs = rg.per_run(|y, x0, x1| {
+        let mut e = 0.0f64;
+        for x in x0..x1 {
+            let i = y * width + x;
+            if cf[i] & F_VAPOUR == 0 {
+                e += (w.gd[i].max(0.0) * w.gt[i]) as f64;
+            }
+        }
+        [e]
+    });
+    rg.sum_regions(&runs).into_iter().map(|a| a[0]).collect()
 }
 
 /// Keep the gas's heat. The step works out each cell's squeezing from
@@ -1123,66 +1282,71 @@ fn gas_heat(w: &World, cf: &[u8], sp: &Spans) -> f64 {
 /// warming and cooling don't quite pair up (`fix_mass` puts the gas back,
 /// but not the heat): in a hot plume shaken by sound, heat came from
 /// nowhere, a little each step, until wisps of gas were at thousands of
-/// K and a closed world full of air glowed for ever. What the awake air
-/// gained or lost, beyond what crossed void edges, is given back (or
-/// taken) through all of it, in proportion to each cell's heat (handed to
-/// the cells that changed most, it went into the flames, the hottest of
+/// K and a closed world full of air glowed for ever. What each body of
+/// awake air gained or lost, beyond what crossed void edges, is given back
+/// (or taken) through all of it, in proportion to each cell's heat (handed
+/// to the cells that changed most, it went into the flames, the hottest of
 /// all). (Its motion's energy, a tiny part, is let be.)
-fn fix_energy(w: &mut World, b: &Bufs, sp: &Spans, dt: f32, e0: f64) {
-    let (width, h) = (w.w, w.h);
+fn fix_energy(w: &mut World, b: &Bufs, rg: &Regions, dt: f32, e0: &[f64]) {
+    let width = w.w;
     let amb = w.settings.ambient;
     let cf = &b.cf;
     let wr: &World = w;
-    let (e1, wsum, edge) = (0..h)
-        .into_par_iter()
-        .map(|y| {
-            let mut acc = (0.0f64, 0.0f64, 0.0f64);
-            for &(x0, x1) in spans_of(sp, y) {
-                for x in x0..x1 {
-                    let i = y * width + x;
-                    if cf[i] & (F_OPEN | F_SEALED | F_VAPOUR) != F_OPEN {
-                        continue;
-                    }
-                    let e = wr.gd[i].max(0.0) * wr.gt[i];
-                    acc.0 += e as f64;
-                    acc.1 += e as f64;
-                    let fl = wr.nb_buf[i];
-                    if fl & 0xf0 != 0 {
-                        for d in 0..4 {
-                            if fl & (OUT_BIT << d) != 0 {
-                                // In from outside: fresh air (amount 1 at
-                                // the ambient temperature); out: this cell's.
-                                let inflow = -(wr.u[i] * EX[d] + wr.v[i] * EY[d]);
-                                acc.2 += (dt * inflow * if inflow > 0.0 { amb } else { e }) as f64;
-                            }
-                        }
+    let sums: Vec<[f64; 2]> = rg.per_run(|y, x0, x1| {
+        let mut acc = [0.0f64; 2];
+        for x in x0..x1 {
+            let i = y * width + x;
+            if cf[i] & F_VAPOUR != 0 {
+                continue;
+            }
+            let e = wr.gd[i].max(0.0) * wr.gt[i];
+            acc[0] += e as f64;
+            let fl = wr.nb_buf[i];
+            if fl & 0xf0 != 0 {
+                for d in 0..4 {
+                    if fl & (OUT_BIT << d) != 0 {
+                        // In from outside: fresh air (amount 1 at the
+                        // ambient temperature); out: this cell's.
+                        let inflow = -(wr.u[i] * EX[d] + wr.v[i] * EY[d]);
+                        acc[1] += (dt * inflow * if inflow > 0.0 { amb } else { e }) as f64;
                     }
                 }
             }
-            acc
+        }
+        acc
+    });
+    let reg = rg.sum_regions(&sums);
+    let k: Vec<f32> = reg
+        .iter()
+        .zip(e0)
+        .map(|(a, &e0)| {
+            let err = (e0 + a[1] - a[0]) as f32;
+            if a[0] <= 0.0 || err.abs() < 1e-6 * e0 as f32 { 0.0 } else { (err / a[0] as f32).clamp(-0.05, 0.05) }
         })
-        .reduce(|| (0.0, 0.0, 0.0), |a, c| (a.0 + c.0, a.1 + c.1, a.2 + c.2));
-    let err = (e0 + edge - e1) as f32;
-    if wsum <= 0.0 || err.abs() < 1e-6 * e0 as f32 {
+        .collect();
+    if k.iter().all(|&k| k == 0.0) {
         return;
     }
-    let k = err / wsum as f32;
     let mut gt = std::mem::take(&mut w.gt);
     let mut tt = std::mem::take(&mut w.t);
     let mut pr = std::mem::take(&mut w.pr);
     let wr: &World = w;
     rows_mut!(width, [gt, tt, pr], |y, (gtr, ttr, prr)| {
-        for &(x0, x1) in spans_of(sp, y) {
+        for (j, &(x0, x1)) in rg.rows[y].iter().enumerate() {
+            let k = k[rg.reg[rg.start[y] + j] as usize];
+            if k == 0.0 {
+                continue;
+            }
             for x in x0..x1 {
                 let i = y * width + x;
-                if cf[i] & (F_OPEN | F_SEALED | F_VAPOUR) != F_OPEN {
+                if cf[i] & F_VAPOUR != 0 {
                     continue;
                 }
                 let g = wr.gd[i].max(0.0);
                 if g <= 1e-6 {
                     continue;
                 }
-                let t = (gtr[x] * (1.0 + k).clamp(0.95, 1.05)).max(1.0);
+                let t = (gtr[x] * (1.0 + k)).max(1.0);
                 gtr[x] = t;
                 if wr.mat[i] == mat::EMPTY {
                     ttr[x] = t;
