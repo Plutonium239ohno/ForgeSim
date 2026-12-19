@@ -39,7 +39,12 @@ pub struct Link {
 
 /// Sensors: what a link starts from.
 pub fn is_sensor(m: Mat) -> bool {
-    matches!(m, CONTACT | SWITCH | CLOCK | DETECTOR)
+    matches!(m, CONTACT | SWITCH | CLOCK | DETECTOR) || (PRESSURE_SENSOR..=MATTER_SENSOR).contains(&m)
+}
+
+/// Sensors that read their cell each step (on at or above a setting).
+fn reads(m: Mat) -> bool {
+    m == CLOCK || m == DETECTOR || (PRESSURE_SENSOR..=MATTER_SENSOR).contains(&m)
 }
 
 /// Devices a link can switch.
@@ -69,7 +74,7 @@ pub fn lit(m: Mat, aux: u16) -> bool {
     match m {
         SWITCH => aux & 1 != 0,
         CONTACT => aux & (NOW | SEEN) != 0,
-        CLOCK | DETECTOR => aux & LIT != 0,
+        m if reads(m) => aux & LIT != 0,
         _ => false,
     }
 }
@@ -142,7 +147,7 @@ impl World {
         } else if is_sensor(ma) && is_sensor(mb) {
             return Err("those are both sensors: link a sensor to a device");
         } else {
-            return Err("link a sensor (contact, switch, clock, heat sensor) to a device");
+            return Err("link a sensor (from the Sensors list) to a device");
         };
         let (sf, st) = (self.stretch(from), self.stretch(to));
         if self.links.iter().any(|l| sf.contains(&l.from) && st.contains(&l.to)) {
@@ -208,10 +213,10 @@ fn find_sensors(w: &mut World) {
     w.groups = Groups::default();
     for layer in 0..crate::world::LAYERS as u8 {
         let mats: &[Mat] = if layer == 0 { &w.mat } else { &w.layers[layer as usize - 1].mat };
-        if !has(mats, |m| (CONTACT..=CLOCK).contains(&m) | (m == DETECTOR)) {
+        if !has(mats, |m| (CONTACT..=CLOCK).contains(&m) | (m == DETECTOR) | (PRESSURE_SENSOR..=MATTER_SENSOR).contains(&m)) {
             continue;
         }
-        let found = mats.iter().enumerate().filter(|&(_, &m)| m == CONTACT || m == CLOCK || m == DETECTOR);
+        let found = mats.iter().enumerate().filter(|&(_, &m)| m == CONTACT || reads(m));
         w.sensors.extend(found.map(|(i, _)| End { layer, cell: i as u32 }));
     }
     let contacts: Vec<End> = w.sensors.iter().copied().filter(|&e| w.mat_at(e) == CONTACT).collect();
@@ -353,6 +358,27 @@ fn drive(w: &mut World, only_instant: bool) -> Vec<End> {
     out
 }
 
+/// What a sensor reads, in the units its setting is in: heat sensors
+/// their own temperature, the air thermometer the gas's (K); pressure
+/// sensors hundredths of an atmosphere; flow sensors cm/s; matter sensors
+/// 1 while touched, else 0. None: nothing to read (no gas).
+pub fn reading(w: &World, m: Mat, i: usize) -> Option<f32> {
+    match m {
+        DETECTOR => Some(w.t[i]),
+        AIR_THERMOMETER => (w.gd[i] >= 0.0).then(|| w.gt[i]),
+        PRESSURE_SENSOR => (w.gd[i] >= 0.0).then(|| w.pr[i] * 100.0),
+        FLOW_SENSOR => (w.gd[i] >= 0.0).then(|| (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt() * DX * 100.0),
+        MATTER_SENSOR => {
+            let (x, y) = (i % w.w, i / w.w);
+            let touched = crate::devices::DIRS.iter().any(|&(dx, dy)| {
+                w.nb(x, y, dx, dy).is_some_and(|j| w.body[j] != 0 || (matches!(mat::get(w.mat[j]).kind, Kind::Powder | Kind::Liquid | Kind::Gas) && !crate::devices::is_device(w.mat[j])))
+            });
+            Some(if touched { 1.0 } else { 0.0 })
+        }
+        _ => None,
+    }
+}
+
 /// One step: sensors, then the devices linked to them.
 pub fn step(w: &mut World) {
     find_sensors(w);
@@ -363,7 +389,7 @@ pub fn step(w: &mut World) {
     for &e in &sensors {
         let (layer, i) = (e.layer, e.cell as usize);
         let m = w.mat_on(layer, i);
-        if !(m == CLOCK || m == DETECTOR) {
+        if !reads(m) {
             continue;
         }
         let a = w.aux_at(e);
@@ -373,7 +399,12 @@ pub fn step(w: &mut World) {
             (a & !LIT) | if on { LIT } else { 0 }
         } else {
             let set = a & !LIT;
-            let on = set > 0 && layer == 0 && w.t[i] >= set as f32;
+            let on = layer == 0
+                && match (m, reading(w, m, i)) {
+                    (MATTER_SENSOR, Some(r)) => r > 0.5,
+                    (_, Some(r)) => set > 0 && r >= set as f32,
+                    _ => false,
+                };
             set | if on { LIT } else { 0 }
         };
         if na != a {

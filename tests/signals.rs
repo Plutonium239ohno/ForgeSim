@@ -242,3 +242,88 @@ fn a_fast_cam_works_a_valve_every_pass() {
     assert!(opened * 10 >= passes * 7, "the valve opens on (nearly) every pass: {opened} of {passes}");
     assert!(open < 80, "and is shut between: open {open} of 120 steps");
 }
+
+/// Is the sensor at (x, y) on?
+fn on(w: &World, x: usize, y: usize) -> bool {
+    let i = w.idx(x, y);
+    forge_sim::signals::lit(w.mat[i], w.aux[i])
+}
+
+#[test]
+fn a_pressure_sensor_reads_the_gas_through_it() {
+    // A sealed box, a pressure sensor (on above 1.2 atm) in it; air
+    // passes through the sensor.
+    let mut w = world(80, 60);
+    fill(&mut w, 10, 10, 70, 12, STONE, 0);
+    fill(&mut w, 10, 48, 70, 50, STONE, 0);
+    fill(&mut w, 10, 12, 12, 48, STONE, 0);
+    fill(&mut w, 68, 12, 70, 48, STONE, 0);
+    fill(&mut w, 38, 28, 42, 32, PRESSURE_SENSOR, 120);
+    run(&mut w, 5);
+    assert!(!on(&w, 40, 30), "1 atm: off");
+    for y in 12..48 {
+        for x in 12..68 {
+            let i = w.idx(x, y);
+            w.gd[i] *= 1.5;
+            w.pr[i] *= 1.5;
+        }
+    }
+    run(&mut w, 5);
+    assert!(on(&w, 40, 30), "1.5 atm: on (reads {} atm)", w.pr[w.idx(40, 30)]);
+}
+
+#[test]
+fn a_flow_sensor_feels_a_fan() {
+    // A duct: a fan blowing along it, a flow sensor downstream, linked to
+    // nothing but on while the air moves past it fast enough.
+    let mut w = world(160, 40);
+    fill(&mut w, 0, 10, 160, 12, STONE, 0);
+    fill(&mut w, 0, 28, 160, 30, STONE, 0);
+    fill(&mut w, 30, 12, 36, 28, FAN, 0);
+    fill(&mut w, 100, 18, 102, 22, FLOW_SENSOR, 10);
+    run(&mut w, 240);
+    let i = w.idx(100, 20);
+    assert!(on(&w, 100, 20), "on in the draught: {} cm/s", forge_sim::signals::reading(&w, FLOW_SENSOR, i).unwrap());
+    // The fan switched off by a switch: it stops, and the draught dies.
+    fill(&mut w, 5, 2, 7, 4, SWITCH, 0);
+    w.link(end(&w, 0, 5, 2), end(&w, 0, 31, 20)).unwrap();
+    run(&mut w, 400);
+    assert!(!on(&w, 100, 20), "off once still: {} cm/s", forge_sim::signals::reading(&w, FLOW_SENSOR, i).unwrap());
+}
+
+#[test]
+fn a_matter_sensor_feels_sand_and_runs_a_heater() {
+    let mut w = world(60, 60);
+    fill(&mut w, 20, 50, 40, 52, MATTER_SENSOR, 0);
+    fill(&mut w, 50, 50, 54, 54, HEATER, 800);
+    w.link(end(&w, 0, 21, 50), end(&w, 0, 51, 51)).unwrap();
+    run(&mut w, 5);
+    assert!(!on(&w, 25, 50));
+    let h = w.idx(52, 52);
+    assert!(w.aux[h] & OFF != 0, "nothing on it: the heater's off");
+    fill(&mut w, 25, 30, 30, 35, SAND, 0);
+    run(&mut w, 60);
+    assert!(on(&w, 25, 50), "sand landed on it: on");
+    assert!(w.aux[h] & OFF == 0, "and the heater with it");
+}
+
+#[test]
+fn an_air_thermometer_reads_the_air_not_itself() {
+    let mut w = world(60, 60);
+    fill(&mut w, 28, 28, 32, 32, AIR_THERMOMETER, 400);
+    run(&mut w, 2);
+    assert!(!on(&w, 30, 30));
+    // Hot air blown in round it: it reads it within a moment.
+    for y in 20..40 {
+        for x in 20..40 {
+            let i = w.idx(x, y);
+            w.gt[i] = 600.0;
+            if w.mat[i] == EMPTY {
+                w.t[i] = 600.0;
+            }
+        }
+    }
+    run(&mut w, 3);
+    let i = w.idx(30, 30);
+    assert!(on(&w, 30, 30), "the air's hot: on ({} K)", w.gt[i]);
+}

@@ -122,6 +122,13 @@ fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
             let o = if w.mat[i] == mat::CHECK_OPEN { 0.6 } else { 1.0 };
             c.map(|v| v * f * o)
         }
+        Device::Gauge | Device::Presence => {
+            // Bright while on; gauges a fine grille (the air passes).
+            let on = forge_sim::signals::lit(w.mat[i], w.aux[i]);
+            let grille = d == Device::Gauge && (x + 2 * y).rem_euclid(3) == 0;
+            let f = if grille { 0.7 } else { 1.0 } * if on { 1.25 } else { 0.7 };
+            c.map(|v| (v * f + if on { 0.12 } else { 0.0 }).min(1.0))
+        }
         Device::Detector | Device::Heater | Device::Cooler | Device::Drain | Device::Spawner => {
             let edge = (x + y).rem_euclid(2) == 0;
             c.map(|v| v * if edge { 1.0 } else { 0.85 })

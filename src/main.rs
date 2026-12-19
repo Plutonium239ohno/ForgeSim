@@ -511,7 +511,8 @@ fn readouts(w: &World, app: &App) -> Vec<Label> {
     let mut seen = vec![false; w.mat.len()];
     for s in 0..w.mat.len() {
         let m = w.mat[s];
-        if seen[s] || !(m == mat::DETECTOR || m == mat::TURBINE) {
+        let gauge = matches!(m, mat::DETECTOR | mat::AIR_THERMOMETER | mat::PRESSURE_SENSOR | mat::FLOW_SENSOR);
+        if seen[s] || !(gauge || m == mat::TURBINE) {
             continue;
         }
         let mut stack = vec![s];
@@ -519,7 +520,7 @@ fn readouts(w: &World, app: &App) -> Vec<Label> {
         let (mut n, mut sum, mut sx, mut miny) = (0.0f32, 0.0f32, 0.0f32, f32::MAX);
         while let Some(i) = stack.pop() {
             n += 1.0;
-            sum += if m == mat::DETECTOR { w.t[i] } else { w.power[i] };
+            sum += if gauge { signals::reading(w, m, i).unwrap_or(0.0) } else { w.power[i] };
             let (x, y) = (i % w.w, i / w.w);
             sx += x as f32;
             miny = miny.min(y as f32);
@@ -533,7 +534,12 @@ fn readouts(w: &World, app: &App) -> Vec<Label> {
                 }
             }
         }
-        let text = if m == mat::DETECTOR { app.fmt_t(sum / n) } else { fmt_power(sum) };
+        let text = match m {
+            mat::DETECTOR | mat::AIR_THERMOMETER => app.fmt_t(sum / n),
+            mat::PRESSURE_SENSOR => format!("{:.2} atm", sum / n / 100.0),
+            mat::FLOW_SENSOR => format!("{:.0} cm/s", sum / n),
+            _ => fmt_power(sum),
+        };
         out.push(Label { at: vec2(sx / n + 0.5, miny) * CELL_PX, text });
     }
     out
@@ -1610,7 +1616,7 @@ async fn main() {
         // Plain keys wait a moment after Ctrl is let go (Ctrl+X, C, S... let
         // go of in the wrong order shouldn't erase, cool, select).
         if !ctrl && !app.menu && get_time() - ctrl_at > 0.2 {
-            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8];
+            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9];
             for (k, key) in digits.iter().enumerate() {
                 if is_key_pressed(*key) {
                     app.open = if app.open == Some(k) { None } else { Some(k) };
@@ -1853,7 +1859,13 @@ fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
     match m {
         mat::SPAWNER => v.push(if w.aux[i] & 0xff == 0 { "makes: (touch it with something)".into() } else { format!("makes {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
         mat::HEATER | mat::COOLER => v.push(format!("holds {}", app.fmt_t((w.aux[i] & !signals::OFF) as f32))),
-        mat::DETECTOR => v.push(format!("on above {}", app.fmt_t((w.aux[i] & !signals::LIT) as f32))),
+        mat::DETECTOR | mat::AIR_THERMOMETER => v.push(format!("on above {}", app.fmt_t((w.aux[i] & !signals::LIT) as f32))),
+        mat::PRESSURE_SENSOR => v.push(format!("on above {:.2} atm", (w.aux[i] & !signals::LIT) as f32 / 100.0)),
+        mat::FLOW_SENSOR => v.push(format!("on above {} cm/s", w.aux[i] & !signals::LIT)),
+        mat::CHECK_VALVE | mat::CHECK_OPEN => v.push(format!("lets by {}{}", ["→", "↓", "←", "↑"][(w.aux[i] & 3) as usize], if m == mat::CHECK_OPEN { ", open" } else { ", shut" })),
+        mat::HOT_FILTER => v.push(format!("passes above {}", app.fmt_t(w.aux[i] as f32))),
+        mat::COLD_FILTER => v.push(format!("passes below {}", app.fmt_t(w.aux[i] as f32))),
+        mat::ONLY_FILTER => v.push(if w.aux[i] == 0 { "passes: (the first thing to try)".into() } else { format!("passes only {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
         mat::CLOCK => v.push(format!("every {:.2} s", (w.aux[i] & !signals::LIT) as f32 / 60.0)),
         mat::VALVE => v.push("closed".into()),
         mat::VALVE_OPEN => v.push("open".into()),

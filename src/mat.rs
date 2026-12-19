@@ -41,6 +41,8 @@ pub enum Group {
     Fuels,
     Explosives,
     Devices,
+    /// Sensors: what links start from.
+    Sensors,
     /// Filters and one-way valves.
     Filters,
     /// Not in the palette (molten metals: paint the metal with Molten on;
@@ -120,6 +122,10 @@ pub enum Device {
     Filter,
     /// Lets gas and matter through one way only.
     Check,
+    /// Reads the gas passing through it (pressure, flow, temperature).
+    Gauge,
+    /// On while matter touches it.
+    Presence,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -293,6 +299,14 @@ pub const ONLY_FILTER: Mat = ALCOHOL + 16;
 /// front (gas and matter pass the way it points, aux & 3).
 pub const CHECK_VALVE: Mat = ALCOHOL + 17;
 pub const CHECK_OPEN: Mat = ALCOHOL + 18;
+/// Sensors the gas passes through: on at or above their setting (aux, its
+/// low 15 bits): pressure in hundredths of an atmosphere, flow in cm/s,
+/// gas temperature in K.
+pub const PRESSURE_SENSOR: Mat = ALCOHOL + 19;
+pub const FLOW_SENSOR: Mat = ALCOHOL + 20;
+pub const AIR_THERMOMETER: Mat = ALCOHOL + 21;
+/// On while a grain, drop, vapour or moving object touches it.
+pub const MATTER_SENSOR: Mat = ALCOHOL + 22;
 
 /// A filter (of any kind).
 pub fn is_filter(m: Mat) -> bool {
@@ -669,7 +683,7 @@ fn build() -> Vec<Material> {
     // Gas, and the heat it carries, pass through a drain as through open
     // space; it has next to no heat of its own.
     add(DRAIN, Material { rho: 30.0, cp: 1000.0, eps: 0.05, ..dev("Drain", [96, 48, 128], Device::Drain, 0.03, true, "deletes whatever falls, flows or drifts into it; air, pressure and heat pass through") });
-    add(DETECTOR, dev("Heat sensor", [226, 206, 80], Device::Detector, 50.0, false, "reads the temperature where it is; on above the temperature it's set to (link it with the wire tool, W)"));
+    add(DETECTOR, Material { group: G::Sensors, ..dev("Heat sensor", [226, 206, 80], Device::Detector, 50.0, false, "reads the temperature where it is; on above the temperature it's set to (link it with the wire tool, W)") });
     add(FAN, dev("Fan", [150, 170, 192], Device::Fan, 1.0, true, "blows gas the way it was drawn, harder the deeper the fan; anything that falls or drifts into it is thrown out the front"));
     add(PUMP, dev("Pump", [86, 116, 200], Device::Pump, 1.0, false, "moves liquids and powders the way it was drawn"));
     add(TURBINE, dev("Turbine", [182, 178, 120], Device::Turbine, 1.0, true, "turned by gas flowing through: power"));
@@ -856,9 +870,9 @@ fn build() -> Vec<Material> {
         k: 50.0,
         ..dev("Spark plug", [236, 226, 150], Device::Spark, 50.0, false, "sparks when a moving object touches it, or when a sensor linked to it comes on (wire tool, W)")
     });
-    v.push(dev("Contact", [120, 220, 170], Device::Contact, 50.0, false, "on while a moving object touches or passes over it (they pass over it): link it to a device with the wire tool (W). Goes on parts layers too"));
-    v.push(dev("Switch", [220, 120, 120], Device::Switch, 50.0, false, "click it with the wire tool (W) to turn it on and off; link it to devices to control them. Goes on parts layers too"));
-    v.push(dev("Clock", [160, 140, 230], Device::Clock, 50.0, false, "on for half of every period, set when painted: link it to devices to run them by turns. Goes on parts layers too"));
+    v.push(Material { group: Group::Sensors, ..dev("Contact", [120, 220, 170], Device::Contact, 50.0, false, "on while a moving object touches or passes over it (they pass over it): link it to a device with the wire tool (W). Goes on parts layers too") });
+    v.push(Material { group: Group::Sensors, ..dev("Switch", [220, 120, 120], Device::Switch, 50.0, false, "click it with the wire tool (W) to turn it on and off; link it to devices to control them. Goes on parts layers too") });
+    v.push(Material { group: Group::Sensors, ..dev("Clock", [160, 140, 230], Device::Clock, 50.0, false, "on for half of every period, set when painted: link it to devices to run them by turns. Goes on parts layers too") });
     v.push(dev("Valve", [150, 120, 90], Device::Valve, 30.0, false, "a wall that opens while a sensor linked to it is on (wire tool, W): gas, liquids and powders pass"));
     v.push(Material {
         group: Group::Hidden,
@@ -876,6 +890,12 @@ fn build() -> Vec<Material> {
     v.push(filter("Picky filter", [200, 150, 210], false, "only one material passes: the first that tries"));
     v.push(Material { group: Group::Filters, ..dev("One-way valve", [140, 190, 150], Device::Check, 30.0, false, "opens while the pressure behind it is higher than in front (a reed valve): gas and anything else pass only the way it points") });
     v.push(Material { group: Group::Hidden, ..dev("One-way valve (open)", [170, 220, 180], Device::Check, 30.0, true, "an open one-way valve") });
+    // (Light, so they read the gas, not their own warmth.)
+    let gauge = |name: &'static str, color: [u8; 3], desc: &'static str| Material { group: Group::Sensors, rho: 30.0, cp: 1000.0, eps: 0.05, ..dev(name, color, Device::Gauge, 0.03, true, desc) };
+    v.push(gauge("Pressure sensor", [120, 200, 220], "air passes through it; on at or above the pressure it's set to (link it with the wire tool, W)"));
+    v.push(gauge("Flow sensor", [150, 220, 200], "air passes through it; on while the air through it moves at least as fast as it's set to (wire tool, W)"));
+    v.push(gauge("Air thermometer", [240, 170, 120], "air passes through it; reads the air's temperature, on above the temperature it's set to (wire tool, W)"));
+    v.push(Material { group: Group::Sensors, ..dev("Matter sensor", [200, 220, 120], Device::Presence, 50.0, false, "on while a grain, drop, vapour or moving object touches it (wire tool, W)") });
     v
 }
 
@@ -932,7 +952,7 @@ pub fn molten_of(m: Mat) -> Mat {
 }
 
 /// The palette groups, in order.
-pub const GROUPS: [(Group, &str); 8] = [
+pub const GROUPS: [(Group, &str); 9] = [
     (Group::Solids, "Solids"),
     (Group::Metals, "Metals"),
     (Group::Liquids, "Liquids"),
@@ -940,6 +960,7 @@ pub const GROUPS: [(Group, &str); 8] = [
     (Group::Fuels, "Fuels"),
     (Group::Explosives, "Explosives"),
     (Group::Devices, "Devices"),
+    (Group::Sensors, "Sensors"),
     (Group::Filters, "Filters"),
 ];
 

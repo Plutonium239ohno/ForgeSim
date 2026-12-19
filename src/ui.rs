@@ -91,6 +91,9 @@ pub struct App {
     /// A heat sensor comes on above this (K).
     pub sensor_t: f32,
     pub filter_t: f32,
+    /// Pressure and flow sensors' settings (atm, cm/s).
+    pub press_set: f32,
+    pub flow_set: f32,
     /// A clock's period (s).
     pub clock_s: f32,
     pub cooler_t: f32,
@@ -147,6 +150,8 @@ impl App {
             heater_t: 1273.15,
             sensor_t: 373.15,
             filter_t: 373.15,
+            press_set: 1.5,
+            flow_set: 20.0,
             clock_s: 1.0,
             cooler_t: 253.15,
             dir: 0,
@@ -200,7 +205,9 @@ impl App {
             mat::COOLER => self.cooler_t as u16,
             mat::FAN | mat::PUMP | mat::CHECK_VALVE => self.dir as u16,
             mat::HOT_FILTER | mat::COLD_FILTER => self.filter_t as u16,
-            mat::DETECTOR => self.sensor_t as u16,
+            mat::DETECTOR | mat::AIR_THERMOMETER => self.sensor_t as u16,
+            mat::PRESSURE_SENSOR => (self.press_set * 100.0).round().clamp(1.0, 32000.0) as u16,
+            mat::FLOW_SENSOR => self.flow_set.round().clamp(1.0, 32000.0) as u16,
             // In steps (60 a second).
             mat::CLOCK => (self.clock_s * 60.0).round().clamp(2.0, 30000.0) as u16,
             _ => 0,
@@ -472,6 +479,12 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                 disc(cx, cy, s * 0.68, c);
                 disc(cx, cy, s * 0.28, bg);
             }
+            Group::Sensors => {
+                // A dial: a ring, a needle.
+                arc(cx, cy + s * 0.25, s * 0.85, PI, TAU, 2.2, c);
+                stroke(vec2(cx, cy + s * 0.25), vec2(cx + s * 0.45, cy - s * 0.35), 2.2, c);
+                disc(cx, cy + s * 0.25, s * 0.18, c);
+            }
             Group::Filters => {
                 // A funnel.
                 fill_poly(&[vec2(cx - s * 0.95, cy - s * 0.7), vec2(cx + s * 0.95, cy - s * 0.7), vec2(cx + s * 0.2, cy + s * 0.15), vec2(cx - s * 0.2, cy + s * 0.15)], c);
@@ -703,8 +716,8 @@ fn options_h(app: &App, g: Group) -> f32 {
             mat::CHECK_VALVE => 34.0,
             _ => 0.0,
         },
-        Group::Devices => match app.material {
-            mat::HEATER | mat::COOLER | mat::DETECTOR | mat::CLOCK => 38.0,
+        Group::Devices | Group::Sensors => match app.material {
+            mat::HEATER | mat::COOLER | mat::DETECTOR | mat::CLOCK | mat::AIR_THERMOMETER | mat::PRESSURE_SENSOR | mat::FLOW_SENSOR => 38.0,
             mat::FAN | mat::PUMP => 34.0,
             mat::SPAWNER => 22.0,
             _ => 0.0,
@@ -980,15 +993,21 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
     if matches!(g, Group::Metals | Group::Solids) && c.toggle("Powdered", &mut app.powdered) && app.powdered {
         app.molten = false;
     }
-    if g == Group::Devices {
+    if matches!(g, Group::Devices | Group::Sensors) {
         let celsius = app.celsius;
         let ft = move |v: f32| if celsius { format!("{:.0} °C", v - 273.15) } else { format!("{v:.0} K") };
         match app.material {
             mat::HEATER => {
                 c.slider("Holds", &mut app.heater_t, 300.0, 3500.0, false, ft);
             }
-            mat::DETECTOR => {
+            mat::DETECTOR | mat::AIR_THERMOMETER => {
                 c.slider("On above", &mut app.sensor_t, 250.0, 3000.0, false, ft);
+            }
+            mat::PRESSURE_SENSOR => {
+                c.slider("On above", &mut app.press_set, 0.05, 100.0, true, |v| format!("{v:.2} atm"));
+            }
+            mat::FLOW_SENSOR => {
+                c.slider("On above", &mut app.flow_set, 1.0, 1000.0, true, |v| format!("{v:.0} cm/s"));
             }
             mat::CLOCK => {
                 c.slider("Every", &mut app.clock_s, 0.1, 20.0, true, |v| format!("{v:.2} s"));
@@ -1041,7 +1060,7 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
 
 const KEYS: [(&str, &str); 35] = [
     ("Esc", "this menu"),
-    ("1 – 8", "material categories"),
+    ("1 – 9", "material categories"),
     ("Left / right mouse", "draw / erase (right-click a material to set)"),
     ("Shift+drag", "line (snaps near 45°; Alt: always)"),
     ("Ctrl+drag", "box (Alt: square)"),
