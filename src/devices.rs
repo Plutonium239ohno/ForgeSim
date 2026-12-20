@@ -192,7 +192,13 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                     break;
                 }
                 if let Some(j) = dst {
-                    w.swap_cells(src, j);
+                    if k == Kind::Gas || w.mat[j] != EMPTY {
+                        // (A gas carries its own amount with it, and a
+                        // vapour pushed aside its own.)
+                        w.swap_cells(src, j);
+                    } else {
+                        w.carry(src, j);
+                    }
                     w.moved[j] = frame;
                 }
             }

@@ -1289,9 +1289,9 @@ fn gas_heat(w: &World, cf: &[u8], rg: &Regions) -> Vec<f64> {
         let mut e = 0.0f64;
         for x in x0..x1 {
             let i = y * width + x;
-            if cf[i] & F_VAPOUR == 0 {
-                e += (w.gd[i].max(0.0) * w.gt[i]) as f64;
-            }
+            // (A vapour's own heat too: its gas mixes into the air's.)
+            let t = if cf[i] & F_VAPOUR == 0 { w.gt[i] } else { w.t[i] };
+            e += (w.gd[i].max(0.0) * t) as f64;
         }
         [e]
     });
@@ -1313,15 +1313,20 @@ fn fix_energy(w: &mut World, b: &Bufs, rg: &Regions, dt: f32, e0: &[f64]) {
     let amb = w.settings.ambient;
     let cf = &b.cf;
     let wr: &World = w;
-    let sums: Vec<[f64; 2]> = rg.per_run(|y, x0, x1| {
-        let mut acc = [0.0f64; 2];
+    // (Vapour counted too: the gas it gives the air around brings its heat
+    // along. Left out, that heat looked like heat from nowhere, and was
+    // taken back out of the air: a vapour spawner chilled the air about
+    // it by tens of K.) Only the air is put right (acc[2]: its heat).
+    let sums: Vec<[f64; 3]> = rg.per_run(|y, x0, x1| {
+        let mut acc = [0.0f64; 3];
         for x in x0..x1 {
             let i = y * width + x;
-            if cf[i] & F_VAPOUR != 0 {
-                continue;
-            }
-            let e = wr.gd[i].max(0.0) * wr.gt[i];
+            let vapour = cf[i] & F_VAPOUR != 0;
+            let e = wr.gd[i].max(0.0) * if vapour { wr.t[i] } else { wr.gt[i] };
             acc[0] += e as f64;
+            if !vapour {
+                acc[2] += e as f64;
+            }
             let fl = wr.nb_buf[i];
             if fl & 0xf0 != 0 {
                 for d in 0..4 {
@@ -1342,7 +1347,7 @@ fn fix_energy(w: &mut World, b: &Bufs, rg: &Regions, dt: f32, e0: &[f64]) {
         .zip(e0)
         .map(|(a, &e0)| {
             let err = (e0 + a[1] - a[0]) as f32;
-            if a[0] <= 0.0 || err.abs() < 1e-6 * e0 as f32 { 0.0 } else { (err / a[0] as f32).clamp(-0.05, 0.05) }
+            if a[2] <= 0.0 || err.abs() < 1e-6 * e0 as f32 { 0.0 } else { (err / a[2] as f32).clamp(-0.05, 0.05) }
         })
         .collect();
     if k.iter().all(|&k| k == 0.0) {

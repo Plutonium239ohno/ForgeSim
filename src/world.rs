@@ -894,6 +894,89 @@ impl World {
         self.pr.swap(a, b);
     }
 
+    /// The gas in cell i pushed into the open cells beside it (mixed with
+    /// theirs by amount), as something comes to fill i.
+    pub fn displace_gas(&mut self, i: usize) {
+        let g = self.gd[i];
+        if g <= 0.0 {
+            return;
+        }
+        let t = self.t_gas_or_vapour(i).max(1.0);
+        let (x, y) = (i % self.w, i / self.w);
+        let mut to = [0usize; 4];
+        let mut n = 0;
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if let Some(j) = self.nb(x, y, dx, dy)
+                && self.body[j] == 0
+                && self.gd[j] >= 0.0
+                && mat::gas_open(self.mat[j])
+            {
+                to[n] = j;
+                n += 1;
+            }
+        }
+        let share = g / n.max(1) as f32;
+        for &j in &to[..n] {
+            let gj = self.gd[j];
+            let tj = self.t_gas_or_vapour(j).max(1.0);
+            let ng = gj + share;
+            let nt = if self.settings.gas_heat { (gj * tj + share * t) / ng } else { tj };
+            if mat::get(self.mat[j]).kind == Kind::Gas {
+                self.t[j] = nt;
+            } else {
+                self.gt[j] = nt;
+                if self.mat[j] == EMPTY {
+                    self.t[j] = nt;
+                }
+            }
+            self.gd[j] = ng;
+            self.pr[j] = ng * nt / self.settings.ambient;
+        }
+        self.gd[i] = 0.0;
+    }
+
+    /// Matter carried from cell a to cell b (open: empty or a gas) some
+    /// way off: a pump's. The gas stays put: b's is pushed aside into the
+    /// cells beside it, and a fills from the gas about it. (Swapped whole,
+    /// a pump feeding a cylinder took a cell of its hot squeezed charge
+    /// back to the pump's inlet with every drop: the air there came to
+    /// 140 °C, and the charge leaked away.)
+    pub fn carry(&mut self, a: usize, b: usize) {
+        self.displace_gas(b);
+        self.mat.swap(a, b);
+        self.t.swap(a, b);
+        self.latent.swap(a, b);
+        self.fuel.swap(a, b);
+        self.aux.swap(a, b);
+        self.shade.swap(a, b);
+        // b is shut now (no gas of its own); a is open, and given gas
+        // from about it by the air step.
+        if !mat::gas_open(self.mat[b]) {
+            self.gd[b] = -1.0;
+        }
+        if mat::gas_open(self.mat[a]) {
+            self.gd[a] = -1.0;
+            self.gt[a] = self.settings.ambient;
+            let (x, y) = (a % self.w, a / self.w);
+            let (mut s, mut n) = (0.0, 0.0);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if let Some(j) = self.nb(x, y, dx, dy)
+                    && self.gd[j] >= 0.0
+                    && mat::gas_open(self.mat[j])
+                {
+                    s += self.t_gas_or_vapour(j);
+                    n += 1.0;
+                }
+            }
+            if n > 0.0 {
+                self.gt[a] = s / n;
+            }
+            if self.mat[a] == EMPTY {
+                self.t[a] = self.gt[a];
+            }
+        }
+    }
+
     /// Put material `m` at cell i at temperature `temp`.
     pub fn set(&mut self, i: usize, m: Mat, temp: f32) {
         self.set_aux(i, m, temp, 0);

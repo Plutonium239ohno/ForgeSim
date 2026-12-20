@@ -679,3 +679,57 @@ fn a_cylinder_drawn_down_keeps_its_gas() {
     let back = back.expect("it springs back up");
     assert!(back < t0 + 8.0, "back where it was, no hotter: {t0:.0} K -> {back:.0} K");
 }
+
+/// A piston with liquid lying on its crown (fuel poured on it) still
+/// squeezes the gas above as a sealed charge, warming it as much as a bare
+/// one does: not taken for open air (squeezed without warming, let out
+/// cooling: colder every stroke). And no wisp of gas comes out wildly hot.
+#[test]
+fn a_piston_under_a_puddle_still_squeezes_its_charge() {
+    let squeeze = |puddle: bool| -> (f32, f32, usize) {
+        let mut w = world(100, 150);
+        fill(&mut w, 30, 70, 33, 140, IRON, 293.0);
+        fill(&mut w, 64, 70, 67, 140, IRON, 293.0);
+        fill(&mut w, 30, 67, 67, 70, IRON, 293.0);
+        fill(&mut w, 33, 100, 64, 130, IRON, 293.0);
+        let piece = cells(&w, 33, 100, 64, 130);
+        let id = bodies::make(&mut w, &piece).unwrap();
+        w.bodies.list.iter_mut().find(|b| b.id == id).unwrap().upright = true;
+        if puddle {
+            fill(&mut w, 33, 96, 64, 100, DIESEL, 293.0);
+        }
+        run(&mut w, 5);
+        w.bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel.y = -400.0;
+        let charge = |w: &World| -> (f32, f32, usize) {
+            let (mut m, mut e, mut hottest, mut sealed) = (0.0f64, 0.0f64, 0.0f32, 0);
+            for y in 70..140 {
+                for x in 33..64 {
+                    let i = w.idx(x, y);
+                    if w.mat[i] == EMPTY && w.gd[i] > 0.0 {
+                        m += w.gd[i] as f64;
+                        e += (w.gd[i] * w.gt[i]) as f64;
+                        hottest = hottest.max(w.gt[i]);
+                        sealed += w.sealed[i] as usize;
+                    }
+                }
+            }
+            ((e / m.max(1e-9)) as f32, hottest, sealed)
+        };
+        let (t0, _, _) = charge(&w);
+        let (mut warmest, mut hottest, mut sealed) = (t0, 0.0f32, 0);
+        for _ in 0..40 {
+            run(&mut w, 1);
+            let (t, h, s) = charge(&w);
+            warmest = warmest.max(t);
+            hottest = hottest.max(h);
+            sealed = sealed.max(s);
+        }
+        (warmest - t0, hottest, sealed)
+    };
+    let (dry, _, _) = squeeze(false);
+    let (wet, hottest, sealed) = squeeze(true);
+    assert!(dry > 10.0, "a bare piston warms its charge: +{dry:.0} K");
+    assert!(sealed > 0, "the charge above the puddle is shut in");
+    assert!(wet > 0.6 * dry, "under a puddle as well: +{wet:.0} K (bare: +{dry:.0} K)");
+    assert!(hottest < 2000.0, "no cell of it wildly hot: {hottest:.0} K");
+}

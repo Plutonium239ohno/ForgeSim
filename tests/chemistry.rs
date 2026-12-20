@@ -223,3 +223,44 @@ fn a_pool_fire_burns_down_and_never_runs_away() {
     assert!(hottest < 2600.0, "nothing hotter than a flame: {hottest} K");
     assert!(w.count(GASOLINE) < start / 4, "burnt down: {} of {start} left", w.count(GASOLINE));
 }
+
+/// A pump carries what it pumps, not the gas where it puts it: water
+/// pumped up into a box of hot air leaves that air in the box (swapped
+/// whole, a cell of it came back down to the pump's inlet with every drop:
+/// the air there grew hot, the box's charge leaked away).
+#[test]
+fn a_pump_leaves_the_gas_where_it_is() {
+    let mut w = world(40, 60, |_| {});
+    fill(&mut w, 0, 50, 40, 60, WATER, 293.0);
+    // A shut box above, its air at 600 K.
+    fill(&mut w, 10, 5, 31, 6, STONE, 293.0);
+    fill(&mut w, 10, 19, 31, 20, STONE, 293.0);
+    fill(&mut w, 10, 5, 11, 20, STONE, 293.0);
+    fill(&mut w, 30, 5, 31, 20, STONE, 293.0);
+    for y in 6..19 {
+        for x in 11..30 {
+            let i = w.idx(x, y);
+            w.gt[i] = 600.0;
+            w.t[i] = 600.0;
+            w.gd[i] = 293.15 / 600.0;
+            w.pr[i] = 1.0;
+        }
+    }
+    for y in 19..51 {
+        let i = w.idx(20, y);
+        w.set_aux(i, PUMP, 293.0, 3); // up
+    }
+    run(&mut w, 120);
+    let pumped = (0..w.mat.len()).filter(|&i| w.mat[i] == WATER && i / w.w < 19).count();
+    assert!(pumped > 10, "pumped up into the box: {pumped}");
+    let mut hottest = 0.0f32;
+    for y in 30..50 {
+        for x in 15..26 {
+            let i = w.idx(x, y);
+            if w.mat[i] == EMPTY {
+                hottest = hottest.max(w.gt[i]);
+            }
+        }
+    }
+    assert!(hottest < 320.0, "the air by the inlet stays cool: {hottest:.0} K");
+}

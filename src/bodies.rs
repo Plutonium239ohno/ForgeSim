@@ -332,6 +332,34 @@ fn gas_open(m: Mat) -> bool {
     mat::gas_open(m)
 }
 
+/// How far (cells) the gas beyond a liquid or a powder lying on a body
+/// is looked for.
+const THROUGH: i32 = 24;
+
+/// The gas a body's face at cell j (outward along dx, dy) meets: j itself
+/// if it's gas, or the gas beyond a layer of liquid or powder lying on the
+/// face (it can't be squeezed: it passes the push on, and the room the
+/// body makes or takes). (Seen past only as gas, fuel poured onto a
+/// piston's crown hid the cylinder from it: the charge was taken for open
+/// air, squeezed without warming and let out cooling, colder every turn.)
+fn gas_beyond(w: &World, j: usize, dx: i32, dy: i32) -> Option<usize> {
+    let mut k = j;
+    for _ in 0..THROUGH {
+        if w.body[k] != 0 {
+            return None;
+        }
+        let m = w.mat[k];
+        if gas_open(m) {
+            return Some(k);
+        }
+        if !matches!(mat::get(m).kind, Kind::Liquid | Kind::Powder) {
+            return None;
+        }
+        k = w.nb(k % w.w, k / w.w, dx, dy)?;
+    }
+    None
+}
+
 /// Gas spaces smaller than this (cells) aren't held sealed.
 const SEALED_MIN: usize = 40;
 
@@ -669,22 +697,41 @@ fn adiabatic(w: &mut World, dv: &[f32]) {
     if dv.iter().all(|&d| d == 0.0) || w.label.len() != w.mat.len() {
         return;
     }
+    let cells = std::mem::take(&mut w.bodies.sealed_cells);
+    // How much gas each space has (a space with next to none, a vacuum
+    // drawn behind a piston, isn't warmed by being squeezed: there's
+    // nothing in it to warm).
+    let nr = w.bodies.regions.len();
+    let mut gas = vec![(0.0f32, 0.0f32); nr];
+    for &i in &cells {
+        let i = i as usize;
+        if let Some(g) = gas.get_mut(w.label[i] as usize) {
+            g.0 += w.gd[i].max(0.0);
+            g.1 += 1.0;
+        }
+    }
     let f: Vec<f32> = w
         .bodies
         .regions
         .iter()
         .zip(dv)
-        .map(|(&(p0, v0), &d)| {
-            if v0 <= 0.0 {
+        .zip(&gas)
+        .map(|((&(p0, v0), &d), &(g, n))| {
+            if v0 <= 0.0 || n <= 0.0 || g < 0.02 * n {
                 return 1.0;
             }
             // (Still sealed at the end of the step, it expanded all the
             // way: a port that opens is seen to next step, by `pressure`.)
             let _ = p0;
-            (v0 / (v0 + d).max(0.1 * v0)).powf(0.4)
+            // (Squeezed to less than half in one go, it's a sliver the
+            // body is crushing: its gas is pushed aside as the body covers
+            // it, `squeeze`. Taken as squeezed to a tenth, 2.5 times as
+            // hot each go, a one-cell sliver beside a fast piston came to
+            // millions of K over a step's goes and set off everything
+            // about it.)
+            (v0 / (v0 + d).max(0.5 * v0)).powf(0.4)
         })
         .collect();
-    let cells = std::mem::take(&mut w.bodies.sealed_cells);
     for &i in &cells {
         let i = i as usize;
         if !w.sealed[i] {
@@ -842,10 +889,9 @@ pub fn pressure(w: &mut World) {
             let (x, y) = (i % w.w, i / w.w);
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 if let Some(j) = w.nb(x, y, dx, dy)
-                    && w.body[j] == 0
-                    && mat::gas_open(w.mat[j])
+                    && let Some(g) = gas_beyond(w, j, dx, dy)
                 {
-                    seeds.push(j);
+                    seeds.push(g);
                 }
             }
         }
@@ -1089,9 +1135,11 @@ fn forces(w: &mut World) {
                 if k == Kind::Liquid {
                     wet += 1.0;
                 }
-                if !gas_open(m) || w.body[j] != 0 {
+                // (Through a liquid or powder lying on it: see
+                // `gas_beyond`.)
+                let Some(j) = gas_beyond(w, j, dx, dy) else {
                     continue;
-                }
+                };
                 // The gas pushes on this face, into the body: a sealed
                 // space's push is worked out as the body moves (solve);
                 // the open air's (a jet's, a blast's) from its pressure
@@ -1252,7 +1300,10 @@ fn spread_heat(w: &mut World, seeds: &[usize], de: f32) {
         }
     }
     let g: f32 = cells.iter().map(|&j| w.gd[j]).sum();
-    if g <= 1e-6 {
+    // (Next to no gas: a vacuum drawn behind a piston. The push on the
+    // body is reckoned against a whole atmosphere, the other side's; paid
+    // to the wisps of gas here, they came to tens of thousands of K.)
+    if g <= 1e-6 || g < 0.05 * cells.len() as f32 {
         return;
     }
     let dt = de / g;
@@ -1262,7 +1313,8 @@ fn spread_heat(w: &mut World, seeds: &[usize], de: f32) {
             continue;
         }
         let t0 = w.t_gas_or_vapour(j).max(1.0);
-        let t1 = (t0 + dt).max(0.5 * t0);
+        // (No more than a squeeze to half could do in one go.)
+        let t1 = (t0 + dt).clamp(0.5 * t0, 1.32 * t0);
         set_gas_t(w, j, t1);
         w.pr[j] = w.gd[j] * t1 / amb;
     }
