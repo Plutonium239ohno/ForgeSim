@@ -9,6 +9,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 6] = b"FORGE1";
+/// Marks the gas section (older saves end before it).
+const GAS: &[u8; 4] = b"GAS1";
 
 /// Where saves go: $XDG_DATA_HOME/forge-sim/saves (or ~/.local/share/...).
 pub fn dir() -> PathBuf {
@@ -119,6 +121,15 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         }
         o.push(l.flip as u8);
     }
+    // The gas: how much is in each cell and how it is moving. (Rebuilt
+    // at one atmosphere, a charge squeezed or heated in a cylinder came
+    // back at one atmosphere and its piston jumped.)
+    o.extend_from_slice(GAS);
+    for v in [&w.gd, &w.u, &w.v] {
+        for x in v.iter() {
+            o.extend_from_slice(&x.to_le_bytes());
+        }
+    }
     std::fs::write(path, o)
 }
 
@@ -207,6 +218,7 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
                 w.body[i] = b;
             }
         }
+        let mut gas: &[u8] = &[];
         let mut rest = r.0;
         w.bodies = crate::bodies::read(&mut rest).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad moving objects"))?;
         let mut r = Rd(rest);
@@ -244,11 +256,31 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
                         w.links.push(Link { from, to, flip });
                     }
                 }
+                gas = r.0;
             }
         }
         crate::bodies::reindex(&mut w);
         for i in 0..n {
             w.gd[i] = w.settings.ambient / w.t_gas_or_vapour(i).max(1.0);
+        }
+        if gas.len() == 4 + 12 * n && &gas[..4] == GAS {
+            let raw = &gas[4..];
+            for (k, v) in [&mut w.gd, &mut w.u, &mut w.v].into_iter().enumerate() {
+                for (x, c) in v.iter_mut().zip(raw[k * 4 * n..(k + 1) * 4 * n].chunks_exact(4)) {
+                    *x = f32::from_le_bytes(c.try_into().unwrap());
+                }
+            }
+            // The air step's record of which cells are open, as they
+            // are: on its first step it would take every open cell for
+            // newly opened and fill it at one atmosphere.
+            let lite = crate::mat::lite();
+            w.open_mask = w.mat.iter().map(|&m| lite[m as usize].open).collect();
+        }
+        let amb = w.settings.ambient;
+        for i in 0..n {
+            if w.gd[i] >= 0.0 {
+                w.pr[i] = w.gd[i] * w.t_gas_or_vapour(i).max(1.0) / amb;
+            }
         }
     }
     Ok(w)

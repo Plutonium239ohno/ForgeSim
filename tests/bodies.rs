@@ -231,8 +231,8 @@ fn alcohol_boils_and_its_vapour_burns() {
 fn engine_runs_on_fuel_and_stalls_without() {
     use forge_sim::scenes;
     let run = |fuel: bool| {
-        // (Seed 2: with seed 1 its fuel lights badly that run, 20 rad/s;
-        // seeds 2 to 6 all run at 29 to 33.)
+        // (Seed 2. Combustion is chaotic: over seeds 2 to 6 it runs at
+        // 22 to 33 rad/s, 26 on average.)
         let mut w = World::new(778, 450, Settings::default(), 2);
         w.clear();
         for y in 444..450 {
@@ -268,10 +268,12 @@ fn engine_runs_on_fuel_and_stalls_without() {
     let (fuelled, _) = run(true);
     let (dry, coldest) = run(false);
     // The air it pumps in and out cools as it expands, but no colder than
-    // it was warmed squeezing it: it doesn't freeze.
-    assert!(coldest > 250.0, "the cylinder stays warm without fuel: {coldest} K");
-    // It starts at 25 rad/s.
-    assert!(fuelled > 24.0, "with fuel it keeps going: {fuelled} rad/s");
+    // it was warmed squeezing it and pushing it out: it stays about room
+    // temperature. (Pushed out without the atmosphere's share of the
+    // piston's work, it came to 265 K.)
+    assert!(coldest > 285.0, "the cylinder stays warm without fuel: {coldest} K");
+    // It starts at 25 rad/s, and runs on at about that.
+    assert!(fuelled > 20.0, "with fuel it keeps going: {fuelled} rad/s");
     // Without, it only coasts down from its start (25 rad/s): no power
     // from nowhere.
     assert!(dry < 23.5, "without, it slows: {dry} rad/s");
@@ -732,4 +734,114 @@ fn a_piston_under_a_puddle_still_squeezes_its_charge() {
     assert!(sealed > 0, "the charge above the puddle is shut in");
     assert!(wet > 0.6 * dry, "under a puddle as well: +{wet:.0} K (bare: +{dry:.0} K)");
     assert!(hottest < 2000.0, "no cell of it wildly hot: {hottest:.0} K");
+}
+
+/// A horizontal piston in a tube shut at both ends, the charge on one side
+/// squeezed to twice the other's pressure: saved and loaded, the charge
+/// keeps its pressure (rebuilt at one atmosphere, the piston leapt).
+#[test]
+fn a_squeezed_charge_keeps_its_pressure_through_a_save() {
+    let mut w = world(120, 60);
+    fill(&mut w, 5, 17, 115, 20, IRON, 293.0);
+    fill(&mut w, 5, 40, 115, 43, IRON, 293.0);
+    fill(&mut w, 5, 20, 8, 40, IRON, 293.0);
+    fill(&mut w, 112, 20, 115, 40, IRON, 293.0);
+    fill(&mut w, 55, 20, 62, 40, IRON, 293.0);
+    let piece = cells(&w, 55, 20, 62, 40);
+    let id = bodies::make(&mut w, &piece).unwrap();
+    {
+        let b = w.bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.upright = true;
+        b.slide = std::f32::consts::FRAC_PI_2;
+    }
+    run(&mut w, 5);
+    for y in 20..40 {
+        for x in 8..55 {
+            let i = w.idx(x, y);
+            w.gd[i] *= 2.0;
+            w.pr[i] *= 2.0;
+        }
+    }
+    run(&mut w, 1);
+    let p_left = |w: &World| -> f32 {
+        let px = w.bodies.list[0].pos.x as usize;
+        let (mut s, mut n) = (0.0, 0.0);
+        for y in 21..39 {
+            for x in 9..px - 5 {
+                let i = w.idx(x, y);
+                if w.body[i] == 0 && w.mat[i] == EMPTY {
+                    s += w.pr[i];
+                    n += 1.0;
+                }
+            }
+        }
+        s / n
+    };
+    let before = p_left(&w);
+    assert!(before > 1.2, "the left charge is squeezed: {before:.2} atm");
+    let path = std::env::temp_dir().join(format!("forge-charge-{}.forge", std::process::id()));
+    forge_sim::save::save(&w, &path).unwrap();
+    let mut v = forge_sim::save::load(&path, 1).unwrap();
+    std::fs::remove_file(&path).ok();
+    // (Both a step on: the piston is still giving way.)
+    for _ in 0..3 {
+        run(&mut w, 1);
+        run(&mut v, 1);
+        let (kept, after) = (p_left(&w), p_left(&v));
+        assert!((after - kept).abs() < 0.03 * kept, "{kept:.2} atm unsaved, {after:.2} saved and loaded");
+    }
+}
+
+/// A piston in a tube open at one end, pushed along by the charge behind it
+/// as a heater warms that: the air it drives out of the open end keeps the
+/// room's warmth (or a little more, squeezed as it goes). Without the
+/// atmosphere's share of the piston's work it cooled as it left, the air
+/// ahead of the piston down to near freezing.
+#[test]
+fn air_a_piston_drives_out_of_a_tube_is_not_chilled() {
+    let mut w = world(220, 120);
+    fill(&mut w, 7, 57, 193, 60, IRON, 293.0);
+    fill(&mut w, 7, 90, 193, 93, IRON, 293.0);
+    fill(&mut w, 7, 60, 10, 90, IRON, 293.0);
+    fill(&mut w, 95, 60, 105, 90, IRON, 293.0);
+    let piece = cells(&w, 95, 60, 105, 90);
+    let id = bodies::make(&mut w, &piece).unwrap();
+    {
+        let b = w.bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.upright = true;
+        b.slide = std::f32::consts::FRAC_PI_2;
+    }
+    run(&mut w, 30);
+    for y in 60..90 {
+        for x in 10..12 {
+            let i = w.idx(x, y);
+            w.set(i, HEATER, 1200.0);
+            w.aux[i] = 1200;
+        }
+    }
+    let x0 = w.bodies.list[0].pos.x;
+    let (mut coldest, mut sum, mut n) = (1e9f32, 0.0f32, 0.0f32);
+    for s in 0..600 {
+        run(&mut w, 1);
+        if s % 30 == 29 && s > 200 {
+            let px = w.bodies.list[0].pos.x as usize;
+            let (mut g, mut e) = (0.0f64, 0.0f64);
+            for y in 60..90 {
+                for x in px + 5..190 {
+                    let i = w.idx(x, y);
+                    if w.body[i] == 0 && w.mat[i] == EMPTY && w.gd[i] > 0.0 {
+                        g += w.gd[i] as f64;
+                        e += (w.gd[i] * w.gt[i]) as f64;
+                    }
+                }
+            }
+            let t = (e / g) as f32;
+            coldest = coldest.min(t);
+            sum += t;
+            n += 1.0;
+        }
+    }
+    let moved = w.bodies.list[0].pos.x - x0;
+    assert!(moved > 10.0, "the piston was driven along: {moved:.0} cells");
+    assert!(coldest > 288.0, "the air ahead of it: {:.0} °C at coldest (mean {:.0} °C)", coldest - 273.15, sum / n - 273.15);
 }

@@ -1259,6 +1259,75 @@ fn pay_open(w: &mut World, from: &[(V2, f32)]) {
         let seeds: Vec<usize> = seeds.into_iter().map(|i| i as usize).collect();
         spread_heat(w, &seeds, de);
     }
+    pay_ambient(w, from);
+}
+
+/// The atmosphere's share of the work a body's faces do on the open air:
+/// one atmosphere times the room each face swept into it (taken back
+/// where a face drew away from it). A body feels only the pressure above
+/// or below one atmosphere, while a sealed space behind it spends its
+/// whole P·dV as it expands; the rest, pushing back the air ahead, went
+/// nowhere. The air the body pushed out of a vent then cooled by the
+/// expansion it does as it leaves, without the work that pushed it out:
+/// the open side of a piston chilled tens of K a stroke, and the air
+/// blown out of a tube was well below freezing.
+fn pay_ambient(w: &mut World, from: &[(V2, f32)]) {
+    let amb = w.settings.ambient;
+    let mut warm: Vec<usize> = Vec::new();
+    let mut cool: Vec<usize> = Vec::new();
+    for k in 0..w.bodies.list.len() {
+        let b = &w.bodies.list[k];
+        if b.layer != 0 {
+            continue;
+        }
+        let Some(&(p0, a0)) = from.get(k) else { continue };
+        let moved = b.pos.sub(p0);
+        let turned = b.angle - a0;
+        if moved.len() < 1e-4 && turned.abs() < 1e-6 {
+            continue;
+        }
+        let (pos, angle, id) = (b.pos, b.angle, b.id);
+        let (mut up, mut down) = (0.0f32, 0.0f32);
+        warm.clear();
+        cool.clear();
+        for &(i, _) in &w.bodies.list[k].stamped {
+            let i = i as usize;
+            let (x, y) = (i % w.w, i / w.w);
+            for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                let Some(j) = w.nb(x, y, dx, dy) else { continue };
+                if w.body[j] == id {
+                    continue;
+                }
+                let Some(g) = gas_beyond(w, j, dx, dy) else { continue };
+                if w.sealed[g] {
+                    continue;
+                }
+                // The face's own sweep (cells, along its outward normal).
+                let at = v2(x as f32 + 0.5 + dx as f32 * 0.5, y as f32 + 0.5 + dy as f32 * 0.5);
+                let was = p0.add(at.sub(pos).rot(a0 - angle));
+                let s = at.sub(was).dot(v2(dx as f32, dy as f32));
+                if s > 0.0 {
+                    up += s;
+                    warm.push(g);
+                } else if s < 0.0 {
+                    down -= s;
+                    cool.push(g);
+                }
+            }
+        }
+        // In the gas's units (amount × K): P·V/(γ−1) is the heat, so one
+        // atmosphere over a cell's room is 0.4·amb.
+        if up > 0.0 {
+            let seeds = std::mem::take(&mut warm);
+            spread_heat(w, &seeds, 0.4 * amb * up);
+            warm = seeds;
+        }
+        if down > 0.0 {
+            let seeds = std::mem::take(&mut cool);
+            spread_heat(w, &seeds, -0.4 * amb * down);
+            cool = seeds;
+        }
+    }
 }
 
 /// How many cells of gas the heat a body gives the open air (or takes
