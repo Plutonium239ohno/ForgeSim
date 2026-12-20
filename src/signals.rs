@@ -63,9 +63,13 @@ pub fn passed_over(m: Mat) -> bool {
 }
 
 /// Cells of one stretch are those of the same kind (an open valve is
-/// still a valve).
+/// still a valve, an open one-way valve a one-way valve).
 fn kind(m: Mat) -> Mat {
-    if m == VALVE_OPEN { VALVE } else { m }
+    match m {
+        VALVE_OPEN => VALVE,
+        CHECK_OPEN => CHECK_VALVE,
+        _ => m,
+    }
 }
 
 /// Is this sensor cell on? (Its own state: contacts and clocks are worked

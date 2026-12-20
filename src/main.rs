@@ -545,6 +545,36 @@ fn readouts(w: &World, app: &App) -> Vec<Label> {
     out
 }
 
+/// A device's setting, for showing.
+fn fmt_setting(app: &App, s: forge_sim::devices::Setting) -> String {
+    use forge_sim::devices::Setting;
+    match s {
+        Setting::Temp(t) => app.fmt_t(t),
+        Setting::Atm(p) => format!("{p:.2} atm"),
+        Setting::Speed(v) => format!("{v:.0} cm/s"),
+        Setting::Period(s) => format!("every {s:.2} s"),
+    }
+}
+
+/// Picking up a device: what it's set to becomes what painting sets.
+fn take_setting(app: &mut App, w: &World, i: usize) {
+    use forge_sim::devices::{setting, Setting};
+    let m = w.mat[i];
+    if forge_sim::devices::turnable(m) {
+        app.dir = (w.aux[i] & 3) as u8;
+    }
+    match (m, setting(w, i)) {
+        (mat::HEATER, Some(Setting::Temp(t))) => app.heater_t = t,
+        (mat::COOLER, Some(Setting::Temp(t))) => app.cooler_t = t,
+        (mat::DETECTOR | mat::AIR_THERMOMETER, Some(Setting::Temp(t))) => app.sensor_t = t,
+        (mat::HOT_FILTER | mat::COLD_FILTER, Some(Setting::Temp(t))) => app.filter_t = t,
+        (_, Some(Setting::Atm(p))) => app.press_set = p,
+        (_, Some(Setting::Speed(v))) => app.flow_set = v,
+        (_, Some(Setting::Period(s))) => app.clock_s = s,
+        _ => {}
+    }
+}
+
 fn fmt_power(p: f32) -> String {
     if p >= 1.0 {
         format!("{p:.2} W")
@@ -781,6 +811,13 @@ async fn main() {
                 0.0 => "Motor: stopped (holds still)".to_string(),
                 _ => format!("Motor: {:.0} rpm {}", (m * 60.0 / std::f32::consts::TAU).abs(), if m > 0.0 { "clockwise" } else { "anticlockwise" }),
             });
+        } else if wheel != 0.0 && in_world && !app.menu && app.mode == Mode::Wire && !ctrl && forge_sim::devices::adjustable(w.mat[w.idx(cell_u.0, cell_u.1)]) {
+            // Wires: scrolling over a device changes its setting (Shift:
+            // finely), the whole of it at once.
+            let i = w.idx(cell_u.0, cell_u.1);
+            if let Some(s) = forge_sim::devices::adjust(&mut w, i, wheel > 0.0, shift) {
+                app.say(format!("{}: {}", mat::get(w.mat[i]).name, fmt_setting(&app, s)));
+            }
         } else if wheel != 0.0 && in_world && !app.menu && (ctrl || shift || alt) {
             // The brush: Ctrl: its size; Shift: across only, Alt: up and
             // down only.
@@ -977,6 +1014,13 @@ async fn main() {
         // ---- Wires (W): link sensors to devices ----
         let wires = app.mode == Mode::Wire && !selecting;
         if wires && !app.menu {
+            // R over a fan, pump or one-way valve turns it (Shift: back).
+            if in_world && !ctrl && is_key_pressed(KeyCode::R) {
+                let i = w.idx(cell_u.0, cell_u.1);
+                if let Some(d) = forge_sim::devices::turn(&mut w, i, shift) {
+                    app.say(format!("{}: {}", mat::get(w.mat[i]).name, ["→", "↓", "←", "↑"][d as usize]));
+                }
+            }
             let here = in_world.then(|| wire_end(&w, cell_u));
             if is_mouse_button_pressed(MouseButton::Left) && in_world {
                 match here.flatten() {
@@ -1061,8 +1105,13 @@ async fn main() {
         // fill; middle click or Alt+click: pick up what's under the mouse.
         let middle = pick_click;
         if in_world && !app.menu && (middle || (alt && is_mouse_button_pressed(MouseButton::Left) && !shift && !ctrl)) {
-            let m = w.mat_on(w.edit, w.idx(cell_u.0, cell_u.1));
+            let i = w.idx(cell_u.0, cell_u.1);
+            let m = w.mat_on(w.edit, i);
             let msg = app.sample(m);
+            // A device's setting comes with it.
+            if w.edit == 0 {
+                take_setting(&mut app, &w, i);
+            }
             app.say(msg);
         } else if measuring && in_world && !app.menu {
             // The ruler: drag from one point to another (Ctrl: a box;

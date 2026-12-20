@@ -327,3 +327,31 @@ fn an_air_thermometer_reads_the_air_not_itself() {
     let i = w.idx(30, 30);
     assert!(on(&w, 30, 30), "the air's hot: on ({} K)", w.gt[i]);
 }
+
+#[test]
+fn devices_are_set_and_turned_where_they_are() {
+    use forge_sim::devices::{adjust, turn, Setting};
+    let mut w = world(40, 40);
+    fill(&mut w, 5, 5, 10, 8, HEATER, 900);
+    fill(&mut w, 20, 5, 22, 15, FAN, 0);
+    fill(&mut w, 5, 20, 8, 23, PRESSURE_SENSOR, 150);
+    // The whole heater steps at once, keeping its signal bit.
+    let a = w.idx(5, 5);
+    let b = w.idx(9, 7);
+    w.aux[b] |= OFF;
+    assert_eq!(adjust(&mut w, a, true, false), Some(Setting::Temp(910.0)));
+    assert_eq!(adjust(&mut w, a, false, true), Some(Setting::Temp(909.0)));
+    assert_eq!(w.aux[w.idx(9, 7)], 909 | OFF);
+    assert_eq!(w.aux[w.idx(6, 6)], 909);
+    // A pressure sensor by a tenth.
+    let p = w.idx(6, 21);
+    assert_eq!(adjust(&mut w, p, true, false), Some(Setting::Atm(1.65)));
+    // The fan turns, all of it.
+    let f = w.idx(21, 10);
+    assert_eq!(turn(&mut w, f, false), Some(1));
+    assert!((5..15).all(|y| w.aux[w.idx(20, y)] & 3 == 1));
+    assert_eq!(turn(&mut w, f, true), Some(0));
+    // Stone has nothing to set.
+    let s = w.idx(30, 30);
+    assert_eq!(adjust(&mut w, s, true, false), None);
+}

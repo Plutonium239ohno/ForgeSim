@@ -676,10 +676,14 @@ fn material_tip(m: Mat, app: &App) -> Vec<String> {
     }
     if x.device.is_none() && m != mat::FIRE {
         let mut nums = vec![format!("{:.0} kg/m³", x.rho), format!("{} W/m·K", fmt_num(x.k))];
+        // (Boiling moves with the pressure: as at one atmosphere.)
+        let atm = if x.molar > 0.0 { " (1 atm)" } else { "" };
         if let Some(u) = x.up {
-            nums.push(format!("→ {} at {}", mat::get(u.to).name.to_lowercase(), app.fmt_t(u.t)));
+            let atm = if mat::get(u.to).kind == mat::Kind::Gas { atm } else { "" };
+            nums.push(format!("→ {} at {}{atm}", mat::get(u.to).name.to_lowercase(), app.fmt_t(u.t)));
         } else if let Some(d) = x.down {
-            nums.push(format!("→ {} below {}", mat::get(d.to).name.to_lowercase(), app.fmt_t(d.t)));
+            let atm = if x.kind == mat::Kind::Gas { atm } else { "" };
+            nums.push(format!("→ {} below {}{atm}", mat::get(d.to).name.to_lowercase(), app.fmt_t(d.t)));
         }
         if let Some(b) = x.burn {
             if b.flash < b.ignite - 1.0 {
@@ -689,6 +693,11 @@ fn material_tip(m: Mat, app: &App) -> Vec<String> {
             }
         }
         v.push(nums.join(" · "));
+    }
+    if forge_sim::devices::adjustable(m) {
+        v.push("placed: change its setting with the wire tool (W), scrolling over it".into());
+    } else if forge_sim::devices::turnable(m) {
+        v.push("placed: turn it with the wire tool (W), R over it".into());
     }
     v
 }
@@ -822,7 +831,7 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         );
         parts.push("Tab: move / axle / motor / slide".into());
     } else if app.mode == Mode::Wire {
-        parts.push("drag from a sensor to a device to link them · click a wire to flip it, right-click to cut it · click a switch".into());
+        parts.push("drag from a sensor to a device to link them · click a wire to flip it, right-click to cut it · click a switch · scroll over a device: its setting · R: turn a fan".into());
     } else if app.select {
         parts.push("select: drag a box".into());
     } else {
@@ -902,7 +911,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
         c.tip(r, &[tip]);
         hit
     };
-    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Mechanics  J"), (Mode::Wire, Icon::Wire, "Wires  W: link sensors to devices")] {
+    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Mechanics  J"), (Mode::Wire, Icon::Wire, "Wires  W: link sensors to devices, set and turn them")] {
         if btn(c, ic, app.mode == m, tip) {
             app.mode = if app.mode == m { Mode::Paint } else { m };
             app.select = false;
@@ -1097,7 +1106,7 @@ const KEYS: [(&str, &str); 35] = [
     ("M", "make it move / fix it"),
     ("Shift+M", "a piston (J, Slide: set its line)"),
     ("J", "mechanics (Tab: move, axle, motor, slide)"),
-    ("W", "wires: link sensors to devices"),
+    ("W", "wires: link sensors to devices; scroll over one: its setting, R: turn it"),
     ("Ctrl+S", "save"),
     ("Delete", "clear (or delete the selection)"),
     ("G E A", "gravity, edges, atmosphere"),

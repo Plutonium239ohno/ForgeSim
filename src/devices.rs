@@ -200,3 +200,98 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
         }
     }
 }
+
+/// A device's setting, as shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Setting {
+    /// A temperature (K): heaters, coolers, heat sensors, heat filters.
+    Temp(f32),
+    /// A pressure (atm).
+    Atm(f32),
+    /// A speed (cm/s).
+    Speed(f32),
+    /// A period (s).
+    Period(f32),
+}
+
+/// Devices with a setting that can be changed where they are.
+pub fn adjustable(m: Mat) -> bool {
+    matches!(m, HEATER | COOLER | DETECTOR | AIR_THERMOMETER | PRESSURE_SENSOR | FLOW_SENSOR | CLOCK | HOT_FILTER | COLD_FILTER)
+}
+
+/// Devices that point a way (aux & 3) and can be turned where they are.
+pub fn turnable(m: Mat) -> bool {
+    matches!(m, FAN | PUMP | CHECK_VALVE | CHECK_OPEN)
+}
+
+/// The bits of aux that are the setting (the top bit is a signal's).
+const VALUE: u16 = 0x7fff;
+
+/// The setting of device cell i.
+pub fn setting(w: &World, i: usize) -> Option<Setting> {
+    let v = (w.aux[i] & VALUE) as f32;
+    Some(match w.mat[i] {
+        HEATER | COOLER | DETECTOR | AIR_THERMOMETER | HOT_FILTER | COLD_FILTER => Setting::Temp(v),
+        PRESSURE_SENSOR => Setting::Atm(v / 100.0),
+        FLOW_SENSOR => Setting::Speed(v),
+        CLOCK => Setting::Period(v / 60.0),
+        _ => return None,
+    })
+}
+
+/// The cells of the device at i: it and those of the same kind joined
+/// to it (as linked: see World::stretch).
+fn device_cells(w: &World, i: usize) -> Vec<usize> {
+    w.stretch(crate::signals::End { layer: 0, cell: i as u32 }).into_iter().map(|e| e.cell as usize).collect()
+}
+
+/// Step the setting of the device at i (and the rest of it) up or down:
+/// temperatures by 10 K (`fine`: 1 K), the rest by a tenth (or a
+/// hundredth). Returns the new setting.
+pub fn adjust(w: &mut World, i: usize, up: bool, fine: bool) -> Option<Setting> {
+    let m = w.mat[i];
+    if !adjustable(m) {
+        return None;
+    }
+    let v = (w.aux[i] & VALUE) as f32;
+    let s = if up { 1.0 } else { -1.0 };
+    let (lo, hi) = match m {
+        HEATER => (300.0, 6000.0),
+        COOLER => (4.0, 290.0),
+        CLOCK => (6.0, 30000.0),
+        PRESSURE_SENSOR | FLOW_SENSOR => (1.0, 30000.0),
+        _ => (4.0, 6000.0),
+    };
+    let step = match m {
+        PRESSURE_SENSOR | FLOW_SENSOR | CLOCK => (v * if fine { 0.01 } else { 0.1 }).max(1.0),
+        _ => {
+            if fine {
+                1.0
+            } else {
+                10.0
+            }
+        }
+    };
+    let nv = (v + s * step).round().clamp(lo, hi) as u16;
+    for c in device_cells(w, i) {
+        w.aux[c] = (w.aux[c] & !VALUE) | nv;
+        if matches!(m, HEATER | COOLER) && w.aux[c] & crate::signals::OFF == 0 {
+            w.t[c] = nv as f32;
+        }
+    }
+    setting(w, i)
+}
+
+/// Turn the device at i (and the rest of it) a quarter clockwise (`back`:
+/// anticlockwise). Returns the way it points now (0 right, 1 down, 2
+/// left, 3 up).
+pub fn turn(w: &mut World, i: usize, back: bool) -> Option<u16> {
+    if !turnable(w.mat[i]) {
+        return None;
+    }
+    let d = (w.aux[i] + if back { 3 } else { 1 }) & 3;
+    for c in device_cells(w, i) {
+        w.aux[c] = (w.aux[c] & !3) | d;
+    }
+    Some(d)
+}
