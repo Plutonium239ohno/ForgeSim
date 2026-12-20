@@ -150,13 +150,25 @@ fn refrigerant_boils_cold_in_the_open_and_condenses_when_packed() {
     assert!(w.count(REFRIGERANT_GAS) > 0, "boils");
     assert!(mean_t(&w, REFRIGERANT) < 275.0, "liquid cold: {}", mean_t(&w, REFRIGERANT));
     assert!(mean_t(&w, COPPER) < 290.0, "copper chilled: {}", mean_t(&w, COPPER));
-    // Packed solid into a sealed box at 30 °C, the vapour condenses
-    // (where it's packed, it boils only near 50 °C).
-    let mut w = world(20, 20, |_| {});
-    fill(&mut w, 0, 0, 20, 20, STONE, 293.0);
-    fill(&mut w, 4, 4, 16, 16, REFRIGERANT_GAS, 303.0);
-    run(&mut w, 600);
-    assert!(w.count(REFRIGERANT) > 10, "condensed: {}", w.count(REFRIGERANT));
+    // In a sealed box at 30 °C (walls at 20 °C), at 3 atm it stays gas (it condenses at
+    // ~2 °C there); packed to 12 atm it condenses (there it boils only at
+    // ~48 °C). (Real R-134a: 7.7 bar at 30 °C.)
+    for (pack, condenses) in [(3.0f32, false), (12.0, true)] {
+        let mut w = world(20, 20, |_| {});
+        fill(&mut w, 0, 0, 20, 20, STONE, 293.0);
+        fill(&mut w, 4, 4, 16, 16, REFRIGERANT_GAS, 303.0);
+        run(&mut w, 1);
+        for i in 0..w.mat.len() {
+            if w.gd[i] >= 0.0 {
+                w.gd[i] *= pack;
+                w.pr[i] *= pack;
+            }
+        }
+        // (It condenses on the 20 °C walls, as fast as they take its heat.)
+        run(&mut w, 1200);
+        let n = w.count(REFRIGERANT);
+        assert_eq!(n > 10, condenses, "packed ×{pack}: condensed {n}");
+    }
 }
 
 #[test]

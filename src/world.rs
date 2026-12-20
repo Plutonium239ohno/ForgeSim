@@ -245,6 +245,10 @@ pub struct World {
     pub lost: u64,
     /// Cells deleted by drains.
     pub drained: u64,
+    /// The pressure in each liquid cell (atm): that of the gas over its
+    /// pool (see `liquid_pressure`). A field, not carried with the liquid.
+    pub lp: Vec<f32>,
+    lp_cells: Vec<usize>,
     /// Energy that left the world (J): radiation out, gas out of open edges.
     pub energy_out: f64,
 }
@@ -375,6 +379,17 @@ impl Layer {
     }
 }
 
+/// Where liquid CO₂ boils at p atm (from its triple point; L ≈ 348 kJ/kg).
+fn co2_boils(p: f32) -> f32 {
+    let b = 348e3 * 0.044 / mat::R_GAS;
+    1.0 / (1.0 / mat::CO2_TRIPLE_T - (p / mat::CO2_TRIPLE_P).max(1e-3).ln() / b)
+}
+
+/// Where dry ice turns to gas at p atm (−78 °C in the open).
+fn co2_sublimes(p: f32) -> f32 {
+    mat::boils_at(194.7, 571e3, 0.044, p).min(mat::CO2_TRIPLE_T)
+}
+
 /// Can this go on a parts layer? Solids (not devices).
 pub fn part_ok(m: Mat) -> bool {
     m != EMPTY && mat::get(m).kind == Kind::Solid && (mat::get(m).device.is_none() || crate::signals::on_parts(m))
@@ -460,6 +475,8 @@ impl World {
             time: 0.0,
             lost: 0,
             drained: 0,
+            lp: Vec::new(),
+            lp_cells: Vec::new(),
             energy_out: 0.0,
         }
     }
@@ -717,31 +734,114 @@ impl World {
             }
             mat::OIL_VAPOUR => {
                 let g = (self.aux[i] as usize).min(2);
-                let (t, to) = [(400.0, mat::GASOLINE), (500.0, mat::KEROSENE), (600.0, mat::DIESEL)][g];
-                (None, Some(Transition { t, to, latent: 300e3 }))
+                let (t, to, molar) = [(400.0, mat::GASOLINE, 0.1), (500.0, mat::KEROSENE, 0.17), (600.0, mat::DIESEL, 0.2)][g];
+                (None, Some(Transition { t: mat::boils_at(t, 300e3, molar, self.pressure_at(i)), to, latent: 300e3 }))
             }
-            mat::REFRIGERANT | mat::REFRIGERANT_GAS => {
-                // The liquid keeps the pressure it shares with the rest of
-                // its pool (in aux, per thousand); the vapour's is local.
-                let t = self.refrigerant_boils(i);
-                if m == mat::REFRIGERANT {
-                    (Some(Transition { t, to: mat::REFRIGERANT_GAS, latent: 217e3 }), None)
+            // CO₂: liquid only above its triple point (5.1 atm); below it,
+            // dry ice turns straight to gas (and back).
+            mat::CO2 => {
+                let p = self.pressure_at(i);
+                if p >= mat::CO2_TRIPLE_P {
+                    (None, Some(Transition { t: co2_boils(p), to: mat::LIQUID_CO2, latent: 348e3 }))
                 } else {
-                    (None, Some(Transition { t, to: mat::REFRIGERANT, latent: 217e3 }))
+                    (None, Some(Transition { t: co2_sublimes(p), to: mat::DRY_ICE, latent: 571e3 }))
                 }
+            }
+            mat::LIQUID_CO2 => {
+                let p = self.pressure_at(i).max(mat::CO2_TRIPLE_P * 0.999);
+                (Some(Transition { t: co2_boils(p).max(mat::CO2_TRIPLE_T), to: mat::CO2, latent: 348e3 }), x.down)
+            }
+            _ if x.up.is_some_and(|u| u.to == mat::CO2) => {
+                // Dry ice (or its snow).
+                let p = self.pressure_at(i);
+                let up = if p >= mat::CO2_TRIPLE_P { Transition { t: mat::CO2_TRIPLE_T, to: mat::LIQUID_CO2, latent: 196e3 } } else { Transition { t: co2_sublimes(p), to: mat::CO2, latent: 571e3 } };
+                (Some(up), x.down)
+            }
+            _ if x.molar > 0.0 => {
+                // Boiling and condensing at the pressure here.
+                let (mut up, mut down) = (x.up, x.down);
+                let gas = |m: mat::Mat| mat::get(m).kind == mat::Kind::Gas;
+                let p = self.pressure_at(i);
+                if let Some(u) = up.as_mut()
+                    && gas(u.to)
+                {
+                    u.t = mat::boils_at(u.t, u.latent, x.molar, p);
+                }
+                if let Some(d) = down.as_mut()
+                    && x.kind == mat::Kind::Gas
+                {
+                    d.t = mat::boils_at(d.t, d.latent, x.molar, p);
+                }
+                (up, down)
             }
             _ => (x.up, x.down),
         }
     }
 
-    /// Where refrigerant boils (and its vapour condenses) at cell i: −26 °C
-    /// in the open, up to ~49 °C where its vapour is packed tight around it
-    /// (pressure: a pump pushing it into a closed pipe).
-    pub fn refrigerant_boils(&self, i: usize) -> f32 {
-        // The pressure of the space it's in (per thousand in aux; see
-        // chem::refrigerant_pressure).
-        let p = (self.aux[i] as f32 / 1000.0).clamp(0.0, 1.0);
-        247.0 + 75.0 * p * p
+    /// The pressure (atm) at cell i: its gas's, if it holds gas (a vapour's
+    /// own); for a liquid (or dry ice), that of the gas over its pool,
+    /// shared through it (see `liquid_pressure`).
+    pub fn pressure_at(&self, i: usize) -> f32 {
+        if self.settings.atmosphere.is_vacuum() {
+            // (No air step: open space is empty; a vapour's gas isn't kept.)
+            return if self.gd[i] >= 0.0 { 1e-3 } else { self.lp.get(i).copied().unwrap_or(1e-3) };
+        }
+        if self.gd[i] >= 0.0 { self.pr[i].max(0.0) } else { self.lp.get(i).copied().unwrap_or(1.0) }
+    }
+
+    /// Spread the pressure of the gas over each pool of liquid (and on dry
+    /// ice) through it: each liquid cell takes the mean of what's around it
+    /// (gas at its pressure, liquid at its own), swept down and back up the
+    /// world, so a pool's depths feel its surface within a step or two.
+    pub fn liquid_pressure(&mut self) {
+        let n = self.mat.len();
+        let vacuum = self.settings.atmosphere.is_vacuum();
+        if self.lp.len() != n {
+            self.lp = vec![if vacuum { 1e-3 } else { 1.0 }; n];
+        }
+        let lite = mat::lite();
+        let feels = |m: mat::Mat| lite[m as usize].kind == mat::Kind::Liquid || (m != EMPTY && mat::get(m).up.is_some_and(|u| u.to == mat::CO2));
+        let w = self.w;
+        let sweep = |s: &mut World, i: usize| {
+            let m = s.mat[i];
+            if !feels(m) {
+                return;
+            }
+            let (x, y) = (i % w, i / w);
+            // A solid (dry ice) feels the lowest pressure round it: gas it
+            // gave off inside itself, packed in a pocket, would crack it.
+            let solid = lite[m as usize].kind != mat::Kind::Liquid;
+            let (mut sum, mut c, mut low) = (0.0f32, 0.0f32, f32::MAX);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let Some(j) = s.nb(x, y, dx, dy) else { continue };
+                if s.gd[j] >= 0.0 && mat::gas_open(s.mat[j]) {
+                    let p = if vacuum { 1e-3 } else { s.pr[j].max(0.0) };
+                    sum += p;
+                    c += 1.0;
+                    low = low.min(p);
+                } else if feels(s.mat[j]) {
+                    sum += s.lp[j];
+                    c += 1.0;
+                }
+            }
+            if c > 0.0 {
+                s.lp[i] = if solid && low < f32::MAX { low } else { sum / c };
+            }
+        };
+        // (Only the cells that feel it: most of the world doesn't.)
+        let mut cells = std::mem::take(&mut self.lp_cells);
+        cells.clear();
+        cells.extend((0..n).filter(|&i| {
+            let m = self.mat[i];
+            m != EMPTY && lite[m as usize].kind != mat::Kind::Empty && feels(m)
+        }));
+        for &i in &cells {
+            sweep(self, i);
+        }
+        for &i in cells.iter().rev() {
+            sweep(self, i);
+        }
+        self.lp_cells = cells;
     }
 
     /// Heat capacity of a cell's worth of gas at the ambient temperature

@@ -350,8 +350,13 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
     w.gd = gd;
     // Gas for cells newly opened: at the pressure around them (one
     // atmosphere if none), VAPOUR_GAS times that for vapour just boiled.
-    for (_, opened) in &rows {
-        for &i in opened {
+    // (All worked out first, then set: a cell opened beside another this
+    // same step must not take its pressure, VAPOUR_GAS times over, or a
+    // row of liquid boiling at once compounds it cell by cell.)
+    let fresh: Vec<(usize, f32)> = rows
+        .iter()
+        .flat_map(|(_, opened)| opened.iter().copied())
+        .map(|i| {
             let (x, y) = (i % width, i / width);
             let (mut s, mut c) = (0.0f32, 0.0f32);
             if !first {
@@ -369,11 +374,14 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
             if !first && lite[w.mat[i] as usize].kind == Kind::Gas {
                 p *= crate::world::VAPOUR_GAS;
             }
-            w.pr[i] = p;
-            let g = (p * amb / w.t_gas_or_vapour(i).max(1.0)).max(1e-4);
-            w.gd[i] = g;
-            b.th[i] = w.gt[i] * g;
-        }
+            (i, p)
+        })
+        .collect();
+    for (i, p) in fresh {
+        w.pr[i] = p;
+        let g = (p * amb / w.t_gas_or_vapour(i).max(1.0)).max(1e-4);
+        w.gd[i] = g;
+        b.th[i] = w.gt[i] * g;
     }
     // Awake: active, or next to an active tile.
     let mut awake = vec![false; tw * th];
@@ -542,6 +550,8 @@ pub fn step(w: &mut World, dt: f32) {
     let amb = w.settings.ambient;
     let gas = w.settings.atmosphere.gas();
     let heat_on = w.settings.gas_heat;
+    // Heat capacity of one unit of gas amount (J/K).
+    let cg_unit = w.gas_capacity();
     let wrap = w.settings.edges == Edges::Wrap;
     let mut b = std::mem::take(&mut w.airb);
     b.fit(width, h);
@@ -925,7 +935,18 @@ pub fn step(w: &mut World, dt: f32) {
                                 }
                             }
                             let t_in = if sw > 1e-6 { st / sw } else { tb };
-                            ((g0 * tb + (g - g0) * GAMMA * t_in) / g) / tb.max(1.0)
+                            if c & F_VAPOUR != 0 {
+                                // A vapour: what comes in mixes with the
+                                // vapour's own matter, by heat capacity
+                                // (given the γ-fold of filling a near-empty
+                                // cell, a wisp pushed into a steam cell in a
+                                // near-vacuum heated the whole of its steam:
+                                // steam far hotter than what boiled it).
+                                let (cv, cg) = (w.cap(i), cg_unit * (g - g0));
+                                ((cv * tb + cg * GAMMA * t_in) / (cv + cg)) / tb.max(1.0)
+                            } else {
+                                ((g0 * tb + (g - g0) * GAMMA * t_in) / g) / tb.max(1.0)
+                            }
                         } else {
                             squeeze_k(g / g0.max(1e-6))
                         };

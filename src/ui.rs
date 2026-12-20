@@ -84,6 +84,8 @@ pub struct App {
     pub open: Option<usize>,
     /// Paint metals molten.
     pub molten: bool,
+    /// Paint metals as vapour.
+    pub vapour: bool,
     /// Paint solids as their powders.
     pub powdered: bool,
     pub replace: bool,
@@ -145,6 +147,7 @@ impl App {
             material: mat::SAND,
             open: None,
             molten: false,
+            vapour: false,
             powdered: false,
             replace: false,
             heater_t: 1273.15,
@@ -189,7 +192,9 @@ impl App {
 
     /// How material `m` comes out with the Molten / Powdered switches.
     pub fn shown(&self, m: Mat) -> Mat {
-        if self.molten && mat::get(m).group == Group::Metals {
+        if self.vapour && mat::get(m).group == Group::Metals {
+            mat::vapour_of(m)
+        } else if self.molten && mat::get(m).group == Group::Metals {
             mat::molten_of(m)
         } else if self.powdered {
             mat::powdered(m).unwrap_or(m)
@@ -240,17 +245,17 @@ impl App {
         }
         // As listed, or the molten or powdered form of something listed.
         for k in 0..mat::count() as Mat {
-            let (molten, powdered) = (mat::get(k).group == Group::Metals && mat::molten_of(k) == m && k != m, mat::powdered(k) == Some(m));
-            if k == m || molten || powdered {
-                if k != m && !molten && !powdered {
-                    continue;
-                }
+            let metal = mat::get(k).group == Group::Metals;
+            let (molten, powdered, vapour) = (metal && mat::molten_of(k) == m && k != m, mat::powdered(k) == Some(m), metal && mat::vapour_of(k) == m && k != m);
+            if k == m || molten || powdered || vapour {
                 self.molten = molten;
                 self.powdered = powdered && !molten;
+                self.vapour = vapour;
                 self.pick(k);
                 if k == m {
                     self.molten = false;
                     self.powdered = false;
+                    self.vapour = false;
                 }
                 return format!("Picked: {}", mat::get(m).name);
             }
@@ -709,7 +714,7 @@ const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 5.0 * (BTN + 2.0) + 10.0;
 /// How tall the options under a category's list are.
 fn options_h(app: &App, g: Group) -> f32 {
     match g {
-        Group::Metals => 48.0,
+        Group::Metals => 70.0,
         Group::Solids => 26.0,
         Group::Filters => match app.material {
             mat::HOT_FILTER | mat::COLD_FILTER => 38.0,
@@ -989,9 +994,15 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
     c.y = y;
     if g == Group::Metals && c.toggle("Molten", &mut app.molten) && app.molten {
         app.powdered = false;
+        app.vapour = false;
+    }
+    if g == Group::Metals && c.toggle("Vapour", &mut app.vapour) && app.vapour {
+        app.powdered = false;
+        app.molten = false;
     }
     if matches!(g, Group::Metals | Group::Solids) && c.toggle("Powdered", &mut app.powdered) && app.powdered {
         app.molten = false;
+        app.vapour = false;
     }
     if matches!(g, Group::Devices | Group::Sensors) {
         let celsius = app.celsius;

@@ -12,10 +12,6 @@ pub fn changed(w: &mut World, i: usize, from: Mat) {
     if !(mat::is_alloy(from) && mat::is_alloy(to)) {
         w.aux[i] = 0;
     }
-    if to == REFRIGERANT {
-        // Just condensed: it was packed.
-        w.aux[i] = 1000;
-    }
     if to == OIL_VAPOUR {
         w.aux[i] = match from {
             GASOLINE => 0,
@@ -83,57 +79,8 @@ fn mix(w: &mut World, i: usize, j: usize) {
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
-/// Refrigerant vapour's pressure: how full of vapour the gas space it's in
-/// is. Sharing a space with the open air: none to speak of; filling a
-/// sealed pipe or box: packed. Written to each vapour cell's aux.
-fn refrigerant_pressure(w: &mut World) {
-    let n = w.mat.len();
-    if !w.mat.iter().any(|&m| m == REFRIGERANT_GAS) {
-        return;
-    }
-    let open = |m: Mat| matches!(mat::get(m).kind, Kind::Empty | Kind::Gas);
-    let mut seen = vec![false; n];
-    let mut region: Vec<usize> = Vec::new();
-    let mut stack: Vec<usize> = Vec::new();
-    for s in 0..n {
-        if seen[s] || w.mat[s] != REFRIGERANT_GAS {
-            continue;
-        }
-        region.clear();
-        stack.push(s);
-        seen[s] = true;
-        let (mut vapour, mut escapes) = (0usize, false);
-        while let Some(i) = stack.pop() {
-            region.push(i);
-            if w.mat[i] == REFRIGERANT_GAS {
-                vapour += 1;
-            }
-            let (x, y) = (i % w.w, i / w.w);
-            for (dx, dy) in N4 {
-                match w.nb(x, y, dx, dy) {
-                    Some(j) if !seen[j] && open(w.mat[j]) => {
-                        seen[j] = true;
-                        stack.push(j);
-                    }
-                    None if w.settings.edges == crate::world::Edges::Void => escapes = true,
-                    _ => {}
-                }
-            }
-        }
-        let p = if escapes { 0.0 } else { vapour as f32 / region.len() as f32 };
-        let a = (p * 1000.0) as u16;
-        for &i in &region {
-            if w.mat[i] == REFRIGERANT_GAS {
-                w.aux[i] = a;
-            }
-        }
-    }
-}
 
 pub fn step(w: &mut World, dh: f32) {
-    if w.frame % 8 == 0 {
-        refrigerant_pressure(w);
-    }
     let n = w.mat.len();
     let mut blasts: Vec<(usize, Blast)> = Vec::new();
     for i in 0..n {
@@ -308,27 +255,6 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
             }
             if w.fuel[i] <= 0.0 {
                 if w.rng.chance(0.3) { w.set(i, ASH, 900.0) } else { w.clear_cell(i) }
-            }
-        }
-        // ---- Refrigerant: the pressure on a pool is that of the vapour
-        // over it (or the open air), shared through the liquid ----
-        REFRIGERANT => {
-            // Average of what's around it: vapour at its pressure, open air
-            // at none, the rest of the pool at its own.
-            let (mut n, mut sum) = (0.0f32, 0.0f32);
-            for (dx, dy) in [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)] {
-                let Some(j) = w.nb(x, y, dx, dy) else { continue };
-                match w.mat[j] {
-                    REFRIGERANT_GAS | REFRIGERANT => {
-                        n += 1.0;
-                        sum += w.aux[j] as f32 / 1000.0;
-                    }
-                    k if matches!(mat::get(k).kind, Kind::Empty | Kind::Gas) => n += 1.0,
-                    _ => {}
-                }
-            }
-            if n > 0.0 {
-                w.aux[i] = ((sum / n).clamp(0.0, 1.0) * 1000.0) as u16;
             }
         }
         // ---- Pure oxygen: keeps its own cell rich, until it's used up ----

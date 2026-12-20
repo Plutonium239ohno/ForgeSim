@@ -156,6 +156,9 @@ pub struct Material {
     pub gas_open: bool,
     /// Index in METALS, for metals (solid or molten).
     pub metal: Option<usize>,
+    /// Molar mass (kg/mol), for substances whose boiling point moves with
+    /// the pressure (see `boils_at`); 0 for the rest.
+    pub molar: f32,
     pub desc: &'static str,
 }
 
@@ -177,8 +180,27 @@ const BASE: Material = Material {
     device: None,
     gas_open: false,
     metal: None,
+    molar: 0.0,
     desc: "",
 };
+
+/// The gas constant, J/(mol K).
+pub const R_GAS: f32 = 8.314;
+
+/// Where a substance that boils at `t0` K at one atmosphere (taking
+/// `latent` J/kg, molar mass `molar` kg/mol) boils at `p` atm: the
+/// Clausius–Clapeyron relation, 1/T = 1/T₀ − R·ln(p)/(L·M). Water boils
+/// at 100 °C in the open, ~120 °C in a pressure cooker (2 atm), ~180 °C
+/// in a 10 atm boiler, and at room temperature in a near-vacuum. (Kept
+/// within a sane range: there's no critical point here.)
+pub fn boils_at(t0: f32, latent: f32, molar: f32, p: f32) -> f32 {
+    if molar <= 0.0 {
+        return t0;
+    }
+    let b = latent * molar / R_GAS;
+    let inv = 1.0 / t0 - p.clamp(1e-3, 1e3).ln() / b;
+    (1.0 / inv.max(1e-6)).clamp(0.4 * t0, 2.5 * t0)
+}
 
 const fn tr(t: f32, to: Mat, latent: f32) -> Option<Transition> {
     Some(Transition { t, to, latent })
@@ -307,6 +329,49 @@ pub const FLOW_SENSOR: Mat = ALCOHOL + 20;
 pub const AIR_THERMOMETER: Mat = ALCOHOL + 21;
 /// On while a grain, drop, vapour or moving object touches it.
 pub const MATTER_SENSOR: Mat = ALCOHOL + 22;
+/// Metal vapours: METAL_VAPOUR0 + k boils off molten METALS[k].
+pub const METAL_VAPOUR0: Mat = ALCOHOL + 23;
+pub const fn metal_vapour(k: usize) -> Mat {
+    METAL_VAPOUR0 + k as Mat
+}
+pub const ROCK_VAPOUR: Mat = METAL_VAPOUR0 + NMETALS as Mat;
+pub const SILICA_VAPOUR: Mat = ROCK_VAPOUR + 1;
+pub const LIQUID_OXYGEN: Mat = ROCK_VAPOUR + 2;
+pub const LIQUID_HYDROGEN: Mat = ROCK_VAPOUR + 3;
+pub const LIQUID_METHANE: Mat = ROCK_VAPOUR + 4;
+pub const LIQUID_HELIUM: Mat = ROCK_VAPOUR + 5;
+pub const LIQUID_PROPANE: Mat = ROCK_VAPOUR + 6;
+/// Liquid CO₂: only above 5.1 atm (below, dry ice turns straight to gas).
+pub const LIQUID_CO2: Mat = ROCK_VAPOUR + 7;
+pub const ARGON: Mat = ROCK_VAPOUR + 8;
+pub const LIQUID_ARGON: Mat = ROCK_VAPOUR + 9;
+pub const AMMONIA: Mat = ROCK_VAPOUR + 10;
+pub const LIQUID_AMMONIA: Mat = ROCK_VAPOUR + 11;
+pub const SALT: Mat = ROCK_VAPOUR + 12;
+pub const MOLTEN_SALT: Mat = ROCK_VAPOUR + 13;
+
+/// CO₂'s triple point: below this pressure (atm) there's no liquid.
+pub const CO2_TRIPLE_P: f32 = 5.11;
+pub const CO2_TRIPLE_T: f32 = 216.6;
+
+/// Metals boiling: (boiling point at 1 atm (K), latent heat (J/kg),
+/// molar mass (kg/mol)), in the order of METALS.
+pub const METAL_BOIL: [(f32, f32, f32); NMETALS] = [
+    (3134.0, 6.09e6, 0.0558),
+    (2835.0, 4.73e6, 0.0635),
+    (2792.0, 10.5e6, 0.0270),
+    (1615.0, 21.2e6, 0.00694),
+    (1363.0, 5.24e6, 0.0243),
+    (2875.0, 2.49e6, 0.1187),
+    (2022.0, 0.866e6, 0.2072),
+    (1180.0, 1.76e6, 0.0654),
+    (3129.0, 1.67e6, 0.1970),
+    (2435.0, 2.36e6, 0.1079),
+    (3186.0, 6.43e6, 0.0587),
+    (3560.0, 8.87e6, 0.0479),
+    (5828.0, 4.21e6, 0.1838),
+    (630.0, 0.295e6, 0.2006),
+];
 
 /// A filter (of any kind).
 pub fn is_filter(m: Mat) -> bool {
@@ -896,6 +961,63 @@ fn build() -> Vec<Material> {
     v.push(gauge("Flow sensor", [150, 220, 200], "air passes through it; on while the air through it moves at least as fast as it's set to (wire tool, W)"));
     v.push(gauge("Air thermometer", [240, 170, 120], "air passes through it; reads the air's temperature, on above the temperature it's set to (wire tool, W)"));
     v.push(Material { group: Group::Sensors, ..dev("Matter sensor", [200, 220, 120], Device::Presence, 50.0, false, "on while a grain, drop, vapour or moving object touches it (wire tool, W)") });
+    // ---- Vapours of the metals (paint a metal with Vapour on) ----
+    for (k, m) in METALS.iter().enumerate() {
+        let (boil, lv, molar) = METAL_BOIL[k];
+        let name: &'static str = Box::leak(format!("{} vapour", m.name).into_boxed_str());
+        let desc: &'static str = Box::leak(format!("boils off molten {} at {:.0} °C (in the open: hotter under pressure, cooler in a vacuum)", m.name.to_lowercase(), boil - 273.15).into_boxed_str());
+        v.push(Material {
+            name,
+            kind: K::Gas,
+            group: G::Hidden,
+            color: m.color.map(|c| (c as f32 * 0.6 + 90.0).min(255.0) as u8),
+            rho: m.rho,
+            // (The gas's density at room conditions, for floating.)
+            weight: molar * 101_325.0 / (R_GAS * 293.0),
+            cp: 2.5 * R_GAS / molar,
+            k: 0.05,
+            eps: 0.05,
+            down: tr(boil, metal_molten(k), lv),
+            molar,
+            desc,
+            ..BASE
+        });
+        v[metal_molten(k) as usize].up = tr(boil, metal_vapour(k), lv);
+        v[metal_molten(k) as usize].molar = molar;
+    }
+    v.push(Material { rho: 2700.0, cp: 1000.0, k: 0.05, molar: 0.06, down: tr(3200.0, LAVA, 8.7e6), ..gas("Rock vapour", [255, 210, 170], 2.5, 1000.0, "boiled-off rock: lava's vapour, from ~2900 °C") });
+    v.push(Material { rho: 2500.0, cp: 1000.0, k: 0.05, molar: 0.06, down: tr(3223.0, MOLTEN_GLASS, 8.7e6), ..gas("Silica vapour", [255, 230, 200], 2.5, 1000.0, "boiled-off glass, from ~2950 °C") });
+    let cold = |name: &'static str, color: [u8; 3], rho: f32, weight: f32, cp: f32, k: f32, up: Option<Transition>, molar: f32, desc: &'static str| Material { name, kind: K::Liquid, group: G::Liquids, color, rho, weight, cp, k, eps: 0.1, up, molar, flow: Flow::Fluid(1.0), desc, ..BASE };
+    v.push(cold("Liquid oxygen", [150, 190, 245], 1000.0, 1141.0, 1700.0, 0.15, tr(90.2, OXYGEN, 213e3), 0.032, "pale blue; boils at −183 °C into pure oxygen"));
+    v.push(cold("Liquid hydrogen", [215, 200, 240], 100.0, 71.0, 9700.0, 0.1, tr(20.3, HYDROGEN, 446e3), 0.002, "boils at −253 °C; very light"));
+    v.push(Material { burn: v[METHANE as usize].burn, ..cold("Liquid methane", [190, 215, 175], 1000.0, 423.0, 3480.0, 0.19, tr(111.7, METHANE, 510e3), 0.016, "LNG: boils at −162 °C") });
+    v.push(cold("Liquid helium", [245, 215, 225], 1000.0, 125.0, 4500.0, 0.02, tr(4.22, HELIUM, 20.7e3), 0.004, "boils at −269 °C: barely any latent heat"));
+    v.push(Material { burn: v[PROPANE as usize].burn, ..cold("Liquid propane", [215, 195, 160], 1000.0, 580.0, 2500.0, 0.13, tr(231.0, PROPANE, 356e3), 0.044, "LPG: boils at −42 °C in the open; under ~8 atm it stays liquid at room temperature") });
+    v.push(Material { down: tr(CO2_TRIPLE_T, DRY_ICE, 196e3), ..cold("Liquid CO₂", [200, 205, 215], 1560.0, 1100.0, 2000.0, 0.1, tr(CO2_TRIPLE_T, CO2, 348e3), 0.044, "only under 5.1 atm or more (below, CO₂ goes straight from dry ice to gas); boils at ~22 °C at 60 atm") });
+    v.push(Material { rho: 1395.0, k: 0.018, molar: 0.040, down: tr(87.3, LIQUID_ARGON, 161e3), ..gas("Argon", [190, 170, 230], 1.78, 520.0, "inert and heavier than air: shields what's hot from oxygen") });
+    v.push(cold("Liquid argon", [210, 195, 240], 1395.0, 1395.0, 1100.0, 0.12, tr(87.3, ARGON, 161e3), 0.040, "boils at −186 °C"));
+    v.push(Material { rho: 682.0, k: 0.025, molar: 0.017, down: tr(239.8, LIQUID_AMMONIA, 1371e3), ..gas("Ammonia", [215, 225, 240], 0.73, 2100.0, "lighter than air; condenses at −33 °C, or at room temperature under ~9 atm: a refrigerant with a huge latent heat") });
+    v.push(cold("Liquid ammonia", [225, 232, 245], 682.0, 682.0, 4700.0, 0.5, tr(239.8, AMMONIA, 1371e3), 0.017, "boils at −33 °C in the open, soaking up a lot of heat; under ~9 atm it stays liquid at room temperature"));
+    v.push(Material { name: "Salt", kind: K::Powder, group: G::Solids, color: [236, 232, 226], rho: 1900.0, weight: 1300.0, cp: 1400.0, k: 0.6, eps: 0.9, up: tr(496.0, MOLTEN_SALT, 161e3), desc: "solar salt (sodium and potassium nitrates): melts at 223 °C into a liquid that stores heat", ..BASE });
+    v.push(Material { name: "Molten salt", kind: K::Liquid, group: G::Liquids, color: [230, 190, 140], rho: 1900.0, weight: 1800.0, cp: 1500.0, k: 0.5, eps: 0.8, down: tr(496.0, SALT, 161e3), flow: Flow::Fluid(0.8), desc: "liquid from 223 °C to well past 500 °C: stores and carries heat (solar plants)", ..BASE });
+    // ---- Boiling that moves with the pressure: the vapours and liquids
+    // that boil, and their molar masses ----
+    let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);
+    v[LAVA as usize].up = rock_up;
+    v[LAVA as usize].molar = 0.06;
+    v[MOLTEN_GLASS as usize].up = tr(3223.0, SILICA_VAPOUR, 8.7e6);
+    v[MOLTEN_GLASS as usize].molar = 0.06;
+    v[OXYGEN as usize].down = tr(90.2, LIQUID_OXYGEN, 213e3);
+    v[HYDROGEN as usize].down = tr(20.3, LIQUID_HYDROGEN, 446e3);
+    v[METHANE as usize].down = tr(111.7, LIQUID_METHANE, 510e3);
+    v[HELIUM as usize].down = tr(4.22, LIQUID_HELIUM, 20.7e3);
+    v[PROPANE as usize].down = tr(231.0, LIQUID_PROPANE, 356e3);
+    for (m, molar) in [(WATER, 0.018), (STEAM, 0.018), (OXYGEN, 0.032), (HYDROGEN, 0.002), (METHANE, 0.016), (HELIUM, 0.004), (PROPANE, 0.044), (NITROGEN, 0.028), (LIQUID_NITROGEN, 0.028), (CO2, 0.044), (DRY_ICE, 0.044), (REFRIGERANT, 0.102), (REFRIGERANT_GAS, 0.102), (ALCOHOL, 0.046), (ALCOHOL_VAPOUR, 0.046), (CRUDE, 0.15), (GASOLINE, 0.1), (KEROSENE, 0.17), (DIESEL, 0.2)] {
+        v[m as usize].molar = molar;
+    }
+    v[REFRIGERANT as usize].desc = "R-134a: boils at −26 °C in the open, soaking up heat; under ~7 atm (pumped into a closed pipe) it stays liquid at room temperature";
+    v[REFRIGERANT_GAS as usize].desc = "condenses at −26 °C in the open, or near room temperature packed to ~7 atm, giving off its heat";
+    v[STEAM as usize].desc = "condenses below 100 °C (in the open; hotter under pressure)";
     v
 }
 
@@ -944,6 +1066,14 @@ pub fn is_molten_metal(m: Mat) -> bool {
 }
 
 /// The molten form of a metal (or the material itself).
+/// A metal's vapour (m itself if it isn't a metal).
+pub fn vapour_of(m: Mat) -> Mat {
+    match get(m).metal {
+        Some(k) => metal_vapour(k),
+        None => m,
+    }
+}
+
 pub fn molten_of(m: Mat) -> Mat {
     match get(m).metal {
         Some(k) => metal_molten(k),
@@ -978,11 +1108,8 @@ pub fn paint_temperature(m: Mat, ambient: f32) -> f32 {
             _ => d.t + 60.0,
         },
         (Kind::Gas, None, _) if m == FIRE => 1400.0,
-        // Packed refrigerant gas condenses well above its boiling point:
-        // paint it just warm enough to stay gas in the open.
-        (Kind::Gas, Some(_), _) if m == REFRIGERANT_GAS => ambient,
         (Kind::Gas, None, _) => ambient,
-        (_, _, Some(u)) if u.t < ambient => u.t - 10.0,
+        (_, _, Some(u)) if u.t < ambient => (u.t - 10.0).max(u.t * 0.8),
         _ => ambient,
     }
 }

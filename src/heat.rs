@@ -255,7 +255,14 @@ pub fn radiate(w: &mut World, dt: f32) {
 /// Melting, boiling, freezing and condensing. Past its transition
 /// temperature a cell stops warming (or cooling) and stores the heat
 /// towards the change; when it has the latent heat, it changes.
+/// Does cell i touch somewhere gas can be?
+fn touches_open(w: &World, i: usize) -> bool {
+    let (x, y) = (i % w.w, i / w.w);
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| w.nb(x, y, dx, dy).is_some_and(|j| mat::gas_open(w.mat[j])))
+}
+
 pub fn phases(w: &mut World) {
+    w.liquid_pressure();
     for i in 0..w.mat.len() {
         let m = w.mat[i];
         if m == EMPTY {
@@ -272,7 +279,10 @@ pub fn phases(w: &mut World) {
             if w.t[i] > up.t {
                 w.latent[i] += (w.t[i] - up.t) * c;
                 w.t[i] = up.t;
-                if w.latent[i] >= up.latent * mass {
+                // A solid turning straight to gas (dry ice) does so from
+                // its surface: inside, it waits (holding the heat).
+                let sublimes = x.kind != Kind::Liquid && mat::get(up.to).kind == Kind::Gas;
+                if w.latent[i] >= up.latent * mass && !(sublimes && !touches_open(w, i)) {
                     let extra = w.latent[i] - up.latent * mass;
                     w.mat[i] = up.to;
                     w.latent[i] = 0.0;
