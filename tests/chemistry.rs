@@ -264,3 +264,21 @@ fn a_pump_leaves_the_gas_where_it_is() {
     }
     assert!(hottest < 320.0, "the air by the inlet stays cool: {hottest:.0} K");
 }
+
+/// The jet engine scene lights: its combustor runs hot and the jet out
+/// of its nozzle is hot and fast.
+#[test]
+fn the_jet_engine_runs() {
+    let mut w = World::new(777, 450, Settings::default(), 1);
+    forge_sim::scenes::load(&mut w, 10);
+    let find = |w: &World, m| (0..w.mat.len()).find(|&i| w.mat[i] == m).unwrap();
+    let (flow, therm) = (find(&w, FLOW_SENSOR), find(&w, AIR_THERMOMETER));
+    let (mut fast, mut hot) = (0.0f32, 0.0f32);
+    for _ in 0..360 {
+        w.step(1.0 / 60.0);
+        fast = fast.max((w.u[flow].powi(2) + w.v[flow].powi(2)).sqrt() * DX);
+        hot = hot.max(w.gt[therm]);
+    }
+    assert!(fast > 1.5, "a jet out of the nozzle: {fast:.2} m/s");
+    assert!(hot > 393.0, "and hot: {:.0} °C", hot - 273.15);
+}

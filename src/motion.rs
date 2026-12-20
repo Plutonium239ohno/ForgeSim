@@ -374,7 +374,7 @@ fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Opti
 /// Things a moving grain, drop or vapour may pass through (some of them,
 /// some of the time: see `pass`).
 fn gate(m: mat::Mat) -> bool {
-    matches!(m, mat::DRAIN | mat::FAN | mat::VALVE_OPEN | mat::CHECK_VALVE | mat::CHECK_OPEN) || mat::is_filter(m)
+    matches!(m, mat::DRAIN | mat::FAN | mat::TURBINE | mat::VALVE_OPEN | mat::CHECK_VALVE | mat::CHECK_OPEN) || mat::is_filter(m)
 }
 
 /// How far past a fan what it throws can fly, per fan cell it crossed.
@@ -383,8 +383,8 @@ const THROW: usize = 2;
 /// Cell i's grain, drop or vapour, moving (dx, dy) into cell j: does it
 /// pass through? A drain deletes it; a fan throws it out of its front
 /// (further the deeper the fan); a filter that lets it through, an open
-/// valve or a one-way valve the way it points puts it in the first free
-/// cell past (however thick). None: it doesn't (j is a wall to it).
+/// valve, a turbine (vapour and drops) or a one-way valve the way it
+/// points puts it in the first free cell past (however thick). None: it doesn't (j is a wall to it).
 /// Some(None): it's gone. Some(Some(k)): it's now at k.
 pub fn pass(w: &mut World, i: usize, j: usize, dx: i32, dy: i32) -> Option<Option<usize>> {
     let g = w.mat[j];
@@ -440,6 +440,9 @@ pub fn pass(w: &mut World, i: usize, j: usize, dx: i32, dy: i32) -> Option<Optio
         _ => {
             let ok = match g {
                 mat::VALVE_OPEN => true,
+                // (Vapour and drops go through a turbine as its gas does;
+                // stopped, fuel and steam piled up against it.)
+                mat::TURBINE => matches!(kind, Kind::Gas | Kind::Liquid),
                 mat::CHECK_VALVE | mat::CHECK_OPEN => {
                     let (cx, cy) = crate::devices::DIRS[(w.aux[j] & 3) as usize];
                     dx * cx + dy * cy > 0

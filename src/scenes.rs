@@ -5,7 +5,7 @@ use crate::devices::is_device;
 use crate::mat::*;
 use crate::world::World;
 
-pub const SCENES: [(&str, &str); 10] = [
+pub const SCENES: [(&str, &str); 11] = [
     ("Empty", "a clean world with a stone floor"),
     ("Coal hearth", "burning coal under a chimney, an iron bar over it: the draught pulls air in low"),
     ("Smelting pot", "copper in a crucible sunk in charcoal, air drawn in by the fire alone"),
@@ -16,6 +16,7 @@ pub const SCENES: [(&str, &str); 10] = [
     ("Charring", "wood heated in a sealed firebrick box: without air it chars, not burns"),
     ("Engine", "a two-stroke alcohol engine: a fan blows fuel and air in through the ports, a contact the flywheel's cam passes fires the spark plug (wired: W shows it), the piston turns the flywheel"),
     ("Signals", "sensors and virtual wires (W shows them): a switch opens a valve under a tank (click it with W), a clock runs a heater, a heat sensor keeps another heater near its set point, a contact feels a piston sliding down a slope"),
+    ("Jet engine", "a turbojet on a stand: three fan stages squeeze the air into a combustor, methane fed in on its axis burns on a glow plug, the hot gas runs a turbine and leaves through the nozzle; gauges read the combustor's pressure, the jet's speed and its heat"),
 ];
 
 /// Cells per centimetre.
@@ -202,6 +203,7 @@ pub fn load(w: &mut World, k: usize) {
                 b.slide = std::f32::consts::FRAC_PI_4;
             }
         }
+        10 => jet(w, &l),
         _ => {}
     }
     // Gas in open space starts at the ambient temperature.
@@ -209,6 +211,70 @@ pub fn load(w: &mut World, k: usize) {
         if w.mat[i] == EMPTY || is_device(w.mat[i]) {
             w.gt[i] = amb;
         }
+    }
+}
+
+/// A turbojet lying along y = 45 cm, intake at the left, on two pylons:
+/// fan stages (the compressor), a combustor (a methane spawner on the axis,
+/// a glow plug behind a flame holder), a turbine stage
+/// and a converging nozzle. Gauges: a pressure sensor in the combustor, a
+/// flow sensor and an air thermometer in the jet.
+fn jet(w: &mut World, l: &Lay) {
+    let amb = w.settings.ambient;
+    let steel = metal_solid(0);
+    let (ax, r) = (45.0f32, 12.0f32); // axis height, inner radius (cm)
+    let shell = |w: &mut World, x0: f32, x1: f32, r: f32| {
+        l.rect(w, x0, ax + r, x1, ax + r + 2.0, steel, amb);
+        l.rect(w, x0, ax - r - 2.0, x1, ax - r, steel, amb);
+    };
+    // Intake lip (flared), then the casing to the turbine.
+    for k in 0..4 {
+        let x = -104.0 + k as f32;
+        shell(w, x, x + 1.0, r + 4.0 - k as f32);
+    }
+    shell(w, -100.0, 24.0, r);
+    // Nose cone on the axis, in front of the first stage.
+    for k in 0..8 {
+        let x = -100.0 + k as f32;
+        let h = 0.5 + k as f32 * 0.5;
+        l.rect(w, x, ax - h, x + 1.0, ax + h, steel, amb);
+    }
+    // Compressor: three fan stages blowing to the right (each 4 cm, 8
+    // cells: a fan's push adds up cell by cell).
+    for x0 in [-90.0, -80.0, -70.0] {
+        l.rect_aux(w, x0, ax - r, x0 + 4.0, ax + r, FAN, amb, 0);
+    }
+    // Combustor: a fuel injector on the axis (a methane spawner) just
+    // ahead of a V of steel that holds the flame, a glow plug in its lee.
+    l.rect_aux(w, -53.0, ax - 2.0, -52.0, ax + 2.0, SPAWNER, amb, METHANE as u16);
+    l.rect(w, -52.0, ax - 2.0, -50.0, ax + 2.0, steel, amb);
+    for k in 0..5 {
+        let x = -50.0 + k as f32;
+        let h = 0.5 + k as f32;
+        l.rect(w, x, ax + h - 1.0, x + 1.0, ax + h, steel, amb);
+        l.rect(w, x, ax - h, x + 1.0, ax - h + 1.0, steel, amb);
+    }
+    l.rect_aux(w, -44.0, ax - 1.5, -41.0, ax + 1.5, HEATER, 1500.0, 1500);
+    // A grid of glow wires across the combustor further on: what got by
+    // the flame holder unlit lights here.
+    for k in 0..12 {
+        let y = ax - r + 1.0 + k as f32 * 2.0;
+        l.rect_aux(w, -26.0, y, -25.5, y + 0.5, HEATER, 1500.0, 1500);
+    }
+    // Turbine stage.
+    l.rect(w, 16.0, ax - r, 20.0, ax + r, TURBINE, amb);
+    // Nozzle: narrowing from 12 cm to 7 cm.
+    for k in 0..10 {
+        let x = 24.0 + k as f32 * 2.0;
+        shell(w, x, x + 2.0, r - k as f32 * 0.5);
+    }
+    // Gauges.
+    l.rect_aux(w, -20.0, ax + r - 1.0, -19.0, ax + r, PRESSURE_SENSOR, amb, 150);
+    l.rect_aux(w, 48.0, ax - 0.5, 49.0, ax + 0.5, FLOW_SENSOR, amb, 1000);
+    l.rect_aux(w, 68.0, ax - 0.5, 69.0, ax + 0.5, AIR_THERMOMETER, amb, 773);
+    // Pylons down to the ground.
+    for x0 in [-70.0, 0.0] {
+        l.rect(w, x0, 0.0, x0 + 4.0, ax - r - 2.0, BRICK, amb);
     }
 }
 
