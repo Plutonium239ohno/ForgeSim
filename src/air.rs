@@ -683,7 +683,7 @@ pub fn step(w: &mut World, dt: f32) {
                     let push = |su: f32, sv: f32, dx: f32, dy: f32| fan_acc / rho * (1.0 - (su * dx + sv * dy) / FAN_SPEED).clamp(0.0, 2.0) * dt;
                     let mut fx = 0.0;
                     let mut fy = 0.0;
-                    for (k, &(ox, oy)) in DIRS.iter().enumerate() {
+                    for &(ox, oy) in DIRS.iter() {
                         let (nx, ny) = (x as i32 + ox, y as i32 + oy);
                         if nx < 0 || ny < 0 || nx >= width as i32 || ny >= h as i32 {
                             continue;
@@ -699,7 +699,6 @@ pub fn step(w: &mut World, dt: f32) {
                                 fy += a * dy;
                             }
                         }
-                        let _ = k;
                     }
                     if c & F_FAN != 0 {
                         let (dx, dy) = DIRS[(wr.aux[i] & 3) as usize];
@@ -805,7 +804,6 @@ pub fn step(w: &mut World, dt: f32) {
                     // pressures near 1 times couplings in the thousands
                     // would leave nothing of f32's digits for the change.)
                     br[k] = (p0[i] * (1.0 - e).clamp(0.25, 2.0) - 1.0) / ti;
-                    let _ = out;
                     ir[k] = 1.0 / (1.0 / ti + sum + out);
                     mr[k] = 1.0;
                     msr[k] = 1.0 / ti;

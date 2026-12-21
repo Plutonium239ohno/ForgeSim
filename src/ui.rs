@@ -441,7 +441,6 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                 for (x, y) in [(-1.0, 0.5), (0.0, 0.5), (-0.5, -0.5)] {
                     rrect(cx + x * (bw + 1.5) - 0.75 + (bw + 1.5) * 0.0, cy + y * (bh + 1.5) - bh * 0.5 + 1.0, bw, bh, 1.5, c);
                 }
-                let _ = bg;
             }
             Group::Metals => {
                 // An ingot: a trapezoid with its top face lighter.
@@ -582,7 +581,7 @@ impl Ctx<'_> {
     /// An icon button; no box unless hovered or on.
     fn icon(&mut self, r: Rect, ic: Icon, on: bool) -> bool {
         let hov = self.hover(r);
-        let bg = if on || hov || (self.down && hov) { self.fill_for(r, on) } else { col::PANEL };
+        let bg = if on || hov { self.fill_for(r, on) } else { col::PANEL };
         if bg != col::PANEL {
             rrect(r.x, r.y, r.w, r.h, 5.0, bg);
         }

@@ -243,7 +243,7 @@ impl Mg {
                             if f.m[j] != 0.0 {
                                 let e = f.ce[k];
                                 rest -= e;
-                                if (fx + 1) / 2 != cx {
+                                if fx.div_ceil(2) != cx {
                                     cer[ck] += 0.5 * e;
                                 }
                             }
@@ -259,7 +259,7 @@ impl Mg {
                             if f.m[j] != 0.0 {
                                 let so = f.cs[k];
                                 rest -= so;
-                                if (fy + 1) / 2 != cy {
+                                if fy.div_ceil(2) != cy {
                                     csr[ck] += 0.5 * so;
                                 }
                             }
@@ -315,7 +315,6 @@ impl Mg {
                     ir[ck] = if d > 0.0 { 1.0 / d } else { 0.0 };
                 }
             });
-            let _ = cw;
         }
     }
 }

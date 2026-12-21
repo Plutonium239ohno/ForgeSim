@@ -346,7 +346,7 @@ fn sel_mouse(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App,
         if let Some(op) = sel.after.take()
             && sel.region.is_some()
         {
-            sel_op(w, sel, history, app, op, c);
+            sel_op(w, sel, history, app, op);
             sel.region = None;
             app.select = false;
         }
@@ -366,7 +366,7 @@ enum SelOp {
     Cancel,
 }
 
-fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op: SelOp, c: (usize, usize)) {
+fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op: SelOp) {
     let change = |clip: &mut Clip| match op {
         SelOp::TurnCcw => clip.rotate_ccw(),
         SelOp::FlipX => clip.flip_x(),
@@ -456,7 +456,6 @@ fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op
         }
         SelOp::Cancel => sel.region = None,
     }
-    let _ = c;
 }
 
 /// A readout on the world: detector temperatures, turbine power.
@@ -766,7 +765,7 @@ async fn main() {
             dev_zoom = false;
         }
         if dev_select && frame == 2 {
-            sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::All, (0, 0));
+            sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::All);
         }
         // ---- Zoom: aim, lock, and where the mouse points in the world ----
         if zoom.state == ZoomState::Aiming {
@@ -868,7 +867,7 @@ async fn main() {
                     app.select = false;
                     sel.after = None;
                 }
-                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel);
             }
         }
         // ---- Mechanics (J): move things, axles, motors ----
@@ -1193,7 +1192,7 @@ async fn main() {
         // Leaving selecting: a paste is dropped, a move put back.
         if !app.select {
             if sel.floating.is_some() {
-                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel);
             }
             sel.region = None;
             sel.start = None;
@@ -1244,7 +1243,7 @@ async fn main() {
             if let Some(&(p0, a0)) = before.get(&b.id)
                 && b.pos.sub(p0).len() < 60.0
             {
-                let k = shown_at as f32;
+                let k = shown_at;
                 b.pos = p0.add(b.pos.sub(p0).mul(k));
                 let da = (b.angle - a0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 b.angle = a0 + da * k;
@@ -1602,7 +1601,7 @@ async fn main() {
             if app.open.is_some() {
                 app.open = None;
             } else if sel_on && (sel.floating.is_some() || sel.region.is_some()) {
-                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel, cell_u);
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Cancel);
             } else if zoom.state != ZoomState::Off && !app.menu {
                 zoom.state = ZoomState::Off;
             } else if app.menu {
@@ -1618,20 +1617,20 @@ async fn main() {
         if ctrl && !app.menu {
             for (key, op) in [(KeyCode::C, SelOp::Copy), (KeyCode::X, SelOp::Cut), (KeyCode::V, SelOp::Paste), (KeyCode::A, SelOp::All)] {
                 if is_key_pressed(key) {
-                    sel_op(&mut w, &mut sel, &mut history, &mut app, op, cell_u);
+                    sel_op(&mut w, &mut sel, &mut history, &mut app, op);
                 }
             }
             if shift && is_key_pressed(KeyCode::R) && sel_on {
-                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::FlipY, cell_u);
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::FlipY);
             }
         }
         if sel_on && !ctrl {
             // As in TPT: R turns anticlockwise, Shift+R mirrors left to right.
             if is_key_pressed(KeyCode::R) {
-                sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::FlipX } else { SelOp::TurnCcw }, cell_u);
+                sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::FlipX } else { SelOp::TurnCcw });
             }
             if is_key_pressed(KeyCode::H) {
-                sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::FlipY } else { SelOp::FlipX }, cell_u);
+                sel_op(&mut w, &mut sel, &mut history, &mut app, if shift { SelOp::FlipY } else { SelOp::FlipX });
             }
             if is_key_pressed(KeyCode::M)
                 && let Some(rg) = sel.region
@@ -1641,7 +1640,7 @@ async fn main() {
                 app.say(make_body(&mut w, rg, shift));
             }
             if (is_key_pressed(KeyCode::Delete) || is_key_pressed(KeyCode::Backspace)) && (sel.region.is_some() || sel.floating.is_some()) {
-                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Delete, cell_u);
+                sel_op(&mut w, &mut sel, &mut history, &mut app, SelOp::Delete);
             }
         }
         if ctrl && is_key_pressed(KeyCode::S) {
@@ -1898,11 +1897,10 @@ fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
     {
         v.push(format!("{:.0} % of the way to {}", 100.0 * -w.latent[i] / (d.latent * w.mass(i)), mat::get(d.to).name.to_lowercase()));
     }
-    if let Some(b) = x.burn
+    if x.burn.is_some()
         && w.fuel[i] < 1.0
         && m != mat::LITHIUM
     {
-        let _ = b;
         v.push(format!("burning: {:.0} % left", w.fuel[i] * 100.0));
     }
     match m {

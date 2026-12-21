@@ -243,7 +243,7 @@ impl Canvas {
             let px = t.image.get_image_data_mut();
             px.fill([0, 0, 0, 0]);
             for c in &b.cells {
-                let shade = ((c.ix as u32).wrapping_mul(73856093) ^ (c.iy as u32).wrapping_mul(19349663) ^ b.id as u32 * 83492791) as u8;
+                let shade = ((c.ix as u32).wrapping_mul(73856093) ^ (c.iy as u32).wrapping_mul(19349663) ^ (b.id as u32).wrapping_mul(83492791)) as u8;
                 px[(c.iy * lw + c.ix) as usize] = rgba(solid_rgb(w, c.mat, c.aux, c.t, shade, view));
             }
             t.texture.update(&t.image);

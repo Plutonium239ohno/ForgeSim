@@ -1062,7 +1062,7 @@ pub fn is_alloy(m: Mat) -> bool {
 
 /// A molten metal or alloy (they mix).
 pub fn is_molten_metal(m: Mat) -> bool {
-    m == MOLTEN_ALLOY || (m >= METAL0 && m < FIRE && (m - METAL0) % 2 == 1)
+    m == MOLTEN_ALLOY || ((METAL0..FIRE).contains(&m) && (m - METAL0) % 2 == 1)
 }
 
 /// The molten form of a metal (or the material itself).
