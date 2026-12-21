@@ -398,8 +398,6 @@ pub(super) struct Touch {
     n: V2,
 }
 
-/// Push bodies' corners out of what they've run into (the world, powders a
-/// little, other bodies not on the same axle), with friction.
 /// The corners of a body's cells that can touch things (those on an open
 /// side), in its own layout, less its centre of mass.
 pub(super) fn open_corners(a: &Body) -> Vec<V2> {
@@ -419,79 +417,81 @@ pub(super) fn open_corners(a: &Body) -> Vec<V2> {
     v
 }
 
+/// Push bodies' corners out of what they've run into (the world, powders a
+/// little, other bodies not on the same axle), with friction.
 pub(super) fn solve_contacts(w: &World, list: &[Body], corners: &[Vec<V2>], bands: &[Option<(f32, f32)>], st: &mut [St], joined: &dyn Fn(u16, u16) -> bool, touching: &mut Vec<Touch>) {
     let nb = list.len();
-        for ka in 0..nb {
-            let a = &list[ka];
-            // The pose turns every corner the same way (worked out again
-            // only when a contact has turned the body).
-            let (mut ang, (mut sn, mut cs)) = (st[ka].angle, st[ka].angle.sin_cos());
-            for &d in &corners[ka] {
-                if st[ka].angle != ang {
-                    ang = st[ka].angle;
-                    (sn, cs) = ang.sin_cos();
-                }
-                let q = d.add(a.com);
-                let p = st[ka].pos.add(v2(d.x * cs - d.y * sn, d.x * sn + d.y * cs));
-                    let (cx, cy) = (p.x.floor() as i32, p.y.floor() as i32);
-                    let Some((other, soft)) = obstacle(w, cx, cy, a.id, joined, a.layer) else {
-                        continue;
-                    };
-                    // A piston only meets what's in the band it sweeps: the
-                    // rest is its cylinder's wall, its rail keeps it off that
-                    // (so a piston drawn to fit its cylinder slides in it,
-                    // even on a slant, where the wall is a staircase whose
-                    // steps its corners would catch on).
-                    if let (Some(ax), Some((lo, hi))) = (st[ka].axis, bands[ka]) {
-                        let d = v2(cx as f32 + 0.5, cy as f32 + 0.5).sub(st[ka].pos).dot(v2(-ax.y, ax.x));
-                        if d < lo - 0.35 || d > hi + 0.35 {
-                            continue;
-                        }
-                    }
-                    // Out of the obstacle cell by its nearest open side.
-                    let p_was = a.to_world_at(q, a.prev_pos, a.prev_angle);
-                    let (n, out) = way_out(w, cx, cy, p, p_was, other, a.id, joined, st[ka].pos.sub(p), a.layer);
-                    let depth = (out.min(1.0) + 0.002) * if soft { 0.3 } else { 1.0 };
-                    let ra = p.sub(st[ka].pos);
-                    let ob = if other != 0 {
-                        list.iter().position(|b| b.id == other)
-                    } else {
-                        None
-                    };
-                    let rb = ob.map(|k| p.sub(st[k].pos)).unwrap_or_default();
-                    let wsum = weight(&st[ka], ra, n) + ob.map_or(0.0, |k| weight(&st[k], rb, n));
-                    let imp = n.mul(depth / wsum.max(1e-12));
-                    apply(&mut st[ka], ra, imp, 1.0);
-                    if let Some(k) = ob {
-                        apply(&mut st[k], rb, imp, -1.0);
-                    }
-                    touching.push(Touch { a: ka, b: ob, ra, rb, n });
-                    // Friction: hold back sliding along the contact.
-                    let pa_new = a.to_world_at(q, st[ka].pos, st[ka].angle);
-                    let pa_old = a.to_world_at(q, a.prev_pos, a.prev_angle);
-                    let mut slide = pa_new.sub(pa_old);
-                    if let Some(k) = ob {
-                        let bq = list[k].to_local(p);
-                        let pb_new = list[k].to_world_at(bq, st[k].pos, st[k].angle);
-                        let pb_old = list[k].to_world_at(bq, list[k].prev_pos, list[k].prev_angle);
-                        slide = slide.sub(pb_new.sub(pb_old));
-                    }
-                    let tang = slide.sub(n.mul(slide.dot(n)));
-                    let tl = tang.len();
-                    if tl > 1e-6 {
-                        let t = tang.mul(1.0 / tl);
-                        let ra = pa_new.sub(st[ka].pos);
-                        let wsum = weight(&st[ka], ra, t)
-                            + ob.map_or(0.0, |k| weight(&st[k], pa_new.sub(st[k].pos), t));
-                        let imp = t.mul(-(tl * FRICTION).min(depth * 2.0) / wsum.max(1e-12));
-                        apply(&mut st[ka], ra, imp, 1.0);
-                        if let Some(k) = ob {
-                            let rb = pa_new.sub(st[k].pos);
-                            apply(&mut st[k], rb, imp, -1.0);
-                        }
-                    }
+    for ka in 0..nb {
+        let a = &list[ka];
+        // The pose turns every corner the same way (worked out again
+        // only when a contact has turned the body).
+        let (mut ang, (mut sn, mut cs)) = (st[ka].angle, st[ka].angle.sin_cos());
+        for &d in &corners[ka] {
+            if st[ka].angle != ang {
+                ang = st[ka].angle;
+                (sn, cs) = ang.sin_cos();
+            }
+            let q = d.add(a.com);
+            let p = st[ka].pos.add(v2(d.x * cs - d.y * sn, d.x * sn + d.y * cs));
+            let (cx, cy) = (p.x.floor() as i32, p.y.floor() as i32);
+            let Some((other, soft)) = obstacle(w, cx, cy, a.id, joined, a.layer) else {
+                continue;
+            };
+            // A piston only meets what's in the band it sweeps: the
+            // rest is its cylinder's wall, its rail keeps it off that
+            // (so a piston drawn to fit its cylinder slides in it,
+            // even on a slant, where the wall is a staircase whose
+            // steps its corners would catch on).
+            if let (Some(ax), Some((lo, hi))) = (st[ka].axis, bands[ka]) {
+                let d = v2(cx as f32 + 0.5, cy as f32 + 0.5).sub(st[ka].pos).dot(v2(-ax.y, ax.x));
+                if d < lo - 0.35 || d > hi + 0.35 {
+                    continue;
                 }
             }
+            // Out of the obstacle cell by its nearest open side.
+            let p_was = a.to_world_at(q, a.prev_pos, a.prev_angle);
+            let (n, out) = way_out(w, cx, cy, p, p_was, other, a.id, joined, st[ka].pos.sub(p), a.layer);
+            let depth = (out.min(1.0) + 0.002) * if soft { 0.3 } else { 1.0 };
+            let ra = p.sub(st[ka].pos);
+            let ob = if other != 0 {
+                list.iter().position(|b| b.id == other)
+            } else {
+                None
+            };
+            let rb = ob.map(|k| p.sub(st[k].pos)).unwrap_or_default();
+            let wsum = weight(&st[ka], ra, n) + ob.map_or(0.0, |k| weight(&st[k], rb, n));
+            let imp = n.mul(depth / wsum.max(1e-12));
+            apply(&mut st[ka], ra, imp, 1.0);
+            if let Some(k) = ob {
+                apply(&mut st[k], rb, imp, -1.0);
+            }
+            touching.push(Touch { a: ka, b: ob, ra, rb, n });
+            // Friction: hold back sliding along the contact.
+            let pa_new = a.to_world_at(q, st[ka].pos, st[ka].angle);
+            let pa_old = a.to_world_at(q, a.prev_pos, a.prev_angle);
+            let mut slide = pa_new.sub(pa_old);
+            if let Some(k) = ob {
+                let bq = list[k].to_local(p);
+                let pb_new = list[k].to_world_at(bq, st[k].pos, st[k].angle);
+                let pb_old = list[k].to_world_at(bq, list[k].prev_pos, list[k].prev_angle);
+                slide = slide.sub(pb_new.sub(pb_old));
+            }
+            let tang = slide.sub(n.mul(slide.dot(n)));
+            let tl = tang.len();
+            if tl > 1e-6 {
+                let t = tang.mul(1.0 / tl);
+                let ra = pa_new.sub(st[ka].pos);
+                let wsum = weight(&st[ka], ra, t)
+                + ob.map_or(0.0, |k| weight(&st[k], pa_new.sub(st[k].pos), t));
+                let imp = t.mul(-(tl * FRICTION).min(depth * 2.0) / wsum.max(1e-12));
+                apply(&mut st[ka], ra, imp, 1.0);
+                if let Some(k) = ob {
+                    let rb = pa_new.sub(st[k].pos);
+                    apply(&mut st[k], rb, imp, -1.0);
+                }
+            }
+        }
+    }
 }
 
 /// The band a piston sweeps along its line: how far its cells' centres

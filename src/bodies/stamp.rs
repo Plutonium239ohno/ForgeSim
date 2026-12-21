@@ -125,6 +125,10 @@ pub(super) fn restamp(w: &mut World, from: &[(V2, f32)]) {
                 w.u[i] = 0.0;
                 w.v[i] = 0.0;
                 w.gd[i] = 0.0;
+                // (Empty, its temperature is its gas's: left at the body's,
+                // a vacuum drawn behind a piston read as the piston's
+                // temperature, or colder, in the heat view and to sensors.)
+                w.t[i] = w.gt[i];
                 vacated.push(i);
             }
         }

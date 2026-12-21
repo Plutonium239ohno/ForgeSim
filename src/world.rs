@@ -1145,7 +1145,7 @@ impl World {
             let dk = rate * if square { 1.0 } else { f } * dt;
             if self.mat[i] == EMPTY {
                 if gas {
-                    self.gt[i] = (self.gt[i] + dk).clamp(1.0, 6000.0);
+                    self.set_gt(i, (self.gt[i] + dk).clamp(1.0, 6000.0));
                 }
             } else if mat::get(self.mat[i]).device.is_none() {
                 self.t[i] = (self.t[i] + dk).clamp(1.0, 6000.0);

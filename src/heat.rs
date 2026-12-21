@@ -146,7 +146,9 @@ pub fn conduct(w: &mut World, dt: f32) {
                         gr[x] = (gr[x] + dg[i] / (cg * gas_amount(gd, i))).max(1.0);
                     }
                 } else if gas_on && (de[i] != 0.0 || dg[i] != 0.0) {
+                    // (An empty cell's temperature is its gas's.)
                     gr[x] = (gr[x] + (de[i] + dg[i]) / cap[i]).max(1.0);
+                    tr[x] = gr[x];
                 }
             }
         });

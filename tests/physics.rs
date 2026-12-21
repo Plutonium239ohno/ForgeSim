@@ -431,3 +431,59 @@ fn gas_stirred_in_a_closed_box_stays_there() {
     let g1 = inside(&w);
     assert!((g1 - g0).abs() < 0.005 * g0, "kept: {g0:.0} -> {g1:.0}");
 }
+
+/// Air in a void-edged world, away from a heater, mean temperature.
+fn heater_room(steps: usize) -> (f32, f32) {
+    let mut w = world(200, 120, |s| s.radiation = false);
+    fill(&mut w, 0, 116, 200, 120, STONE, 293.15);
+    for x in 95..105 {
+        for y in 112..116 {
+            let i = w.idx(x, y);
+            w.set_aux(i, HEATER, 1200.0, 1200);
+        }
+    }
+    run(&mut w, steps);
+    let (mut g, mut e, mut lo) = (0.0f64, 0.0f64, f32::MAX);
+    for y in 20..116 {
+        for x in 0..40 {
+            let i = w.idx(x, y);
+            if w.mat[i] == EMPTY && w.gd[i] > 0.0 {
+                g += w.gd[i] as f64;
+                e += (w.gd[i] * w.gt[i]) as f64;
+                lo = lo.min(w.gt[i]);
+            }
+        }
+    }
+    ((e / g) as f32, lo)
+}
+
+#[test]
+fn a_heater_in_an_open_room_doesnt_chill_the_rest_of_it() {
+    // (Its rising plume leaving by the top was taken for heat made from
+    // nothing, and the same taken back out of the whole room's air.)
+    let (mean, lo) = heater_room(1800);
+    assert!(mean > 292.9, "far air cooled to {mean} K");
+    assert!(lo > 291.0, "coldest {lo} K");
+}
+
+#[test]
+fn empty_cells_carry_the_gas_temperature() {
+    // A sealed box heated through its wall: every empty cell's
+    // temperature is its gas's (conduction once warmed the gas alone, and
+    // the cell's own reading went stale).
+    let mut w = world(60, 60, |s| s.gravity = Gravity::Off);
+    fill(&mut w, 10, 10, 50, 50, STONE, 293.15);
+    fill(&mut w, 12, 12, 48, 48, EMPTY, 293.15);
+    for y in 12..48 {
+        let i = w.idx(11, y);
+        w.set_aux(i, HEATER, 900.0, 900);
+    }
+    run(&mut w, 300);
+    let mut worst = 0.0f32;
+    for i in 0..w.mat.len() {
+        if w.mat[i] == EMPTY && w.gd[i] > 0.0 {
+            worst = worst.max((w.t[i] - w.gt[i]).abs());
+        }
+    }
+    assert!(worst < 0.01, "an empty cell's t is {worst} K off its gas");
+}

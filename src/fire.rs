@@ -308,7 +308,7 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
             // (radiated down onto its surface): pool fires keep going.
             let share = if x.kind == Kind::Liquid { TO_FLAME * 0.55 } else { TO_FLAME };
             let g = (heat * share).max(heat - cell_room).min(gas_room);
-            w.gt[j] += g / cgj;
+            w.set_gt(j, w.gt[j] + g / cgj);
             to_cell -= g;
         }
         w.t[i] += to_cell.min(cell_room) / ci;

@@ -145,12 +145,25 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                             && w.mat[j] == EMPTY
                             && w.rng.chance(0.3)
                         {
+                            let (g0, t0) = (w.gd[j], w.gt[j]);
                             w.set(j, s, t);
                             // Gas fed in adds to what's there (a fuel
-                            // injector raises a chamber's pressure).
-                            if mat::get(s).kind == Kind::Gas && w.gd[j] >= 0.0 {
-                                w.gd[j] += w.settings.ambient / t.max(1.0);
-                                w.pr[j] += 1.0;
+                            // injector raises a chamber's pressure), and
+                            // brings the work of pushing in as well as its
+                            // own heat (γ·T per amount, as gas the air step
+                            // pushes into a cell does). (With its own heat
+                            // alone, it cooled as it spread from its
+                            // squeezed cell: a vapour spawner chilled the
+                            // air about it, an engine's fuel feed laid a
+                            // pool of air at −50 °C along the floor.)
+                            let amb = w.settings.ambient;
+                            if mat::get(s).kind == Kind::Gas && g0 >= 0.0 {
+                                let add = amb / t.max(1.0);
+                                let g = g0 + add;
+                                let tm = if w.settings.gas_heat { (g0 * t0 + add * crate::air::GAMMA * t) / g } else { t };
+                                w.gd[j] = g;
+                                w.t[j] = tm;
+                                w.pr[j] = g * tm / amb;
                             }
                         }
                     }

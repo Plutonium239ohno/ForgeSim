@@ -996,7 +996,7 @@ pub fn step(w: &mut World, dt: f32) {
     lap(4, &mut clock);
     fix_mass(w, &b, &rg, dt);
     if heat_on {
-        fix_energy(w, &b, &rg, dt, &e0);
+        fix_energy(w, &b, &rg, &e0);
     }
     lap(5, &mut clock);
     w.airb = b;
@@ -1306,15 +1306,57 @@ fn gas_heat(w: &World, cf: &[u8], rg: &Regions) -> Vec<f64> {
 /// (or taken) through all of it, in proportion to each cell's heat (handed
 /// to the cells that changed most, it went into the flames, the hottest of
 /// all). (Its motion's energy, a tiny part, is let be.)
-fn fix_energy(w: &mut World, b: &Bufs, rg: &Regions, dt: f32, e0: &[f64]) {
+/// How much of the air step's error in a body of gas's heat each cell is
+/// given back (by its share of the heat, times this). The error is made
+/// where gas moves across a difference in temperature (gas and heat
+/// carried by the flow apart, not quite together; gas pushed by the
+/// pressure from a hot cell into a cool one taken as the cool one's own,
+/// squeezed), so it goes back there: by the cell's speed and the
+/// difference from its neighbours, little to still or evenly warm air.
+/// (Put right evenly through the whole body of gas, the heat an engine's
+/// hot exhaust made or lost was taken from or given to all the air in the
+/// room, tens of K a minute; the cool air drawn into it came out colder,
+/// and pooled along the floor at −50 °C.)
+fn stir_weights(w: &World) -> Vec<f32> {
+    let width = w.w;
+    let mut out = vec![0.0f32; w.mat.len()];
+    out.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let i = y * width + x;
+            if w.gd[i] <= 0.0 {
+                continue;
+            }
+            let (u, v) = (w.u[i], w.v[i]);
+            let s = (u * u + v * v).sqrt();
+            let t = w.gt[i].max(1.0);
+            let mut c = 0.0f32;
+            let fl = w.nb_buf[i];
+            for (d, (dx, dy)) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].into_iter().enumerate() {
+                if fl & (OPEN_BIT << d) != 0
+                    && let Some(j) = w.nb(x, y, dx, dy)
+                    && w.gd[j] > 0.0
+                {
+                    c = c.max((w.gt[j] - t).abs() / t);
+                }
+            }
+            *o = (0.02 + s / (s + 30.0)) * (0.02 + c.min(1.0));
+        }
+    });
+    out
+}
+
+fn fix_energy(w: &mut World, b: &Bufs, rg: &Regions, e0: &[f64]) {
     let width = w.w;
     let amb = w.settings.ambient;
     let cf = &b.cf;
+    let wt = stir_weights(w);
     let wr: &World = w;
     // (Vapour counted too: the gas it gives the air around brings its heat
     // along. Left out, that heat looked like heat from nowhere, and was
     // taken back out of the air: a vapour spawner chilled the air about
-    // it by tens of K.) Only the air is put right (acc[2]: its heat).
+    // it by tens of K.) Per region: [the heat, the air's heat weighted as
+    // it's put right (`stir_weights`), whether it reaches a void edge].
+    // Only the air is put right.
     let sums: Vec<[f64; 3]> = rg.per_run(|y, x0, x1| {
         let mut acc = [0.0f64; 3];
         for x in x0..x1 {
@@ -1323,18 +1365,10 @@ fn fix_energy(w: &mut World, b: &Bufs, rg: &Regions, dt: f32, e0: &[f64]) {
             let e = wr.gd[i].max(0.0) * if vapour { wr.t[i] } else { wr.gt[i] };
             acc[0] += e as f64;
             if !vapour {
-                acc[2] += e as f64;
+                acc[1] += (e * wt[i]) as f64;
             }
-            let fl = wr.nb_buf[i];
-            if fl & 0xf0 != 0 {
-                for d in 0..4 {
-                    if fl & (OUT_BIT << d) != 0 {
-                        // In from outside: fresh air (amount 1 at the
-                        // ambient temperature); out: this cell's.
-                        let inflow = -(wr.u[i] * EX[d] + wr.v[i] * EY[d]);
-                        acc[1] += (dt * inflow * if inflow > 0.0 { amb } else { e }) as f64;
-                    }
-                }
+            if wr.nb_buf[i] & 0xf0 != 0 {
+                acc[2] = 1.0;
             }
         }
         acc
@@ -1344,8 +1378,17 @@ fn fix_energy(w: &mut World, b: &Bufs, rg: &Regions, dt: f32, e0: &[f64]) {
         .iter()
         .zip(e0)
         .map(|(a, &e0)| {
-            let err = (e0 + a[1] - a[0]) as f32;
-            if a[2] <= 0.0 || err.abs() < 1e-6 * e0 as f32 { 0.0 } else { (err / a[2] as f32).clamp(-0.05, 0.05) }
+            // Only a body of gas shut in (in a box, a room with solid
+            // edges) is held to its heat. One open to the world's void
+            // edges trades gas and heat with the outside, and what it
+            // traded can't be told well enough from the flow at the edge:
+            // a hot plume leaving by the top was taken to carry off more
+            // heat than it did, the rest taken for heat made from nothing
+            // and taken back out of the room's air (a heater left alone a
+            // minute made its room 2 K colder, a running engine its room
+            // 40 K colder). Any slip there leaves with the air anyway.
+            let err = (e0 - a[0]) as f32;
+            if a[2] > 0.0 || a[1] <= 0.0 || err.abs() < 1e-6 * e0 as f32 { 0.0 } else { (err / a[1] as f32).clamp(-0.05, 0.05) }
         })
         .collect();
     if k.iter().all(|&k| k == 0.0) {
@@ -1370,7 +1413,7 @@ fn fix_energy(w: &mut World, b: &Bufs, rg: &Regions, dt: f32, e0: &[f64]) {
                 if g <= 1e-6 {
                     continue;
                 }
-                let t = (gtr[x] * (1.0 + k)).max(1.0);
+                let t = (gtr[x] * (1.0 + k * wt[i])).max(1.0);
                 gtr[x] = t;
                 if wr.mat[i] == mat::EMPTY {
                     ttr[x] = t;
@@ -1391,6 +1434,18 @@ impl World {
         let m = self.mat[i];
         let l = mat::lite()[m as usize];
         if m == mat::EMPTY || (l.open && l.kind != Kind::Gas) { self.gt[i] } else { self.t[i] }
+    }
+
+    /// Set the gas temperature of cell i (an empty cell's own temperature
+    /// is its gas's, and follows). (Set alone, an empty cell showed its
+    /// old temperature in the heat view and to sensors, for good in a
+    /// sealed space, where the air step doesn't bring it up to date.)
+    #[inline]
+    pub fn set_gt(&mut self, i: usize, t: f32) {
+        self.gt[i] = t;
+        if self.mat[i] == mat::EMPTY {
+            self.t[i] = t;
+        }
     }
 }
 

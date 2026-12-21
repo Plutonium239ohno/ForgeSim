@@ -343,7 +343,7 @@ pub fn explode(w: &mut World, c: usize, b: Blast) {
                 w.set(j, FIRE, 2200.0 + 800.0 * f);
             }
             if gas {
-                w.gt[j] = w.gt[j].max(300.0 + 2500.0 * f);
+                w.set_gt(j, w.gt[j].max(300.0 + 2500.0 * f));
             }
             w.soot[j] = (w.soot[j] + 0.35 * f).min(1.0);
             continue;
