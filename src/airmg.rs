@@ -136,7 +136,9 @@ impl Mg {
         self.levels.resize_with(1, Level::default);
         self.levels[0].fit(w, h);
         let (mut cw, mut ch) = (w, h);
-        while cw.max(ch) > COARSEST {
+        // (At least two grids: one alone has only plain sweeps, far too
+        // few for stiff gas, even on a small world.)
+        while cw.max(ch) > COARSEST || (self.levels.len() == 1 && cw.max(ch) > 1) {
             cw = cw.div_ceil(2);
             ch = ch.div_ceil(2);
             let mut l = Level::default();

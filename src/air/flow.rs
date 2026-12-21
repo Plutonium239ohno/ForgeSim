@@ -75,6 +75,22 @@ pub(super) struct Ctx<'a> {
     pub o2: &'a [f32],
     pub soot: &'a [f32],
     pub o2_amb: f32,
+    /// How much of each cell gas can be in (of its 2×2 finer cells), how
+    /// much of each x- and y-face it can cross, and each cell's gravity and
+    /// fans' push (summed direction over its open finer cells), in its own
+    /// cells/s².
+    pub phi: &'a [f32],
+    pub ax: &'a [f32],
+    pub ay: &'a [f32],
+    pub grav: &'a [[f32; 2]],
+    pub fan: &'a [[f32; 2]],
+}
+
+/// The awake spans of tile rows, for this grid's tiles (half the finer
+/// grid's in cells, the same tiles).
+#[inline]
+fn spans_of(s: &Spans, y: usize) -> &[(usize, usize)] {
+    &s[y / CT]
 }
 
 impl Ctx<'_> {
@@ -86,7 +102,7 @@ impl Ctx<'_> {
     #[inline]
     pub fn awake(&self, i: usize) -> bool {
         let (x, y) = (i % self.w, i / self.w);
-        self.awake[(y / TILE) * self.tw + x / TILE]
+        self.awake[(y / CT) * self.tw + x / CT]
     }
     #[inline]
     fn edge(&self) -> Side {
@@ -158,6 +174,11 @@ impl Ctx<'_> {
     pub fn live(&self, a: Side, b: Side) -> bool {
         let aw = |s: Side| matches!(s, Side::Cell(i) if self.awake(i));
         self.ok(a) && self.ok(b) && (aw(a) || aw(b)) && !(a == Side::Out && b == Side::Out)
+    }
+    /// How much of a face gas can cross (0: none).
+    #[inline]
+    pub fn alpha(&self, along_x: bool, f: usize) -> f32 {
+        if along_x { self.ax[f] } else { self.ay[f] }
     }
     /// A side's gas, pressure, oxygen and smoke (amounts, not shares).
     #[inline]
@@ -253,8 +274,8 @@ fn union(s: &Spans, a: Option<usize>, b: Option<usize>) -> Vec<(usize, usize)> {
 /// The cells either side of y-face row y, as spans of the tile rows they
 /// are in.
 fn yrow_spans(c: &Ctx, live: &Spans, y: usize) -> Vec<(usize, usize)> {
-    let above = if y > 0 { Some((y - 1) / TILE) } else if c.wrap { Some((c.h - 1) / TILE) } else { None };
-    let below = if y < c.h { Some(y / TILE) } else if c.wrap { Some(0) } else { None };
+    let above = if y > 0 { Some((y - 1) / CT) } else if c.wrap { Some((c.h - 1) / CT) } else { None };
+    let below = if y < c.h { Some(y / CT) } else if c.wrap { Some(0) } else { None };
     union(live, above, below)
 }
 
@@ -397,8 +418,9 @@ pub(super) struct Push {
     pub dt: f32,
     pub damp: f32,
     pub porous: f32,
-    /// A fan's push at the ambient density (cells/s²).
+    /// A fan's push at the ambient density (cells/s²), and its free speed.
     pub fan_acc: f32,
+    pub fan_speed: f32,
     pub heat_on: bool,
     /// The fastest the gas may go (cells/s).
     pub vmax: f32,
@@ -406,13 +428,12 @@ pub(super) struct Push {
 
 /// The gravity at a face (the mean of its cells').
 #[inline]
-fn grav(w: &World, a: Side, b: Side) -> (f32, f32) {
+fn grav(c: &Ctx, a: Side, b: Side) -> (f32, f32) {
     let (mut gx, mut gy, mut n) = (0.0, 0.0, 0.0);
     for s in [a, b] {
         if let Side::Cell(i) = s {
-            let (x, y) = w.gravity_at(i % w.w, i / w.w);
-            gx += x;
-            gy += y;
+            gx += c.grav[i][0];
+            gy += c.grav[i][1];
             n += 1.0;
         }
     }
@@ -423,10 +444,10 @@ fn grav(w: &World, a: Side, b: Side) -> (f32, f32) {
 /// and b: buoyancy, drag, powders, fans, turbines. Returns the flow and
 /// how far it gives to pressure (β).
 #[inline]
-fn forces(w: &World, c: &Ctx, k: &Push, a: Side, b: Side, mut u: f32, along_x: bool) -> (f32, f32) {
+fn forces(c: &Ctx, k: &Push, a: Side, b: Side, mut u: f32, along_x: bool) -> (f32, f32) {
     u *= k.damp;
     if k.heat_on {
-        let (gx, gy) = grav(w, a, b);
+        let (gx, gy) = grav(c, a, b);
         let g = if along_x { gx } else { gy };
         if g != 0.0 {
             // Hot gas is lighter (density ∝ 1/T): it rises, cold sinks.
@@ -442,12 +463,11 @@ fn forces(w: &World, c: &Ctx, k: &Push, a: Side, b: Side, mut u: f32, along_x: b
                 beta = beta.min(k.porous);
             }
             if f & F_FAN != 0 {
-                let (dx, dy) = DIRS[(w.aux[i] & 3) as usize];
-                let d = if along_x { dx } else { dy };
-                if d != 0 {
+                let d = c.fan[i][if along_x { 0 } else { 1 }];
+                if d != 0.0 {
                     // Half its push on each of its two faces along its
                     // axis (a face between two fan cells: both halves).
-                    fan += 0.5 * k.fan_acc * d as f32;
+                    fan += 0.5 * k.fan_acc * d;
                 } else {
                     across = true;
                 }
@@ -473,7 +493,7 @@ fn forces(w: &World, c: &Ctx, k: &Push, a: Side, b: Side, mut u: f32, along_x: b
         let rho = c.rho(a, b);
         let a_ = fan.abs() / rho;
         let s = fan.signum();
-        let kk = a_ * k.dt / FAN_SPEED;
+        let kk = a_ * k.dt / k.fan_speed;
         u = s * (s * u + a_ * k.dt) / (1.0 + kk);
         beta /= 1.0 + kk;
     }
@@ -488,7 +508,7 @@ fn forces(w: &World, c: &Ctx, k: &Push, a: Side, b: Side, mut u: f32, along_x: b
 /// Each live face's flow carried along and pushed (into nfu, nfv), its
 /// give (bu, bv), and what it will carry (qx, qy).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn predict(w: &World, c: &Ctx, live: &Spans, fu: &[f32], fv: &[f32], nfu: &mut [f32], nfv: &mut [f32], bu: &mut [f32], bv: &mut [f32], k: &Push) {
+pub(super) fn predict(c: &Ctx, live: &Spans, fu: &[f32], fv: &[f32], nfu: &mut [f32], nfv: &mut [f32], bu: &mut [f32], bv: &mut [f32], k: &Push) {
     let (wd, h, wrap, dt) = (c.w, c.h, c.wrap, k.dt);
     // x-faces, row by row.
     nfu.par_chunks_mut(wd + 1).zip(bu.par_chunks_mut(wd + 1)).enumerate().for_each(|(y, (nr, br))| {
@@ -498,7 +518,7 @@ pub(super) fn predict(w: &World, c: &Ctx, live: &Spans, fu: &[f32], fv: &[f32], 
                     continue;
                 }
                 let (a, b) = c.xsides(x, y);
-                if !c.live(a, b) {
+                if !c.live(a, b) || c.ax[xf(wd, x, y)] == 0.0 {
                     nr[x] = 0.0;
                     br[x] = 0.0;
                     continue;
@@ -518,7 +538,7 @@ pub(super) fn predict(w: &World, c: &Ctx, live: &Spans, fu: &[f32], fv: &[f32], 
                     let (px, py) = trace(c, x as f32, y as f32 + 0.5, -u * dt, -v * dt);
                     sample_x(fu, wd, h, wrap, px, py)
                 };
-                let (un, beta) = forces(w, c, k, a, b, un, true);
+                let (un, beta) = forces(c, k, a, b, un, true);
                 nr[x] = un;
                 br[x] = beta;
             }
@@ -536,7 +556,7 @@ pub(super) fn predict(w: &World, c: &Ctx, live: &Spans, fu: &[f32], fv: &[f32], 
         for (x0, x1) in yrow_spans(c, live, y) {
             for x in x0..x1 {
                 let (a, b) = c.ysides(x, y);
-                if !c.live(a, b) {
+                if !c.live(a, b) || c.ay[yf(wd, x, y)] == 0.0 {
                     nr[x] = 0.0;
                     br[x] = 0.0;
                     continue;
@@ -555,7 +575,7 @@ pub(super) fn predict(w: &World, c: &Ctx, live: &Spans, fu: &[f32], fv: &[f32], 
                     let (px, py) = trace(c, x as f32 + 0.5, y as f32, -u * dt, -v * dt);
                     sample_y(fv, wd, h, wrap, px, py)
                 };
-                let (vn, beta) = forces(w, c, k, a, b, vn, false);
+                let (vn, beta) = forces(c, k, a, b, vn, false);
                 nr[x] = vn;
                 br[x] = beta;
             }
@@ -582,7 +602,8 @@ where
                     continue;
                 }
                 let (a, b) = c.xsides(x, y);
-                qr[x] = if c.live(a, b) { f(a, b, xf(wd, x, y), true, qr[x]) } else { [0.0; 4] };
+                let fi = xf(wd, x, y);
+                qr[x] = if c.live(a, b) && c.ax[fi] > 0.0 { f(a, b, fi, true, qr[x]) } else { [0.0; 4] };
             }
         }
         if wrap {
@@ -596,7 +617,8 @@ where
         for (x0, x1) in yrow_spans(c, live, y) {
             for x in x0..x1 {
                 let (a, b) = c.ysides(x, y);
-                qr[x] = if c.live(a, b) { f(a, b, yf(wd, x, y), false, qr[x]) } else { [0.0; 4] };
+                let fi = yf(wd, x, y);
+                qr[x] = if c.live(a, b) && c.ay[fi] > 0.0 { f(a, b, fi, false, qr[x]) } else { [0.0; 4] };
             }
         }
     });
@@ -631,7 +653,7 @@ pub(super) fn prep_faces(c: &Ctx, live: &Spans, nfu: &[f32], nfv: &[f32], bu: &[
             if us > 0.0 { c.carried_heat(a, b, cr, dx, dy) } else { c.carried_heat(b, a, cr, -dx, -dy) }
         };
         let k = if beta > 0.0 { beta / c.rho(a, b) } else { 0.0 };
-        [hf, k, pb, a0 * k * pb]
+        [hf, k, pb, c.alpha(along_x, f) * a0 * k * pb]
     });
 }
 
@@ -650,8 +672,9 @@ pub(super) fn face_fluxes(c: &Ctx, live: &Spans, fu: &[f32], fv: &[f32], nfu: &[
     each_face(c, live, qx, qy, |_, _, f, along_x, q| {
         let (u, us) = if along_x { (fu[f], nfu[f]) } else { (fv[f], nfv[f]) };
         let du = u - us;
-        let carried = us * q[0] + du * q[2];
-        [carried, carried + u * (GAMMA - 1.0) * q[2], q[2], q[3]]
+        let al = c.alpha(along_x, f);
+        let carried = al * (us * q[0] + du * q[2]);
+        [carried, carried + al * u * (GAMMA - 1.0) * q[2], q[2], q[3]]
     });
 }
 
@@ -729,7 +752,8 @@ pub(super) fn assemble(c: &Ctx, live: &Spans, nfu: &[f32], nfv: &[f32], qx: &[[f
                     continue;
                 }
                 let p = c.p[i].max(P_MIN);
-                let (mut diag, mut lag, mut flux) = (1.0f32, 0.0f32, 0.0f32);
+                let phi = c.phi[i];
+                let (mut diag, mut lag, mut flux) = (phi, 0.0f32, 0.0f32);
                 for (is_x, f, (a, b), out) in faces_of(c, xx, y) {
                     let (u, q) = if is_x { (nfu[f], qx[f]) } else { (nfv[f], qy[f]) };
                     let (a_, hf, pb) = (q[3], q[0], q[2]);
@@ -746,11 +770,12 @@ pub(super) fn assemble(c: &Ctx, live: &Spans, nfu: &[f32], nfv: &[f32], qx: &[[f
                     if wrapped && let Side::Cell(j) = other && !has_eq(j) {
                         lag += a_ * (c.p[j] - 1.0);
                     }
-                    flux += out * u * (hf + (GAMMA - 1.0) * pb);
+                    flux += out * u * c.alpha(is_x, f) * (hf + (GAMMA - 1.0) * pb);
                 }
-                let rhs = p - dt * flux;
-                br[k] = rhs - 1.0 + lag;
-                msr[k] = 1.0;
+                // (The equation times the cell's share open: its mass φ,
+                // its faces' couplings as open as they are, symmetric.)
+                br[k] = phi * (p - 1.0) - dt * flux + lag;
+                msr[k] = phi;
                 ir[k] = 1.0 / diag;
                 mr[k] = 1.0;
             }
@@ -819,11 +844,12 @@ pub(super) fn correct(c: &Ctx, live: &Spans, xs: &[f32], dxs: &[f32], he: usize,
 /// it.)
 #[inline]
 fn heat_after(c: &Ctx, qx: &[[f32; 4]], qy: &[[f32; 4]], x: usize, y: usize, dt: f32) -> f32 {
-    let mut q = c.p[y * c.w + x];
+    let i = y * c.w + x;
+    let mut q = 0.0;
     for (is_x, f, _, o) in faces_of(c, x, y) {
         q -= dt * o * if is_x { qx[f][1] } else { qy[f][1] };
     }
-    q
+    c.p[i] + q / c.phi[i]
 }
 
 /// One cell's gas balance for `settle_shares`: what it keeps (g, and its
@@ -882,8 +908,8 @@ pub(super) fn settle_shares(c: &Ctx, live: &Spans, qx: &[[f32; 4]], qy: &[[f32; 
                     continue;
                 }
                 pr[x] = heat_after(c, qx, qy, x, y, dt).max(P_MIN);
-                let g = c.g[i];
-                let mut b = Balance { keep: [g, g * c.o2[i], g * c.soot[i]], den: pr[x], nb: [NONE; 4], ..Default::default() };
+                let (g, phi) = (c.g[i], c.phi[i]);
+                let mut b = Balance { keep: [phi * g, phi * g * c.o2[i], phi * g * c.soot[i]], den: phi * pr[x], nb: [NONE; 4], ..Default::default() };
                 for (d, (is_x, f, (sa, sb), o)) in faces_of(c, x, y).into_iter().enumerate() {
                     let fl = o * dt * if is_x { qx[f][0] } else { qy[f][0] };
                     if fl > 0.0 {
@@ -942,7 +968,7 @@ pub(super) fn settle_shares(c: &Ctx, live: &Spans, qx: &[[f32; 4]], qy: &[[f32; 
     // By tiles: after the first round, only those where something moved
     // by more than `tol`, and those around them (most of the gas is
     // settled in one).
-    let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
+    let (tw, th) = (w.div_ceil(CT), h.div_ceil(CT));
     let mut act = vec![true; tw * th];
     let moved_t: Vec<AtomicU32> = (0..tw * th).map(|_| AtomicU32::new(0)).collect();
     let note = |t: usize, m: f32| {
@@ -960,12 +986,12 @@ pub(super) fn settle_shares(c: &Ctx, live: &Spans, qx: &[[f32; 4]], qy: &[[f32; 
                 let act = &act;
                 if along_x {
                     (0..h).into_par_iter().filter(|&y| phase_of(y, h) == phase).for_each(|y| {
-                        let ty = y / TILE;
+                        let ty = y / CT;
                         let run = |x0: usize, x1: usize| {
-                            let mut tx = x0 / TILE;
+                            let mut tx = x0 / CT;
                             let mut lo = x0;
                             while lo < x1 {
-                                let hi = ((tx + 1) * TILE).min(x1);
+                                let hi = ((tx + 1) * CT).min(x1);
                                 let t = ty * tw + tx;
                                 if act[t] {
                                     let mut m = 0.0f32;
@@ -992,7 +1018,7 @@ pub(super) fn settle_shares(c: &Ctx, live: &Spans, qx: &[[f32; 4]], qy: &[[f32; 
                             for &(x0, x1) in spans.iter().rev() {
                                 let mut t1 = x1;
                                 while t1 > x0 {
-                                    let t0 = (((t1 - 1) / TILE) * TILE).max(x0);
+                                    let t0 = (((t1 - 1) / CT) * CT).max(x0);
                                     run(t0, t1);
                                     t1 = t0;
                                 }
@@ -1001,9 +1027,9 @@ pub(super) fn settle_shares(c: &Ctx, live: &Spans, qx: &[[f32; 4]], qy: &[[f32; 
                     });
                 } else {
                     (0..tw).into_par_iter().filter(|&st| phase_of(st, tw) == phase).for_each(|tx| {
-                        let (sx0, sx1) = (tx * TILE, ((tx + 1) * TILE).min(w));
+                        let (sx0, sx1) = (tx * CT, ((tx + 1) * CT).min(w));
                         let mut row = |y: usize| {
-                            let t = (y / TILE) * tw + tx;
+                            let t = (y / CT) * tw + tx;
                             if !act[t] {
                                 return;
                             }
@@ -1087,7 +1113,7 @@ pub(super) fn limit(c: &Ctx, live: &Spans, qx: &[[f32; 4]], qy: &[[f32; 4]], sh:
                     let m = -o * dt * gas_flux(c, sh, a, b, fl).0;
                     if m > 0.0 { inn += m } else { out -= m }
                 }
-                let g = c.g[i];
+                let g = c.g[i] * c.phi[i];
                 let floor = 0.02 * g + 1e-5;
                 if out > 0.0 && g + inn - out < floor {
                     lr[x] = ((g + inn - floor) / out).clamp(0.0, 1.0);
@@ -1105,10 +1131,10 @@ pub(super) fn limit(c: &Ctx, live: &Spans, qx: &[[f32; 4]], qy: &[[f32; 4]], sh:
 #[inline]
 pub(super) fn carry(c: &Ctx, qx: &[[f32; 4]], qy: &[[f32; 4]], sh: &[[f32; 3]], lam: &[f32], x: usize, y: usize, dt: f32) -> [f32; 4] {
     let i = y * c.w + x;
-    let mut q = c.q(Side::Cell(i));
+    let mut d = [0.0f32; 4];
     for (is_x, f, (a, b), o) in faces_of(c, x, y) {
         let fx = if is_x { qx[f] } else { qy[f] };
-        q[1] -= dt * o * fx[1];
+        d[1] -= dt * o * fx[1];
         if fx[0] == 0.0 {
             continue;
         }
@@ -1118,9 +1144,11 @@ pub(super) fn carry(c: &Ctx, qx: &[[f32; 4]], qy: &[[f32; 4]], sh: &[[f32; 3]], 
             _ => 1.0,
         };
         let m = dt * o * l * m;
-        q[0] -= m;
-        q[2] -= m * s[1];
-        q[3] -= m * s[2];
+        d[0] -= m;
+        d[2] -= m * s[1];
+        d[3] -= m * s[2];
     }
-    q
+    // (Per its open share: the faces' fluxes are amounts.)
+    let (q, k) = (c.q(Side::Cell(i)), 1.0 / c.phi[i]);
+    [q[0] + k * d[0], q[1] + k * d[1], q[2] + k * d[2], q[3] + k * d[3]]
 }
