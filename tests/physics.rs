@@ -487,3 +487,74 @@ fn empty_cells_carry_the_gas_temperature() {
     }
     assert!(worst < 0.01, "an empty cell's t is {worst} K off its gas");
 }
+
+/// Steps a burst of pressure at one end of a closed tube takes to reach
+/// 150 cells along it, at a speed of sound (cells/s).
+fn pulse_arrives(sound: f32) -> usize {
+    let mut w = world(240, 12, |s| {
+        s.edges = Edges::Solid;
+        s.gravity = Gravity::Off;
+        s.sound = sound;
+    });
+    run(&mut w, 2);
+    for y in 0..12 {
+        for x in 0..10 {
+            let i = w.idx(x, y);
+            w.gd[i] *= 1.5;
+            w.pr[i] *= 1.5;
+        }
+    }
+    let far = w.idx(160, 6);
+    for s in 1..400 {
+        run(&mut w, 1);
+        if w.pr[far] > 1.005 {
+            return s;
+        }
+    }
+    400
+}
+
+#[test]
+fn sound_travels_at_the_set_speed() {
+    // 150 cells at 1000 cells/s: 0.15 s, 9 steps; at 300, 30. (Its
+    // leading edge, a strong burst's, comes a little sooner.)
+    let (fast, slow) = (pulse_arrives(1000.0), pulse_arrives(300.0));
+    assert!((5..=12).contains(&fast), "{fast} steps at 1000 cells/s");
+    assert!((17..=38).contains(&slow), "{slow} steps at 300 cells/s");
+    assert!(slow as f32 > 2.5 * fast as f32, "{slow} vs {fast} steps");
+}
+
+#[test]
+fn water_boils_cooler_in_thin_air() {
+    let boils_at = |p: f32| {
+        let mut w = world(20, 20, |s| {
+            s.pressure = p;
+            s.gravity = Gravity::Off;
+        });
+        let i = w.idx(10, 10);
+        w.set(i, WATER, 293.15);
+        run(&mut w, 2);
+        w.transitions(i).0.unwrap().t
+    };
+    // About 100 °C at one atmosphere, 71 °C at a third of one (as high
+    // up as Everest), 180 °C at ten.
+    let (thin, normal, dense) = (boils_at(0.33), boils_at(1.0), boils_at(10.0));
+    assert!((normal - 373.15).abs() < 3.0, "{normal} K at 1 atm");
+    assert!((thin - 344.0).abs() < 6.0, "{thin} K at 0.33 atm");
+    assert!((dense - 453.0).abs() < 12.0, "{dense} K at 10 atm");
+}
+
+#[test]
+fn ambient_pressure_and_sound_are_saved() {
+    let mut w = world(30, 20, |s| {
+        s.pressure = 0.4;
+        s.sound = 700.0;
+    });
+    run(&mut w, 5);
+    let p = std::env::temp_dir().join(format!("forge-settings-{}.forge", std::process::id()));
+    forge_sim::save::save(&w, &p).unwrap();
+    let v = forge_sim::save::load(&p, 1).unwrap();
+    let _ = std::fs::remove_file(&p);
+    assert_eq!(v.settings.pressure, 0.4);
+    assert_eq!(v.settings.sound, 700.0);
+}

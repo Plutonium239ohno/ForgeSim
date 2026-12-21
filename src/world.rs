@@ -142,7 +142,24 @@ pub struct Settings {
     /// Heat, burning and phase changes run this many times faster than
     /// the motion (real heat takes minutes to soak through a brick).
     pub heat_speed: f32,
+    /// Pressure of the surroundings (atm). The gas's own pressures are
+    /// kept relative to it (1 = the surroundings'); this says how much gas
+    /// that is: how hard it pushes on things, how much heat it holds, how
+    /// much oxygen a flame finds in it, where water boils.
+    pub pressure: f32,
+    /// Speed of sound in the gas at the ambient temperature (cells/s):
+    /// how stiff it is. Lower, a fan or a piston squeezes it more, and
+    /// pressure waves slow enough to watch; higher, it is stiffer, closer
+    /// to real air (68 000).
+    pub sound: f32,
 }
+
+/// The range ambient pressure (atm) and the speed of sound (cells/s) can
+/// be set in. (Stiffer than 1200, the air step's small slips in pressure
+/// drive flows it can't hold: a hearth's draught came twice as fast at
+/// 1500, and at 2000 fires blew at the speed limit, more solving or not.)
+pub const P_RANGE: (f32, f32) = (0.05, 20.0);
+pub const SOUND_RANGE: (f32, f32) = (150.0, 1200.0);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -154,6 +171,8 @@ impl Default for Settings {
             gas_heat: true,
             radiation: true,
             heat_speed: 40.0,
+            pressure: 1.0,
+            sound: crate::air::SOUND,
         }
     }
 }
@@ -786,7 +805,8 @@ impl World {
             // (No air step: open space is empty; a vapour's gas isn't kept.)
             return if self.gd[i] >= 0.0 { 1e-3 } else { self.lp.get(i).copied().unwrap_or(1e-3) };
         }
-        if self.gd[i] >= 0.0 { self.pr[i].max(0.0) } else { self.lp.get(i).copied().unwrap_or(1.0) }
+        let p = if self.gd[i] >= 0.0 { self.pr[i].max(0.0) } else { self.lp.get(i).copied().unwrap_or(1.0) };
+        p * self.settings.pressure
     }
 
     /// Spread the pressure of the gas over each pool of liquid (and on dry
@@ -852,10 +872,11 @@ impl World {
         g.rho * VOL * g.cp * self.gas_factor()
     }
 
-    /// Cells' worth of real gas one shown gas cell stands for.
+    /// Cells' worth of real gas (at one atmosphere) one shown gas cell
+    /// stands for: more at a higher ambient pressure, its gas denser.
     #[inline]
     pub fn gas_factor(&self) -> f32 {
-        GAS_PER_HEAT_SPEED * self.settings.heat_speed.max(1.0)
+        GAS_PER_HEAT_SPEED * self.settings.heat_speed.max(1.0) * self.settings.pressure
     }
 
     /// The gas takes part in heat exchange.

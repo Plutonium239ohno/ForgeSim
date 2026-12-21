@@ -88,7 +88,7 @@ pub(super) fn solve(w: &mut World, dt: f32, frozen: bool, min_sub: usize) -> (Ve
             }
         }
     }
-    let push0 = gas_push(&list, &start, &regions, amb);
+    let push0 = gas_push(&list, &start, &regions, amb, ATM * w.settings.pressure);
     // How fast the fastest point goes (this step's forces included).
     let fastest = list
         .iter()
@@ -180,7 +180,7 @@ pub(super) fn solve(w: &mut World, dt: f32, frozen: bool, min_sub: usize) -> (Ve
     let ke_start = kinetic(&list);
     let mut work = 0.0f64;
     for _ in 0..substeps {
-        let push = gas_push(&list, &start, &regions, amb);
+        let push = gas_push(&list, &start, &regions, amb, ATM * w.settings.pressure);
         // ---- Integrate ----
         for (k, b) in list.iter_mut().enumerate() {
             b.prev_pos = b.pos;

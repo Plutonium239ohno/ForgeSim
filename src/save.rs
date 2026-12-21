@@ -4,13 +4,15 @@
 
 use crate::alloy::Comp;
 use crate::mat::NMETALS;
-use crate::world::{Atmosphere, Edges, Gravity, Settings, World};
+use crate::world::{P_RANGE, SOUND_RANGE, Atmosphere, Edges, Gravity, Settings, World};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 6] = b"FORGE1";
 /// Marks the gas section (older saves end before it).
 const GAS: &[u8; 4] = b"GAS1";
+/// Marks the settings added since (ambient pressure, speed of sound).
+const SET: &[u8; 4] = b"SET1";
 
 /// Where saves go: $XDG_DATA_HOME/forge-sim/saves (or ~/.local/share/...).
 pub fn dir() -> PathBuf {
@@ -130,6 +132,9 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             o.extend_from_slice(&x.to_le_bytes());
         }
     }
+    o.extend_from_slice(SET);
+    o.extend_from_slice(&s.pressure.to_le_bytes());
+    o.extend_from_slice(&s.sound.to_le_bytes());
     std::fs::write(path, o)
 }
 
@@ -263,7 +268,18 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
         for i in 0..n {
             w.gd[i] = w.settings.ambient / w.t_gas_or_vapour(i).max(1.0);
         }
-        if gas.len() == 4 + 12 * n && &gas[..4] == GAS {
+        let rest = gas.get(4 + 12 * n..).unwrap_or(&[]);
+        if rest.len() >= 12 && &rest[..4] == SET {
+            let f = |k: usize| f32::from_le_bytes(rest[k..k + 4].try_into().unwrap());
+            let (p, c) = (f(4), f(8));
+            if p.is_finite() && p > 0.0 {
+                w.settings.pressure = p.clamp(P_RANGE.0, P_RANGE.1);
+            }
+            if c.is_finite() && c > 0.0 {
+                w.settings.sound = c.clamp(SOUND_RANGE.0, SOUND_RANGE.1);
+            }
+        }
+        if gas.len() >= 4 + 12 * n && &gas[..4] == GAS {
             let raw = &gas[4..];
             for (k, v) in [&mut w.gd, &mut w.u, &mut w.v].into_iter().enumerate() {
                 for (x, c) in v.iter_mut().zip(raw[k * 4 * n..(k + 1) * 4 * n].chunks_exact(4)) {

@@ -5,7 +5,7 @@
 use crate::render::View;
 use forge_sim::mat::{self, Group, Mat, EMPTY};
 use forge_sim::scenes;
-use forge_sim::world::{Atmosphere, Edges, Gravity, Pen, Tip, World};
+use forge_sim::world::{Atmosphere, Edges, Gravity, P_RANGE, Pen, SOUND_RANGE, Tip, World};
 use macroquad::prelude::*;
 use sim_core::gui::{Gui, col};
 use std::f32::consts::{PI, TAU};
@@ -844,6 +844,9 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
     parts.push(LAYER_NAMES[w.edit as usize].into());
     let s = &w.settings;
     parts.push(format!("{} {}", s.atmosphere.name(), app.fmt_t(s.ambient)));
+    if s.pressure != 1.0 && !s.atmosphere.is_vacuum() {
+        parts.push(format!("{:.2} atm", s.pressure));
+    }
     if app.speed != 1.0 {
         parts.push(format!("×{}", app.speed));
     }
@@ -1197,6 +1200,18 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             c.y += 8.0;
             let celsius = app.celsius;
             c.slider("Ambient temperature", &mut w.settings.ambient, 3.0, 1273.0, false, |v| if celsius { format!("{:.0} °C", v - 273.15) } else { format!("{v:.0} K") });
+            let (x0, y0, w0) = (c.x, c.y, c.w);
+            c.slider("Ambient pressure", &mut w.settings.pressure, P_RANGE.0, P_RANGE.1, true, |v| format!("{v:.2} atm"));
+            c.tip(Rect::new(x0, y0, w0, 28.0), &[
+                "Ambient pressure",
+                "How much gas there is. Thin air: weaker pushes on pistons, less heat held, weaker flames, water boiling cooler. Changes every gas in the world at once, sealed ones too.",
+            ]);
+            let y0 = c.y;
+            c.slider("Speed of sound", &mut w.settings.sound, SOUND_RANGE.0, SOUND_RANGE.1, true, |v| format!("{:.1} m/s", v * mat::DX));
+            c.tip(Rect::new(x0, y0, w0, 28.0), &[
+                "Speed of sound",
+                "How stiff the gas is. Lower: moving gas and pistons squeeze it more, and pressure waves travel slowly enough to watch. (Real air's is 340 m/s; the sim's is slowed down for stability.)",
+            ]);
             c.slider("Heat speed", &mut w.settings.heat_speed, 1.0, 200.0, true, |v| format!("×{v:.0}"));
             c.toggle("Gas carries heat", &mut w.settings.gas_heat);
             c.toggle("Thermal radiation", &mut w.settings.radiation);

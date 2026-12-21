@@ -13,13 +13,13 @@
 //! then an implicit sound-wave solve for the new pressure (stable at any
 //! speed), the push of its gradient on the flow, and the warming or
 //! cooling of the gas as it is squeezed or let expand. Sound is slowed
-//! (SOUND), but kept well above the flow's speeds: the gas is stiff, as
+//! (a setting), but kept well above the flow's speeds: the gas is stiff, as
 //! air is.
 
 use crate::devices::DIRS;
 use crate::mat::{self, Kind, DX, FAN, TURBINE, VOL};
 use crate::airmg::sx;
-use crate::world::{Edges, World};
+use crate::world::{Edges, SOUND_RANGE, World};
 use rayon::prelude::*;
 
 /// Time spent in each part of the air step (ns, summed): refresh,
@@ -48,7 +48,8 @@ const FAN_SPEED: f32 = 150.0;
 const FAN_HEAD: f32 = 0.015;
 /// Share of the flow's speed a turbine takes, per step.
 const TURBINE_DRAG: f32 = 0.2;
-/// Speed of sound in gas at the ambient temperature (cells/s): 5 m/s.
+/// Speed of sound in gas at the ambient temperature (cells/s): 5 m/s. (The
+/// default: it's a setting, `Settings::sound`.)
 /// The real one (340 m/s) is 68 000 cells/s; what matters is that it's
 /// well above the gas's own speeds (a fan's 150, a jet's 600 at most), so
 /// moving gas is barely squeezed: a fan blowing into a closed box builds a
@@ -566,7 +567,8 @@ pub fn step(w: &mut World, dt: f32) {
     let porous = 1.0 / (1.0 + POROUS_DRAG * dt);
     // A fan's push (cells/s² at ambient density) that FAN_HEAD of
     // pressure across a cell balances.
-    let fan_acc = FAN_HEAD * SOUND * SOUND / GAMMA;
+    let snd = w.settings.sound.clamp(SOUND_RANGE.0, SOUND_RANGE.1);
+    let fan_acc = FAN_HEAD * snd * snd / GAMMA;
     // Smoke thins out as it mixes into the air.
     let decay = 1.0 - 0.12 * dt;
 
@@ -726,15 +728,15 @@ pub fn step(w: &mut World, dt: f32) {
 
     // ---- The pressure solve: implicit sound waves ----
     // For each cell, with the new face velocities u_f = ũ_f − dt·K·β/ρ_f·ΔP′
-    // (K = SOUND²/γ, ρ = the gas amount):
+    // (K = c²/γ, c the speed of sound (a setting), ρ = the gas amount):
     //   P′ = P̂·(1 − dt·γ·∇·ũ) + dt²·γ·K·t·Σ β (P′_j − P′)
     // (t = T/T_ambient; the coupling, the speed of sound, doesn't vanish
     // where the gas is thin, and the gas, P/t, a face passes is the same
     // both sides). Divided through by t, the couplings are the same both
     // ways (a0·β), which the multigrid solve wants.
-    let k_push = SOUND * SOUND / GAMMA;
+    let k_push = snd * snd / GAMMA;
     {
-        let a0 = dt * dt * SOUND * SOUND;
+        let a0 = dt * dt * snd * snd;
         let flags = &w.nb_buf;
         let Bufs { cf, nu, nv, p0, tg, mg, .. } = &mut b;
         let (cf, nu, nv, p0, tg) = (&*cf, &*nu, &*nv, &*p0, &*tg);

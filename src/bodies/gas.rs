@@ -437,7 +437,7 @@ pub(super) fn open_push(w: &mut World, h: f32) {
                 continue;
             }
             let d = (open_p(w, j) - 1.0).clamp(-1.0, 50.0);
-            let g = (d.abs() - band).max(0.0).copysign(d) * ATM;
+            let g = (d.abs() - band).max(0.0).copysign(d) * ATM * w.settings.pressure;
             if g == 0.0 {
                 continue;
             }
@@ -485,7 +485,7 @@ pub(super) fn pay_open(w: &mut World, from: &[(V2, f32)]) {
             continue;
         }
         // In the gas's units (amount × K): heat = p·V/(γ−1).
-        let de = -work * 0.4 * amb / (ATM * VOL);
+        let de = -work * 0.4 * amb / (ATM * w.settings.pressure * VOL);
         let seeds: Vec<usize> = seeds.into_iter().map(|i| i as usize).collect();
         spread_heat(w, &seeds, de);
     }
@@ -614,8 +614,8 @@ pub(super) fn spread_heat(w: &mut World, seeds: &[usize], de: f32) {
 /// The push of the sealed gas on each body, with the bodies where they are
 /// now (each space squeezed or let out adiabatically since the step began,
 /// so the work the gas does on a body over a stroke is right however big
-/// the steps).
-pub(super) fn gas_push(list: &[Body], start: &[(V2, f32)], regions: &[(f32, f32)], amb: f32) -> Vec<(V2, f32)> {
+/// the steps). `atm`: what a pressure of 1 is (Pa).
+pub(super) fn gas_push(list: &[Body], start: &[(V2, f32)], regions: &[(f32, f32)], amb: f32, atm: f32) -> Vec<(V2, f32)> {
     let dv = volume_change(list, start, regions.len());
     let p: Vec<f32> = regions
         .iter()
@@ -626,7 +626,7 @@ pub(super) fn gas_push(list: &[Body], start: &[(V2, f32)], regions: &[(f32, f32)
         .map(|b| {
             let (mut f, mut t) = (v2(0.0, 0.0), 0.0);
             for &(lab, a, m) in &b.gas {
-                let g = (p.get(lab as usize).copied().unwrap_or(amb) - amb) * ATM;
+                let g = (p.get(lab as usize).copied().unwrap_or(amb) - amb) * atm;
                 f = f.add(a.mul(g));
                 t += m * g;
             }

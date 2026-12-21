@@ -32,9 +32,9 @@ pub(super) fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
                 l += &format!(" · smoke {:.0} %", w.soot[i] * 100.0);
             }
             if w.sealed.get(i).copied().unwrap_or(false) {
-                l += &format!(" · sealed, {:.2} atm", w.pr[i]);
+                l += &format!(" · sealed, {:.2} atm", w.pr[i] * w.settings.pressure);
             } else if (w.pr[i] - 1.0).abs() >= 0.005 {
-                l += &format!(" · {:.2} atm", w.pr[i]);
+                l += &format!(" · {:.2} atm", w.pr[i] * w.settings.pressure);
             }
             l
         }

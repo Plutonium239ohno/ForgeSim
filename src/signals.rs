@@ -370,7 +370,7 @@ pub fn reading(w: &World, m: Mat, i: usize) -> Option<f32> {
     match m {
         DETECTOR => Some(w.t[i]),
         AIR_THERMOMETER => (w.gd[i] >= 0.0).then(|| w.gt[i]),
-        PRESSURE_SENSOR => (w.gd[i] >= 0.0).then(|| w.pr[i] * 100.0),
+        PRESSURE_SENSOR => (w.gd[i] >= 0.0).then(|| w.pr[i] * w.settings.pressure * 100.0),
         FLOW_SENSOR => (w.gd[i] >= 0.0).then(|| (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt() * DX * 100.0),
         MATTER_SENSOR => {
             let (x, y) = (i % w.w, i / w.w);
