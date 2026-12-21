@@ -235,9 +235,13 @@ fn wood_chars_without_air_and_burns_with_it() {
 /// leaves the nozzle fast, and it shoves a block in its way.
 #[test]
 fn a_rocket_chamber_builds_pressure_and_its_jet_pushes() {
+    // (Sound at 5 m/s: at the default, 34, the chamber blows down in less
+    // than a step — as it should — so there's no pressure to see after
+    // three; see `a_blast_leaves_at_tens_of_metres_a_second`.)
     let mut w = world(160, 60, |s| {
         s.edges = Edges::Void;
         s.gravity = Gravity::Off;
+        s.sound = 1000.0;
     });
     // Chamber: stone walls round x 10..40, y 15..45, a nozzle 4 tall at its
     // right.
@@ -365,7 +369,12 @@ fn a_closed_box_of_air_makes_no_heat_of_its_own() {
 /// tenth, at 130 K.)
 #[test]
 fn a_stalled_fan_barely_squeezes_the_air() {
-    let mut w = world(200, 100, |s| s.edges = Edges::Solid);
+    // (At 5 m/s: a fan's head, in atmospheres, goes as one over the speed
+    // of sound squared.)
+    let mut w = world(200, 100, |s| {
+        s.edges = Edges::Solid;
+        s.sound = 1000.0;
+    });
     for y in 0..100 {
         for x in 99..101 {
             let i = w.idx(x, y);
@@ -557,4 +566,60 @@ fn ambient_pressure_and_sound_are_saved() {
     let _ = std::fs::remove_file(&p);
     assert_eq!(v.settings.pressure, 0.4);
     assert_eq!(v.settings.sound, 700.0);
+}
+
+/// At the default speed of sound (34 m/s), gas let out of a vessel at a
+/// few atmospheres leaves at tens of metres a second: far past what the
+/// air could do when sound went at 5 m/s (6 m/s at most).
+#[test]
+fn a_blast_leaves_at_tens_of_metres_a_second() {
+    let mut w = world(160, 60, |s| {
+        s.edges = Edges::Void;
+        s.gravity = Gravity::Off;
+    });
+    fill(&mut w, 8, 13, 42, 15, STONE, 293.0);
+    fill(&mut w, 8, 45, 42, 47, STONE, 293.0);
+    fill(&mut w, 8, 15, 10, 45, STONE, 293.0);
+    fill(&mut w, 40, 15, 42, 28, STONE, 293.0);
+    fill(&mut w, 40, 32, 42, 45, STONE, 293.0);
+    run(&mut w, 1);
+    // Four atmospheres of hot gas.
+    for y in 15..45 {
+        for x in 10..40 {
+            let i = w.idx(x, y);
+            w.gt[i] = 1200.0;
+            w.t[i] = 1200.0;
+            w.pr[i] = w.gd[i] * 1200.0 / 293.15;
+        }
+    }
+    let mut fastest = 0.0f32;
+    for _ in 0..6 {
+        run(&mut w, 1);
+        fastest = fastest.max((28..32).map(|y| w.u[w.idx(43, y)]).fold(0.0, f32::max));
+    }
+    let ms = fastest * forge_sim::mat::DX;
+    eprintln!("fastest out of the nozzle: {ms:.1} m/s");
+    assert!(ms > 20.0, "out of the nozzle at {ms:.1} m/s");
+    assert!(ms < 60.0, "but no faster than the gas may go: {ms:.1} m/s");
+}
+
+/// A shut box with a heater in it keeps all its gas, however hard the
+/// heater stirs it.
+#[test]
+fn a_shut_box_keeps_its_gas() {
+    let mut w = world(120, 80, |s| s.edges = Edges::Solid);
+    fill(&mut w, 50, 70, 70, 74, HEATER, 1200.0);
+    for i in 0..w.mat.len() {
+        if w.mat[i] == HEATER {
+            w.aux[i] = 1200;
+        }
+    }
+    run(&mut w, 1);
+    let gas = |w: &World| (0..w.mat.len()).filter(|&i| w.gd[i] > 0.0).map(|i| w.gd[i] as f64).sum::<f64>();
+    let g0 = gas(&w);
+    run(&mut w, 300);
+    let g1 = gas(&w);
+    let hottest = (0..w.mat.len()).filter(|&i| w.mat[i] == EMPTY).map(|i| w.gt[i]).fold(0.0f32, f32::max);
+    assert!(hottest > 400.0, "the heater warmed the air: {hottest:.0} K");
+    assert!((g1 / g0 - 1.0).abs() < 1e-4, "gas kept: {g0:.3} then {g1:.3}");
 }

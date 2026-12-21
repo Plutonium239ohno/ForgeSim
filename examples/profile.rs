@@ -1,4 +1,5 @@
-//! Time each part of a step: `profile [scene] [steps]` (scene 8 = engine).
+//! Time each part of a step: `profile [scene] [steps]` (scene 8 = engine;
+//! SOUND=cells/s for another speed of sound).
 use forge_sim::world::{Settings, World};
 use forge_sim::*;
 use std::time::Instant;
@@ -6,9 +7,16 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let scene: usize = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(8);
     let steps: usize = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(300);
-    let mut w = World::new(778, 450, Settings::default(), 1);
+    let mut set = Settings::default();
+    if let Some(c) = std::env::var("SOUND").ok().and_then(|v| v.parse().ok()) {
+        set.sound = c;
+    }
+    let mut w = World::new(778, 450, set, 1);
     if let Ok(path) = std::env::var("SAVE") {
         w = save::load(std::path::Path::new(&path), 1).expect("load");
+        if let Some(c) = std::env::var("SOUND").ok().and_then(|v| v.parse().ok()) {
+            w.settings.sound = c;
+        }
     } else {
         scenes::load(&mut w, scene);
     }
@@ -36,9 +44,11 @@ fn main() {
     let total = t0.elapsed().as_secs_f64() * 1000.0 / steps as f64;
     for k in 0..10 { println!("{:8} {:6.2} ms", names[k], t[k] * 1000.0 / steps as f64); }
     println!("total    {total:6.2} ms/step");
-    for (k, nme) in ["refresh", "advect", "setup", "solve", "apply", "fixmass"].iter().enumerate() {
+    for (k, nme) in air::PARTS.iter().enumerate() {
         println!("  air {nme:8} {:6.2}", air::TIMES[k].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / (steps + 60) as f64);
     }
+    let it = |k: usize| air::COUNTS[k].load(std::sync::atomic::Ordering::Relaxed) as f64 / (steps + 60) as f64;
+    println!("  air iterations per step: solve {:.1}, shares {:.1}", it(0), it(1));
     let awake = w.air_awake.iter().filter(|&&a| a).count();
     println!("awake tiles {awake}/{}", w.air_awake.len());
 }

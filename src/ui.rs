@@ -1210,7 +1210,7 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             c.slider("Speed of sound", &mut w.settings.sound, SOUND_RANGE.0, SOUND_RANGE.1, true, |v| format!("{:.1} m/s", v * mat::DX));
             c.tip(Rect::new(x0, y0, w0, 28.0), &[
                 "Speed of sound",
-                "How stiff the gas is. Lower: moving gas and pistons squeeze it more, and pressure waves travel slowly enough to watch. (Real air's is 340 m/s; the sim's is slowed down for stability.)",
+                "How stiff the gas is. Lower: moving gas and pistons squeeze it more, and pressure waves travel slowly enough to watch. Gas can go up to 1.5 times it. (Real air's is 340 m/s; the sim's is slowed down: higher is slower to run.)",
             ]);
             c.slider("Heat speed", &mut w.settings.heat_speed, 1.0, 200.0, true, |v| format!("×{v:.0}"));
             c.toggle("Gas carries heat", &mut w.settings.gas_heat);

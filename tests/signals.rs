@@ -275,10 +275,12 @@ fn a_pressure_sensor_reads_the_gas_through_it() {
 #[test]
 fn a_flow_sensor_feels_a_fan() {
     // A duct: a fan blowing along it, a flow sensor downstream, linked to
-    // nothing but on while the air moves past it fast enough.
+    // nothing but on while the air moves past it fast enough. (Open at its
+    // ends, the air going round outside it: in a shut duct a fan across it
+    // only squeezes the air, and stiff air barely.)
     let mut w = world(160, 40);
-    fill(&mut w, 0, 10, 160, 12, STONE, 0);
-    fill(&mut w, 0, 28, 160, 30, STONE, 0);
+    fill(&mut w, 10, 10, 150, 12, STONE, 0);
+    fill(&mut w, 10, 28, 150, 30, STONE, 0);
     fill(&mut w, 30, 12, 36, 28, FAN, 0);
     fill(&mut w, 100, 18, 102, 22, FLOW_SENSOR, 10);
     run(&mut w, 240);

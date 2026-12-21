@@ -1,0 +1,897 @@
+//! The gas: a compressible ideal gas on the cell grid. It flows around
+//! solids, rises where hot (against gravity), carries its heat, oxygen and
+//! smoke, and has a pressure: heat it in a closed vessel and the pressure
+//! climbs; open a valve and it rushes out; burn fuel in a chamber with a
+//! nozzle and it leaves as a jet. A fire draws air in under itself and
+//! sends hot gas up a chimney; in weightlessness nothing rises.
+//!
+//! Each open cell holds an amount of gas (`gd`, in cells' worth at ambient
+//! temperature and one atmosphere), which travels with it when matter
+//! moves; its pressure is P = gd·T/T_ambient (atmospheres), and its heat
+//! capacity goes as gd. The flow lives on the faces between cells (a
+//! staggered grid: see `flow`). Each step the faces' flow is carried along
+//! (semi-Lagrangian) and pushed (buoyancy, drag, powders, fans, turbines);
+//! an implicit sound-wave solve (stable at any speed of sound) finds the
+//! pressure the step ends at and its push on each face; then the gas,
+//! heat, oxygen and smoke cross the faces, conservatively — what a cell
+//! loses its neighbour gains — the heat by just what the solve took (so
+//! the pressure the step leaves is the one solved for) and the gas as an
+//! implicit upwind step (sound however far it goes in a step: a blast
+//! moves a hundred cells in one), with the warming or cooling of gas
+//! squeezed or let expand. Sound is slowed (a setting), but kept well
+//! above the flow's speeds: the gas is stiff, as air is.
+
+use crate::devices::DIRS;
+use crate::mat::{self, Kind, DX, FAN, TURBINE, VOL};
+use crate::airmg::sx;
+use crate::world::{Edges, SOUND_RANGE, World};
+use rayon::prelude::*;
+
+/// Time spent in each part of the air step (ns, summed): see `PARTS`.
+pub static TIMES: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+pub const PARTS: [&str; 9] = ["refresh", "predict", "setup", "solve", "fluxes", "shares", "update", "o2", "thin"];
+/// Iterations summed: of the pressure solve, and of settling the shares.
+pub static COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+fn lap(k: usize, t: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    TIMES[k].fetch_add((now - *t).as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    *t = now;
+}
+
+/// Upward push on gas at twice the ambient temperature... (cells/s²).
+const BUOYANCY: f32 = 520.0;
+/// Velocity damping (1/s).
+const DRAG: f32 = 0.6;
+/// Drag on gas pushing through the gaps of a powder (1/s): a coal bed lets
+/// a draught or a fan's blast through, slowly.
+const POROUS_DRAG: f32 = 60.0;
+/// Fastest gas (cells/s), and as a share of the speed of sound.
+const MAX_SPEED: f32 = 20000.0;
+const MAX_MACH: f32 = 1.5;
+/// Hottest gas (K).
+const T_MAX: f32 = 30000.0;
+
+/// The fastest the gas may go at a speed of sound (cells/s).
+fn max_speed(sound: f32) -> f32 {
+    (MAX_MACH * sound).clamp(600.0, MAX_SPEED)
+}
+/// The speed a fan blows at in the open (cells/s), and the pressure each
+/// cell of fan can push against (atm): a row of fans across a duct adds up
+/// to a blower that can force air through a bed of coal or into a boiler.
+const FAN_SPEED: f32 = 150.0;
+const FAN_HEAD: f32 = 0.015;
+/// A fan's push (cells/s² at the ambient density): FAN_HEAD of pressure
+/// across a cell at the speed of sound the fans were made for (1000
+/// cells/s). Kept as a push, not a pressure, whatever the speed of sound:
+/// a fan pushes air as hard in stiffer air (its head, in atmospheres,
+/// smaller: what it is in pascals, ~100 Pa a fan deep in the stiffest).
+const FAN_ACC: f32 = FAN_HEAD * 1000.0 * 1000.0 / GAMMA;
+/// Share of the flow's speed a turbine takes, per step.
+const TURBINE_DRAG: f32 = 0.2;
+/// Speed of sound in gas at the ambient temperature (cells/s): 34 m/s, a
+/// tenth of real air's (68 000 cells/s). (The default: it's a setting,
+/// `Settings::sound`.) What matters is that it's well above the gas's own
+/// speeds, so moving gas is barely squeezed: a fan blowing into a closed
+/// box builds a little pressure and warms it a little, not (as at 200)
+/// half an atmosphere, the gas behind it drawn down to 130 K; and the gas
+/// may go as fast as MAX_MACH times it. A step's solve reaches across the
+/// world (see airmg), and sound crosses a hundred cells a step.
+pub const SOUND: f32 = 6800.0;
+/// Ratio of heat capacities (air).
+pub const GAMMA: f32 = 1.4;
+/// How far out (in atmospheres) any cell's pressure equation may be left
+/// by the solve: what the step carries keeps to the solve's answer only so
+/// far, and an error e in it is a draught of some 60·e/γ cells/s (at 0.01,
+/// 2 mm/s).
+const SOLVE_TOL: f32 = 1e-2;
+/// The most conjugate-gradient iterations a step's solve may take: so
+/// many, or in a small world as many more as come to CG_CELLS cells' worth
+/// (up to CG_MOST). (Small wrapped worlds need them: the solve's guide takes
+/// the wrapped edges as held, a fair guess in a wide world, not in a
+/// narrow one.)
+const CG_ITERS: usize = 30;
+const CG_CELLS: usize = 6_000_000;
+const CG_MOST: usize = 300;
+/// Rounds settling what the gas carries (see `flow::settle_shares`).
+const SHARE_ITERS: usize = 12;
+const SHARE_TOL: f32 = 1e-2;
+/// Pressure limits (atm).
+const P_MIN: f32 = 0.01;
+const P_MAX: f32 = 400.0;
+/// Lightest gas the flow solve divides by (relative density).
+const RHO_MIN: f32 = 0.02;
+
+// Neighbour flags, one byte per cell: bit k (k = 0 +x, 1 −x, 2 +y, 3 −y)
+// set when that neighbour is open gas, bit 4 + k when it is outside a void
+// edge (one atmosphere, fresh gas). Neither: a wall.
+const OPEN_BIT: u8 = 1;
+const OUT_BIT: u8 = 16;
+
+// What each cell is, for the gas (one byte per cell, from `refresh_open`).
+const F_OPEN: u8 = 1;
+const F_POWDER: u8 = 2;
+/// A vapour (steam, fuel vapour...): the gas is the cell's own matter.
+const F_VAPOUR: u8 = 4;
+/// A running fan.
+const F_FAN: u8 = 8;
+const F_TURBINE: u8 = 16;
+/// In a sealed space beside a moving body (its pressure is the space's).
+const F_SEALED: u8 = 32;
+
+/// The neighbours of the cells in row y (+x, −x, +y, −y): None across an
+/// edge that doesn't wrap.
+#[inline]
+fn row_nbs(y: usize, width: usize, h: usize, wrap: bool) -> (Option<usize>, Option<usize>) {
+    let row = y * width;
+    let up = if y > 0 { Some(row - width) } else if wrap { Some((h - 1) * width) } else { None };
+    let dn = if y + 1 < h { Some(row + width) } else if wrap { Some(0) } else { None };
+    (up, dn)
+}
+
+#[inline]
+fn nbs(x: usize, row: usize, width: usize, up: Option<usize>, dn: Option<usize>, wrap: bool) -> [Option<usize>; 4] {
+    let i = row + x;
+    let r = if x + 1 < width { Some(i + 1) } else if wrap { Some(row) } else { None };
+    let l = if x > 0 { Some(i - 1) } else if wrap { Some(row + width - 1) } else { None };
+    [r, l, dn.map(|d| d + x), up.map(|u| u + x)]
+}
+
+
+/// Side of the tiles the air sleeps in.
+const TILE: usize = 32;
+
+/// Still enough to sleep: speeds (cells/s), temperature (K), smoke and
+/// oxygen away from the atmosphere's, pressure differences (atm).
+const EPS_V: f32 = 0.2;
+const EPS_T: f32 = 0.05;
+const EPS_SOOT: f32 = 1e-4;
+const EPS_O2: f32 = 1e-4;
+const EPS_P: f32 = 2e-4;
+
+/// For each row of tiles, the stretches of cells (x0..x1) awake.
+type Spans = Vec<Vec<(usize, usize)>>;
+
+#[inline]
+fn spans_of(s: &Spans, y: usize) -> &[(usize, usize)] {
+    &s[y / TILE]
+}
+
+/// Working buffers for the air step.
+#[derive(Default, Clone)]
+pub struct Bufs {
+    /// What each cell is (F_ flags).
+    cf: Vec<u8>,
+    /// Each cell's gas, pressure, temperature over the ambient, oxygen and
+    /// smoke at the start of the step.
+    ga: Vec<f32>,
+    p0: Vec<f32>,
+    tg: Vec<f32>,
+    no: Vec<f32>,
+    ns: Vec<f32>,
+    /// Scratch, a value per cell.
+    nt: Vec<f32>,
+    /// The flow across each face (see `flow`): x-faces, w + 1 a row (the
+    /// face at the left of each cell, then the right edge's), and y-faces,
+    /// h + 1 rows of w (the face above each cell, then the bottom edge's).
+    fu: Vec<f32>,
+    fv: Vec<f32>,
+    /// The flow carried along and pushed, before the pressure's push; how
+    /// far each face gives to the pressure (0: shut); what each carries.
+    nfu: Vec<f32>,
+    nfv: Vec<f32>,
+    bu: Vec<f32>,
+    bv: Vec<f32>,
+    qx: Vec<[f32; 4]>,
+    qy: Vec<[f32; 4]>,
+    /// Each cell's gas per heat, oxygen and smoke shares as the step
+    /// leaves them (see `flow::shares_after`).
+    sh: Vec<[f32; 3]>,
+    bal: Vec<flow::Balance>,
+    /// How much of what leaves each cell leaves (see `flow::limit`).
+    lam: Vec<f32>,
+    /// The cells' velocities as this step last left them: any change since
+    /// is someone else's (a blast, a body), passed on to the faces.
+    cu: Vec<f32>,
+    cv: Vec<f32>,
+    /// The pressure solve (its finest grid's x: the pressure).
+    mg: crate::airmg::Mg,
+}
+
+impl Bufs {
+    fn fit(&mut self, w: usize, h: usize) {
+        let n = w * h;
+        if self.mg.levels.first().is_none_or(|l| l.w != w || l.h != h) {
+            self.mg.fit(w, h);
+        }
+        for v in [&mut self.ga, &mut self.p0, &mut self.tg, &mut self.no, &mut self.ns, &mut self.nt, &mut self.lam] {
+            if v.len() != n {
+                v.clear();
+                v.resize(n, 0.0);
+            }
+        }
+        for (v, len) in [(&mut self.fu, (w + 1) * h), (&mut self.nfu, (w + 1) * h), (&mut self.bu, (w + 1) * h), (&mut self.fv, w * (h + 1)), (&mut self.nfv, w * (h + 1)), (&mut self.bv, w * (h + 1))] {
+            if v.len() != len {
+                v.clear();
+                v.resize(len, 0.0);
+                // (A new size: the cells' velocities passed on afresh.)
+                self.cu.clear();
+            }
+        }
+        for (v, len) in [(&mut self.qx, (w + 1) * h), (&mut self.qy, w * (h + 1))] {
+            if v.len() != len {
+                v.clear();
+                v.resize(len, [0.0; 4]);
+            }
+        }
+        if self.sh.len() != n {
+            self.sh.clear();
+            self.sh.resize(n, [1.0, 0.0, 0.0]);
+        }
+        if self.cf.len() != n {
+            self.cf.clear();
+            self.cf.resize(n, 0);
+        }
+    }
+
+    /// All the gas still (the world's velocities were all set to 0).
+    pub(crate) fn still(&mut self) {
+        for v in [&mut self.fu, &mut self.fv, &mut self.cu, &mut self.cv] {
+            v.iter_mut().for_each(|x| *x = 0.0);
+        }
+    }
+}
+
+/// How readily oxygen diffuses through an open cell (gas: freely; a
+/// powder's gaps: less).
+#[inline]
+fn perm(cf: u8) -> f32 {
+    if cf & F_POWDER != 0 { 0.75 } else { 1.0 }
+}
+
+/// Which cells the gas can be in, what each is and how its neighbours
+/// stand (refreshed once per step); gas for cells newly opened (from the
+/// pressure around them; vapour just boiled off a liquid is VAPOUR_GAS
+/// times as much). Returns where the air is awake: tiles where it moves,
+/// or differs from the still atmosphere, or has pressure differences, or
+/// whose open cells changed, and the tiles around them; and the asleep
+/// tiles bordering those (their values are read, not changed). The rest is
+/// left as it is (still air stays so).
+fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
+    let (width, h, n) = (w.w, w.h, w.mat.len());
+    let (tw, th) = (width.div_ceil(TILE), h.div_ceil(TILE));
+    let first = w.open_mask.len() != n;
+    let mut m = std::mem::take(&mut w.open_mask);
+    m.resize(n, true);
+    let mut f = std::mem::take(&mut w.nb_buf);
+    f.resize(n, 0);
+    let mut gd = std::mem::take(&mut w.gd);
+    gd.resize(n, 1.0);
+    let amb = w.settings.ambient;
+    let o2_amb = w.settings.atmosphere.gas().o2;
+    let heat_on = w.settings.gas_heat;
+    let void = w.settings.edges == Edges::Void;
+    let wrap = w.settings.edges == Edges::Wrap;
+    let lite = mat::lite();
+    let wr: &World = w;
+    let rows: Vec<(Vec<bool>, Vec<usize>)> = m
+        .par_chunks_mut(width * TILE)
+        .zip(f.par_chunks_mut(width * TILE))
+        .zip(gd.par_chunks_mut(width * TILE))
+        .zip(b.cf.par_chunks_mut(width * TILE))
+        .enumerate()
+        .map(|(ty, (((mc, fc), gc), cc))| {
+            let mut act = vec![first; tw];
+            let mut opened = Vec::new();
+            let base = ty * TILE * width;
+            for k in 0..mc.len() {
+                let i = base + k;
+                let (x, y) = (k % width, ty * TILE + k / width);
+                let mt = wr.mat[i];
+                let lt = lite[mt as usize];
+                let o = lt.open;
+                let tx = x / TILE;
+                if mc[k] != o || first {
+                    act[tx] |= mc[k] != o;
+                    if o {
+                        if gc[k] < 0.0 || first {
+                            opened.push(i);
+                        }
+                    } else {
+                        gc[k] = -1.0;
+                    }
+                }
+                mc[k] = o;
+                let mut c = 0u8;
+                if o {
+                    c |= F_OPEN;
+                    match lt.kind {
+                        Kind::Powder => c |= F_POWDER,
+                        Kind::Gas => c |= F_VAPOUR,
+                        _ => {}
+                    }
+                    if mt == FAN && wr.aux[i] & crate::signals::OFF == 0 {
+                        c |= F_FAN;
+                    }
+                    if mt == TURBINE {
+                        c |= F_TURBINE;
+                    }
+                    if wr.sealed[i] {
+                        c |= F_SEALED;
+                    }
+                }
+                cc[k] = c;
+                // Neighbours (from their materials: their mask may not be
+                // refreshed yet).
+                let (up, dn) = row_nbs(y, width, h, wrap);
+                let mut bits = 0u8;
+                for (d, j) in nbs(x, y * width, width, up, dn, wrap).into_iter().enumerate() {
+                    match j {
+                        Some(j) if lite[wr.mat[j] as usize].open => bits |= OPEN_BIT << d,
+                        Some(_) => {}
+                        None if void => bits |= OUT_BIT << d,
+                        None => {}
+                    }
+                }
+                fc[k] = bits;
+                if o && !act[tx] {
+                    let p = wr.pr[i];
+                    let t = if c & F_VAPOUR != 0 { wr.t[i] } else { wr.gt[i] };
+                    act[tx] = wr.u[i].abs() + wr.v[i].abs() > EPS_V
+                        || (heat_on && (t - amb).abs() > EPS_T)
+                        || wr.soot[i] > EPS_SOOT
+                        || (wr.o2[i] - o2_amb).abs() > EPS_O2
+                        || c & (F_FAN | F_TURBINE) != 0
+                        || (bits & OPEN_BIT != 0 && (wr.pr[i + if x + 1 < width { 1 } else { 0 }] - p).abs() > EPS_P)
+                        || (bits & (OPEN_BIT << 2) != 0 && dn.is_some_and(|d| (wr.pr[d + x] - p).abs() > EPS_P))
+                        || (bits & 0xf0 != 0 && (p - 1.0).abs() > EPS_P);
+                }
+            }
+            (act, opened)
+        })
+        .collect();
+    w.open_mask = m;
+    w.nb_buf = f;
+    w.gd = gd;
+    // Gas for cells newly opened: at the pressure around them (one
+    // atmosphere if none), VAPOUR_GAS times that for vapour just boiled.
+    // (All worked out first, then set: a cell opened beside another this
+    // same step must not take its pressure, VAPOUR_GAS times over, or a
+    // row of liquid boiling at once compounds it cell by cell.)
+    let fresh: Vec<(usize, f32)> = rows
+        .iter()
+        .flat_map(|(_, opened)| opened.iter().copied())
+        .map(|i| {
+            let (x, y) = (i % width, i / width);
+            let (mut s, mut c) = (0.0f32, 0.0f32);
+            if !first {
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    if let Some(j) = w.nb(x, y, dx, dy)
+                        && w.open_mask[j]
+                        && w.gd[j] >= 0.0
+                    {
+                        s += w.pr[j];
+                        c += 1.0;
+                    }
+                }
+            }
+            let mut p = if c > 0.0 { s / c } else { 1.0 };
+            if !first && lite[w.mat[i] as usize].kind == Kind::Gas {
+                p *= crate::world::VAPOUR_GAS;
+            }
+            (i, p)
+        })
+        .collect();
+    for (i, p) in fresh {
+        w.pr[i] = p;
+        let g = (p * amb / w.t_gas_or_vapour(i).max(1.0)).max(1e-4);
+        w.gd[i] = g;
+    }
+    // Awake: active, or next to an active tile.
+    let mut awake = vec![false; tw * th];
+    for ty in 0..th {
+        for tx in 0..tw {
+            if !rows[ty].0[tx] {
+                continue;
+            }
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (mut x, mut y) = (tx as i32 + dx, ty as i32 + dy);
+                    if wrap {
+                        x = x.rem_euclid(tw as i32);
+                        y = y.rem_euclid(th as i32);
+                    }
+                    if x >= 0 && y >= 0 && (x as usize) < tw && (y as usize) < th {
+                        awake[y as usize * tw + x as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    // Tiles falling asleep: their last slight drafts stop (on their
+    // faces too).
+    if w.air_awake.len() == awake.len() {
+        let known = b.cu.len() == n;
+        for t in 0..awake.len() {
+            if w.air_awake[t] && !awake[t] {
+                let (tx, ty) = (t % tw, t / tw);
+                let (cx0, cx1) = (tx * TILE, ((tx + 1) * TILE).min(width));
+                for y in ty * TILE..((ty + 1) * TILE).min(h) {
+                    let (x0, x1) = (y * width + cx0, y * width + cx1);
+                    w.u[x0..x1].fill(0.0);
+                    w.v[x0..x1].fill(0.0);
+                    if known {
+                        b.cu[x0..x1].fill(0.0);
+                        b.cv[x0..x1].fill(0.0);
+                    }
+                    b.fu[flow::xf(width, cx0, y)..=flow::xf(width, cx1, y)].fill(0.0);
+                    b.fv[flow::yf(width, cx0, y)..flow::yf(width, cx1, y)].fill(0.0);
+                    b.fv[flow::yf(width, cx0, y + 1)..flow::yf(width, cx1, y + 1)].fill(0.0);
+                }
+            }
+        }
+    }
+    // Asleep tiles bordering awake ones (across a side or a corner).
+    let mut ring = vec![false; tw * th];
+    for ty in 0..th {
+        for tx in 0..tw {
+            if awake[ty * tw + tx] {
+                continue;
+            }
+            'look: for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (mut x, mut y) = (tx as i32 + dx, ty as i32 + dy);
+                    if wrap {
+                        x = x.rem_euclid(tw as i32);
+                        y = y.rem_euclid(th as i32);
+                    }
+                    if x >= 0 && y >= 0 && (x as usize) < tw && (y as usize) < th && awake[y as usize * tw + x as usize] {
+                        ring[ty * tw + tx] = true;
+                        break 'look;
+                    }
+                }
+            }
+        }
+    }
+    let to_spans = |set: &[bool]| -> Spans {
+        (0..th)
+            .map(|ty| {
+                let mut v: Vec<(usize, usize)> = Vec::new();
+                for tx in 0..tw {
+                    if !set[ty * tw + tx] {
+                        continue;
+                    }
+                    let (x0, x1) = (tx * TILE, ((tx + 1) * TILE).min(width));
+                    match v.last_mut() {
+                        Some(l) if l.1 == x0 => l.1 = x1,
+                        _ => v.push((x0, x1)),
+                    }
+                }
+                v
+            })
+            .collect()
+    };
+    let spans = to_spans(&awake);
+    let edge = to_spans(&ring);
+    w.air_awake = awake;
+    (spans, edge)
+}
+
+/// Run a body over the rows of several buffers at once, in parallel.
+macro_rules! rows_mut {
+    ($width:expr, [$($buf:expr),+], |$y:ident, ($($r:ident),+)| $body:block) => {{
+        let width = $width;
+        rows_mut!(@zip width, [$($buf),+]).enumerate().for_each(|($y, rows_mut!(@pat $($r),+))| $body);
+    }};
+    (@zip $w:ident, [$a:expr]) => { $a.par_chunks_mut($w) };
+    (@zip $w:ident, [$a:expr, $($rest:expr),+]) => { $a.par_chunks_mut($w).zip(rows_mut!(@zip $w, [$($rest),+])) };
+    (@pat $a:ident) => { $a };
+    (@pat $a:ident, $($rest:ident),+) => { ($a, rows_mut!(@pat $($rest),+)) };
+}
+
+mod flow;
+use flow::{Ctx, Push, xf, yf};
+
+/// The awake tiles and the asleep ones bordering them, together, per row
+/// of tiles.
+fn merge_spans(a: &Spans, b: &Spans) -> Spans {
+    a.iter()
+        .zip(b)
+        .map(|(ra, rb)| {
+            let mut v: Vec<(usize, usize)> = ra.iter().chain(rb).copied().collect();
+            v.sort_unstable();
+            let mut out: Vec<(usize, usize)> = Vec::with_capacity(v.len());
+            for (x0, x1) in v {
+                match out.last_mut() {
+                    Some(l) if x0 <= l.1 => l.1 = l.1.max(x1),
+                    _ => out.push((x0, x1)),
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// Changes to the cells' velocities since the air last set them (a blast,
+/// a body stamped, a region pasted) passed on to their faces, half to
+/// each. (The first time: the faces from the cells.)
+fn sync(w: &World, b: &mut Bufs, live: &Spans) {
+    let (wd, h, n) = (w.w, w.h, w.mat.len());
+    if b.cu.len() != n || b.cv.len() != n {
+        b.cu = w.u.clone();
+        b.cv = w.v.clone();
+        for y in 0..h {
+            for x in 0..=wd {
+                let l = if x > 0 { w.u[y * wd + x - 1] } else { w.u[y * wd] };
+                let r = if x < wd { w.u[y * wd + x] } else { w.u[y * wd + wd - 1] };
+                b.fu[xf(wd, x, y)] = 0.5 * (l + r);
+            }
+        }
+        for y in 0..=h {
+            for x in 0..wd {
+                let a = if y > 0 { w.v[(y - 1) * wd + x] } else { w.v[x] };
+                let c = if y < h { w.v[y * wd + x] } else { w.v[(h - 1) * wd + x] };
+                b.fv[yf(wd, x, y)] = 0.5 * (a + c);
+            }
+        }
+        return;
+    }
+    let (cu, cv) = (&b.cu, &b.cv);
+    b.fu.par_chunks_mut(wd + 1).enumerate().for_each(|(y, fr)| {
+        for &(x0, x1) in spans_of(live, y) {
+            for x in x0..x1 {
+                let d = w.u[y * wd + x] - cu[y * wd + x];
+                if d != 0.0 {
+                    fr[x] += 0.5 * d;
+                    fr[x + 1] += 0.5 * d;
+                }
+            }
+        }
+    });
+    // (The faces above each cell, then below: a row of faces at a time.)
+    for below in [false, true] {
+        b.fv.par_chunks_mut(wd).enumerate().for_each(|(fy, fr)| {
+            let y = if below {
+                if fy == 0 {
+                    return;
+                }
+                fy - 1
+            } else {
+                if fy == h {
+                    return;
+                }
+                fy
+            };
+            for &(x0, x1) in spans_of(live, y) {
+                for x in x0..x1 {
+                    let d = w.v[y * wd + x] - cv[y * wd + x];
+                    if d != 0.0 {
+                        fr[x] += 0.5 * d;
+                    }
+                }
+            }
+        });
+    }
+}
+
+pub fn step(w: &mut World, dt: f32) {
+    if w.settings.atmosphere.is_vacuum() {
+        return;
+    }
+    let width = w.w;
+    let h = w.h;
+    let amb = w.settings.ambient;
+    let gas = w.settings.atmosphere.gas();
+    let heat_on = w.settings.gas_heat;
+    let wrap = w.settings.edges == Edges::Wrap;
+    let void = w.settings.edges == Edges::Void;
+    let mut b = std::mem::take(&mut w.airb);
+    b.fit(width, h);
+    let mut clock = std::time::Instant::now();
+    let (spans, edge) = refresh_open(w, &mut b);
+    let live = merge_spans(&spans, &edge);
+    let snd = w.settings.sound.clamp(SOUND_RANGE.0, SOUND_RANGE.1);
+    let vmax = max_speed(snd);
+
+    // ---- The state at the start ----
+    {
+        let wr: &World = w;
+        let Bufs { cf, ga, p0, tg, no, ns, .. } = &mut b;
+        let cf = &*cf;
+        rows_mut!(width, [ga, p0, tg, no, ns], |y, (gr, pr, tr, or, sr)| {
+            for &(x0, x1) in spans_of(&live, y) {
+                for x in x0..x1 {
+                    let i = y * width + x;
+                    let c = cf[i];
+                    let open = c & F_OPEN != 0;
+                    let g = if open { wr.gd[i].max(0.0) } else { 0.0 };
+                    let t = if !open {
+                        amb
+                    } else if c & F_VAPOUR != 0 {
+                        wr.t[i]
+                    } else if heat_on {
+                        wr.gt[i]
+                    } else {
+                        amb
+                    }
+                    .max(1.0);
+                    gr[x] = g;
+                    tr[x] = t / amb;
+                    pr[x] = if c & F_SEALED != 0 { wr.pr[i] } else { g * t / amb };
+                    or[x] = wr.o2[i];
+                    sr[x] = wr.soot[i];
+                }
+            }
+        });
+    }
+    sync(w, &mut b, &live);
+    lap(0, &mut clock);
+
+    let tw = width.div_ceil(TILE);
+    let k = Push {
+        dt,
+        damp: (1.0 - DRAG * dt).max(0.0),
+        porous: 1.0 / (1.0 + POROUS_DRAG * dt),
+        fan_acc: FAN_ACC,
+        heat_on,
+        vmax,
+    };
+    let Bufs { cf, ga, p0, tg, no, ns, nt, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, cu, cv, mg } = &mut b;
+    let c = Ctx { w: width, h, wrap, void, cf, awake: &w.air_awake, tw, g: ga, p: p0, tg, o2: no, soot: ns, o2_amb: gas.o2 };
+
+    // ---- The flow carried along and pushed; what each face carries ----
+    flow::predict(w, &c, &live, fu, fv, nfu, nfv, bu, bv, &k);
+    flow::prep_faces(&c, &live, nfu, nfv, bu, bv, qx, qy, dt * dt * snd * snd, dt);
+    lap(1, &mut clock);
+
+    // ---- The pressure solve: implicit sound waves (see flow::assemble) ----
+    flow::assemble(&c, &live, nfu, nfv, qx, qy, &mut mg.levels[0], dt);
+    lap(2, &mut clock);
+    let active: Vec<bool> = spans.iter().zip(&edge).map(|(r, e)| !r.is_empty() || !e.is_empty()).collect();
+    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST));
+    let (iters, _) = mg.pcg(&active, TILE, most, SOLVE_TOL);
+    COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
+    lap(3, &mut clock);
+
+    // ---- The pressure's push; what the faces carry, cell by cell ----
+    let he = mg.levels[0].he;
+    flow::correct(&c, &live, &mg.levels[0].x, &mg.levels[0].dx, he, nfu, nfv, qx, qy, fu, fv, dt * snd * snd / GAMMA);
+    flow::face_fluxes(&c, &live, fu, fv, nfu, nfv, qx, qy);
+    lap(4, &mut clock);
+    flow::shares_after(&c, &live, fu, fv, sh, dt, vmax);
+    let settled = flow::settle_shares(&c, &live, qx, qy, sh, bal, nt, SHARE_ITERS, SHARE_TOL, dt);
+    COUNTS[1].fetch_add(settled as u64, std::sync::atomic::Ordering::Relaxed);
+    lap(5, &mut clock);
+    flow::limit(&c, &live, qx, qy, sh, lam, dt);
+    {
+        // Kinetic energy of one cell's gas per (cell/s)² of speed.
+        let ke = 0.5 * gas.rho * VOL * w.gas_factor() * DX * DX;
+        let cg_unit = w.gas_capacity();
+        // Smoke thins out as it mixes into the air.
+        let decay = 1.0 - 0.12 * dt;
+        let mut gd = std::mem::take(&mut w.gd);
+        let mut gt = std::mem::take(&mut w.gt);
+        let mut tt = std::mem::take(&mut w.t);
+        let mut pr = std::mem::take(&mut w.pr);
+        let mut soot = std::mem::take(&mut w.soot);
+        let mut u = std::mem::take(&mut w.u);
+        let mut v = std::mem::take(&mut w.v);
+        let mut pw = std::mem::take(&mut w.power);
+        let wr: &World = w;
+        let (fu, fv, qx, qy, sh, lam) = (&*fu, &*fv, &*qx, &*qy, &*sh, &*lam);
+        rows_mut!(width, [gd, gt, tt, pr, soot, u, v, pw, nt], |y, (gdr, gtr, ttr, prr, sr, ur, vr, pwr, otr)| {
+            for &(x0, x1) in spans_of(&live, y) {
+                for x in x0..x1 {
+                    let i = y * width + x;
+                    otr[x] = c.o2[i];
+                    let cfi = c.cf[i];
+                    if cfi & F_OPEN == 0 {
+                        ur[x] = 0.0;
+                        vr[x] = 0.0;
+                        continue;
+                    }
+                    if !c.flows(i) {
+                        continue;
+                    }
+                    let q = flow::carry(&c, qx, qy, sh, lam, x, y, dt);
+                    let g = q[0].max(1e-6);
+                    let vapour = cfi & F_VAPOUR != 0;
+                    let mut t = (q[1].max(0.0) * amb / g).clamp(1.0, T_MAX);
+                    if vapour {
+                        // The gas that comes in (or the warming of a
+                        // squeeze) mixes into the vapour's own matter, by
+                        // heat capacity.
+                        let cap = wr.cap(i);
+                        let t0 = ttr[x];
+                        t = ((cap * t0 + cg_unit * g * t) / (cap + cg_unit * g).max(1e-9)).clamp(1.0, T_MAX);
+                        ttr[x] = t;
+                        gtr[x] = t;
+                    } else {
+                        if !heat_on {
+                            t = amb;
+                        }
+                        gtr[x] = t;
+                        if wr.mat[i] == mat::EMPTY {
+                            ttr[x] = t;
+                        }
+                    }
+                    gdr[x] = g;
+                    prr[x] = (g * t / amb).clamp(P_MIN, P_MAX);
+                    otr[x] = (q[2] / g).clamp(0.0, 1.0);
+                    sr[x] = (q[3] / g).clamp(0.0, 1.0) * decay;
+                    // The cell's velocity: its faces' mean.
+                    let uc = (0.5 * (fu[xf(width, x, y)] + fu[xf(width, x + 1, y)])).clamp(-vmax, vmax);
+                    let vc = (0.5 * (fv[yf(width, x, y)] + fv[yf(width, x, y + 1)])).clamp(-vmax, vmax);
+                    ur[x] = uc;
+                    vr[x] = vc;
+                    if cfi & F_TURBINE != 0 {
+                        // What the turbine took out of the flow.
+                        let kk = 1.0 - TURBINE_DRAG;
+                        let got = ke * (uc * uc + vc * vc) / (kk * kk) * (1.0 - kk * kk) / dt;
+                        pwr[x] = pwr[x] * 0.9 + got * 0.1;
+                    }
+                }
+            }
+        });
+        // The velocities as left, for `sync` next step.
+        cu.par_chunks_mut(width).zip(cv.par_chunks_mut(width)).enumerate().for_each(|(y, (cur, cvr))| {
+            for &(x0, x1) in spans_of(&live, y) {
+                cur[x0..x1].copy_from_slice(&u[y * width + x0..y * width + x1]);
+                cvr[x0..x1].copy_from_slice(&v[y * width + x0..y * width + x1]);
+            }
+        });
+        w.gd = gd;
+        w.gt = gt;
+        w.t = tt;
+        w.pr = pr;
+        w.soot = soot;
+        w.u = u;
+        w.v = v;
+        w.power = pw;
+    }
+    // The flow kept for next step: no faster than the gas may go (the
+    // step itself carried what the solve said, to keep to it).
+    for f in [&mut *fu, &mut *fv] {
+        f.par_iter_mut().for_each(|u| *u = u.clamp(-vmax, vmax));
+    }
+    lap(6, &mut clock);
+    // Oxygen also spreads by diffusion, so a still fire can breathe.
+    {
+        let mut o2 = std::mem::take(&mut w.o2);
+        let flags = &w.nb_buf;
+        let (cf, ot) = (&*cf, &*nt);
+        let amb_o2 = gas.o2;
+        rows_mut!(width, [o2], |y, (or)| {
+            let (up, dn) = row_nbs(y, width, h, wrap);
+            let row = y * width;
+            for &(x0, x1) in spans_of(&live, y) {
+                for x in x0..x1 {
+                    let i = row + x;
+                    or[x] = ot[i];
+                    let ci = cf[i];
+                    if ci & (F_OPEN | F_SEALED) != F_OPEN || !c.awake(i) {
+                        continue;
+                    }
+                    let fl = flags[i];
+                    let nb = nbs(x, row, width, up, dn, wrap);
+                    let pi = perm(ci);
+                    let mut d = 0.0;
+                    for k in 0..4 {
+                        if fl & (OPEN_BIT << k) != 0 {
+                            let j = nb[k].unwrap();
+                            if cf[j] & F_SEALED == 0 {
+                                d += pi.min(perm(cf[j])) * (ot[j] - ot[i]);
+                            }
+                        } else if fl & (OUT_BIT << k) != 0 {
+                            d += pi * (amb_o2 - ot[i]);
+                        }
+                    }
+                    or[x] = ot[i] + 0.25 * d;
+                }
+            }
+        });
+        w.o2 = o2;
+    }
+    lap(7, &mut clock);
+    if heat_on {
+        relax_thin(w, &mut b, &spans);
+    }
+    lap(8, &mut clock);
+    w.airb = b;
+}
+
+/// Below this much gas (cells' worth) a cell's temperature is mostly its
+/// neighbours'.
+const THIN: f32 = 0.1;
+
+/// Next to no gas has next to no heat, and no temperature of its own
+/// worth keeping: a wisp's temperature is mostly that of the gas about it
+/// (all the more the thinner it is). Without this a nearly empty cell,
+/// drained and refilled over and over (the pores of a burning coal bed,
+/// the wake of a blast), can ratchet up to any temperature, a little each
+/// time, and let it out when it opens: one coal setting the world alight.
+fn relax_thin(w: &mut World, b: &mut Bufs, sp: &Spans) {
+    let (width, h) = (w.w, w.h);
+    let wrap = w.settings.edges == Edges::Wrap;
+    // The temperatures as they stand (the advected ones aren't needed
+    // any more).
+    {
+        let gt = &w.gt;
+        let mut nt = std::mem::take(&mut b.nt);
+        rows_mut!(width, [nt], |y, (ntr)| {
+            for &(x0, x1) in spans_of(sp, y) {
+                ntr[x0..x1].copy_from_slice(&gt[y * width + x0..y * width + x1]);
+            }
+        });
+        b.nt = nt;
+    }
+    let Bufs { cf, nt, .. } = &*b;
+    let amb = w.settings.ambient;
+    let mut gt = std::mem::take(&mut w.gt);
+    let mut tt = std::mem::take(&mut w.t);
+    let mut pr = std::mem::take(&mut w.pr);
+    let wr: &World = w;
+    rows_mut!(width, [gt, tt, pr], |y, (gtr, ttr, prr)| {
+        let (up, dn) = row_nbs(y, width, h, wrap);
+        let row = y * width;
+        for &(x0, x1) in spans_of(sp, y) {
+            for x in x0..x1 {
+                let i = row + x;
+                let c = cf[i];
+                let g = wr.gd[i];
+                if c & (F_OPEN | F_SEALED | F_VAPOUR) != F_OPEN || g >= THIN {
+                    continue;
+                }
+                let fl = wr.nb_buf[i];
+                let nb = nbs(x, row, width, up, dn, wrap);
+                let (mut sw, mut st) = (0.0f32, 0.0f32);
+                for k in 0..4 {
+                    if fl & (OPEN_BIT << k) != 0 {
+                        let j = nb[k].unwrap();
+                        if cf[j] & F_VAPOUR == 0 {
+                            let gj = wr.gd[j].max(0.0);
+                            sw += gj;
+                            st += gj * nt[j];
+                        }
+                    }
+                }
+                if sw <= 1e-6 {
+                    continue;
+                }
+                let k = 1.0 - g.max(0.0) / THIN;
+                let t = nt[i] + (st / sw - nt[i]) * k;
+                gtr[x] = t;
+                if wr.mat[i] == mat::EMPTY {
+                    ttr[x] = t;
+                }
+                prr[x] = (g * t.max(1.0) / amb).clamp(P_MIN, P_MAX);
+            }
+        }
+    });
+    w.gt = gt;
+    w.t = tt;
+    w.pr = pr;
+}
+
+impl World {
+    /// The gas temperature, or a vapour cell's own temperature.
+    #[inline]
+    pub fn t_gas_or_vapour(&self, i: usize) -> f32 {
+        let m = self.mat[i];
+        let l = mat::lite()[m as usize];
+        if m == mat::EMPTY || (l.open && l.kind != Kind::Gas) { self.gt[i] } else { self.t[i] }
+    }
+
+    /// Set the gas temperature of cell i (an empty cell's own temperature
+    /// is its gas's, and follows). (Set alone, an empty cell showed its
+    /// old temperature in the heat view and to sensors, for good in a
+    /// sealed space, where the air step doesn't bring it up to date.)
+    #[inline]
+    pub fn set_gt(&mut self, i: usize, t: f32) {
+        self.gt[i] = t;
+        if self.mat[i] == mat::EMPTY {
+            self.t[i] = t;
+        }
+    }
+}
+

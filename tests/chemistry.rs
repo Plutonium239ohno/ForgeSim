@@ -253,16 +253,21 @@ fn a_pump_leaves_the_gas_where_it_is() {
     run(&mut w, 120);
     let pumped = (0..w.mat.len()).filter(|&i| w.mat[i] == WATER && i / w.w < 19).count();
     assert!(pumped > 10, "pumped up into the box: {pumped}");
-    let mut hottest = 0.0f32;
+    // (The mean: with stiff gas, a cell or two by the churning surface
+    // warms some, the heat drawn from round about; the box's hot air
+    // brought down would warm the lot.)
+    let (mut heat, mut gas) = (0.0f32, 0.0f32);
     for y in 30..50 {
         for x in 15..26 {
             let i = w.idx(x, y);
             if w.mat[i] == EMPTY {
-                hottest = hottest.max(w.gt[i]);
+                heat += w.gd[i] * w.gt[i];
+                gas += w.gd[i];
             }
         }
     }
-    assert!(hottest < 320.0, "the air by the inlet stays cool: {hottest:.0} K");
+    let mean = heat / gas;
+    assert!(mean < 305.0, "the air by the inlet stays cool: {mean:.0} K");
 }
 
 /// The jet engine scene lights: its combustor runs hot and the jet out
