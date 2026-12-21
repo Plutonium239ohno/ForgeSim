@@ -2,6 +2,10 @@
 
 mod render;
 mod ui;
+mod inspect;
+mod labels;
+mod select;
+mod view;
 
 use forge_sim::alloy;
 use forge_sim::bodies;
@@ -17,6 +21,10 @@ use sim_core::gui::{Gui, col};
 use std::time::Instant;
 use ui::{App, Mech, Mode, Tab};
 use forge_sim::world::Tip;
+use inspect::*;
+use labels::*;
+use select::*;
+use view::*;
 
 /// Screen pixels per cell.
 const CELL_PX: f32 = 2.0;
@@ -86,507 +94,9 @@ impl History {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ZoomState {
-    Off,
-    /// The source square follows the mouse; click to lock it.
-    Aiming,
-    /// Fixed; the mouse works inside the magnified window.
-    Locked,
-}
 
-/// The magnifier (as in NuclearSim): a square of the world shown enlarged
-/// in a window on the other side of the screen. Positions in screen px of
-/// the main view.
-struct Zoom {
-    state: ZoomState,
-    center: Vec2,
-    factor: f32,
-    size: f32,
-}
-
-impl Zoom {
-    fn src(&self) -> Rect {
-        let s = self.size / self.factor;
-        Rect::new(self.center.x - s / 2.0, self.center.y - s / 2.0, s, s)
-    }
-    /// The window, on the side away from the source.
-    /// (`cx`: the source's centre on screen.)
-    fn dst(&self, cx: f32, view_w: f32) -> Rect {
-        let x = if cx < view_w * 0.5 { view_w - self.size - 10.0 } else { 10.0 };
-        Rect::new(x.max(0.0), 10.0, self.size, self.size)
-    }
-    fn clamp(&mut self, w: f32, h: f32) {
-        let half = self.size / self.factor / 2.0;
-        self.center.x = self.center.x.clamp(half.min(w / 2.0), (w - half).max(w / 2.0));
-        self.center.y = self.center.y.clamp(half.min(h / 2.0), (h - half).max(h / 2.0));
-    }
-    /// Draws main-view coordinates magnified into the window (clipped).
-    fn camera(&self, dst: Rect) -> Camera2D {
-        let mut cam = Camera2D::from_display_rect(self.src());
-        cam.zoom.y = -cam.zoom.y;
-        cam.viewport = Some((dst.x as i32, (screen_height() - dst.y - dst.h) as i32, dst.w as i32, dst.h as i32));
-        cam
-    }
-}
-
-/// Screen px to a cell, zoomed all the way in.
-const MAX_PX: f32 = 40.0;
-
-/// The main view's camera: the part of the world (in main-view px,
-/// CELL_PX to a cell) that fills the view. The scroll wheel zooms it about
-/// the cursor, a middle-drag pans it; zoomed out, the whole world is in
-/// view, and no further.
-struct Cam {
-    zoom: f32,
-    center: Vec2,
-}
-
-impl Cam {
-    /// The view on screen (left of the panel).
-    fn view() -> Rect {
-        Rect::new(0.0, 0.0, (screen_width() - ui::PANEL_W).max(1.0), screen_height().max(1.0))
-    }
-    /// The zoom that just fits the whole world in view.
-    fn fit(dest: Rect) -> f32 {
-        let v = Self::view();
-        (v.w / dest.w).min(v.h / dest.h)
-    }
-    fn src(&self) -> Rect {
-        let s = Self::view().size() / self.zoom;
-        Rect::new(self.center.x - s.x / 2.0, self.center.y - s.y / 2.0, s.x, s.y)
-    }
-    fn clamp(&mut self, dest: Rect) {
-        let lo = Self::fit(dest).min(MAX_PX / CELL_PX);
-        self.zoom = self.zoom.clamp(lo, MAX_PX / CELL_PX);
-        let s = self.src().size();
-        // (Smaller than the view across: centred.)
-        let axis = |c: f32, s: f32, d: f32| if s >= d { d / 2.0 } else { c.clamp(s / 2.0, d - s / 2.0) };
-        self.center = vec2(axis(self.center.x, s.x, dest.w), axis(self.center.y, s.y, dest.h));
-    }
-    /// Screen → main-view px.
-    fn to_px(&self, m: Vec2) -> Vec2 {
-        self.src().point() + m / self.zoom
-    }
-    /// Main-view px → screen.
-    fn to_screen(&self, p: Vec2) -> Vec2 {
-        (p - self.src().point()) * self.zoom
-    }
-    /// Zoom by `k` keeping the main-view point under screen point `at` there.
-    fn zoom_at(&mut self, k: f32, at: Vec2, dest: Rect) {
-        let p = self.to_px(at);
-        let lo = Self::fit(dest).min(MAX_PX / CELL_PX);
-        self.zoom = (self.zoom * k).clamp(lo, MAX_PX / CELL_PX);
-        self.center += p - self.to_px(at);
-        self.clamp(dest);
-    }
-    fn camera(&self) -> Camera2D {
-        let mut cam = Camera2D::from_display_rect(self.src());
-        cam.zoom.y = -cam.zoom.y;
-        let v = Self::view();
-        cam.viewport = Some((0, (screen_height() - v.h) as i32, v.w as i32, v.h as i32));
-        cam
-    }
-}
-
-/// A measurement: from a to b (cells), a box if `area`.
-#[derive(Clone, Copy)]
-struct Ruler {
-    a: Vec2,
-    b: Vec2,
-    area: bool,
-}
-
-/// What a measurement says.
-fn ruler_text(r: Ruler) -> String {
-    let d = r.b - r.a;
-    let mm = |c: f32| {
-        let v = c * forge_sim::mat::DX * 1000.0;
-        if v.abs() >= 1000.0 { format!("{:.2} m", v / 1000.0) } else if v.abs() >= 100.0 { format!("{:.1} cm", v / 10.0) } else { format!("{v:.0} mm") }
-    };
-    if r.area {
-        let (w, h) = (d.x.abs(), d.y.abs());
-        format!("{w:.0} × {h:.0} cells  ({} × {})  ·  {:.0} cells²", mm(w), mm(h), w * h)
-    } else {
-        let len = d.length();
-        let deg = (-d.y).atan2(d.x).to_degrees().rem_euclid(360.0);
-        format!("{len:.1} cells  ({})  ·  {deg:.0}°  ·  Δx {:.0}  Δy {:.0}", mm(len), d.x, -d.y)
-    }
-}
-
-/// Something carried with the mouse: a paste, or a selection being moved.
-struct Floating {
-    clip: Clip,
-    /// From the mouse cell to the clip's top-left corner.
-    grab: (i32, i32),
-    /// A move: what was lifted and where from (Esc puts it back).
-    origin: Option<(Clip, i32, i32)>,
-    /// Dropped when the button is let go (a drag), not on the next click.
-    drag: bool,
-}
-
-/// What a Shift or Ctrl drag puts down.
-#[derive(Clone, Copy, PartialEq)]
-enum Drag {
-    Line,
-    Rect,
-}
-
-#[derive(Default)]
-struct Sel {
-    region: Option<Region>,
-    /// Corner of a box being dragged out.
-    start: Option<(usize, usize)>,
-    clipboard: Option<Clip>,
-    floating: Option<Floating>,
-    /// See-through picture of what's carried, and which version of it.
-    ghost: Option<(Texture2D, u64)>,
-    version: u64,
-    /// Ctrl+C / X with nothing picked: done to the box dragged next.
-    after: Option<SelOp>,
-}
-
-impl Sel {
-    fn active(&self, app: &App) -> bool {
-        app.select || self.floating.is_some()
-    }
-    fn carry(&mut self, f: Floating) {
-        self.floating = Some(f);
-        self.version += 1;
-    }
-    fn changed(&mut self) {
-        self.version += 1;
-    }
-}
-
-fn ghost_texture(c: &Clip) -> Texture2D {
-    let mut img = Image::gen_image_color(c.w as u16, c.h as u16, Color::new(0.0, 0.0, 0.0, 0.0));
-    for y in 0..c.h {
-        for x in 0..c.w {
-            let m = c.mat[y * c.w + x];
-            if m != EMPTY {
-                let k = mat::get(m).color;
-                img.set_pixel(x as u32, y as u32, Color::from_rgba(k[0], k[1], k[2], 170));
-            }
-        }
-    }
-    let t = Texture2D::from_image(&img);
-    t.set_filter(FilterMode::Nearest);
-    t
-}
-
-fn dashed_rect(r: Rect, c: Color, px: f32) {
-    let edges = [(vec2(r.x, r.y), vec2(r.x + r.w, r.y)), (vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h)), (vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)), (vec2(r.x, r.y + r.h), vec2(r.x, r.y))];
-    for (a, b) in edges {
-        dashed_line(a, b, px, c);
-    }
-}
-
-fn dashed_line(a: Vec2, b: Vec2, px: f32, c: Color) {
-    let len = a.distance(b);
-    let d = (b - a).normalize_or_zero();
-    let mut t = 0.0;
-    while t < len {
-        let e = (t + 5.0 * px).min(len);
-        draw_line(a.x + d.x * t, a.y + d.y * t, a.x + d.x * e, a.y + d.y * e, px, c);
-        t += 9.0 * px;
-    }
-}
-
-fn region_px(r: Region) -> Rect {
-    Rect::new(r.x as f32 * CELL_PX, r.y as f32 * CELL_PX, r.w as f32 * CELL_PX, r.h as f32 * CELL_PX)
-}
-
-/// Selection: the mouse. `c` = the cell under it.
-fn sel_mouse(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, c: (usize, usize), pressed: bool, released: bool, shift: bool) {
-    if let Some(f) = sel.floating.as_ref() {
-        let drop = if f.drag { released } else { pressed };
-        if drop {
-            let f = sel.floating.take().unwrap();
-            let (x0, y0) = (c.0 as i32 + f.grab.0, c.1 as i32 + f.grab.1);
-            sel.region = Some(f.clip.place(w, x0, y0));
-            if shift && !f.drag {
-                // Shift-click: keep stamping copies.
-                history.save(w);
-                sel.carry(Floating { origin: None, drag: false, ..f });
-            } else if f.origin.is_none() {
-                // A paste put down: back to drawing (as in TPT).
-                app.say("Placed");
-                sel.region = None;
-                app.select = false;
-            }
-        }
-        return;
-    }
-    if pressed {
-        match sel.region {
-            Some(r) if r.contains(c.0, c.1) => {
-                // Drag the selection to move it.
-                history.save(w);
-                let clip = Clip::copy(w, r);
-                clip::clear(w, r);
-                let grab = (r.x as i32 - c.0 as i32, r.y as i32 - c.1 as i32);
-                sel.carry(Floating { clip: clip.clone(), grab, origin: Some((clip, r.x as i32, r.y as i32)), drag: true });
-            }
-            _ => {
-                sel.region = None;
-                sel.start = Some(c);
-            }
-        }
-    }
-    if released && let Some(a) = sel.start.take() {
-        let r = Region { x: a.0.min(c.0), y: a.1.min(c.1), w: a.0.abs_diff(c.0) + 1, h: a.1.abs_diff(c.1) + 1 };
-        if r.w > 1 || r.h > 1 {
-            sel.region = clip::hug(w, r);
-            if sel.region.is_none() {
-                app.say("Nothing in that box");
-            }
-        }
-        // Ctrl+C / X then a box: copied (cut), and back to drawing.
-        if let Some(op) = sel.after.take()
-            && sel.region.is_some()
-        {
-            sel_op(w, sel, history, app, op);
-            sel.region = None;
-            app.select = false;
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum SelOp {
-    Copy,
-    Cut,
-    Paste,
-    Delete,
-    TurnCcw,
-    FlipX,
-    FlipY,
-    All,
-    Cancel,
-}
-
-fn sel_op(w: &mut World, sel: &mut Sel, history: &mut History, app: &mut App, op: SelOp) {
-    let change = |clip: &mut Clip| match op {
-        SelOp::TurnCcw => clip.rotate_ccw(),
-        SelOp::FlipX => clip.flip_x(),
-        SelOp::FlipY => clip.flip_y(),
-        _ => {}
-    };
-    // Carrying something: change it as it's carried.
-    if sel.floating.is_some() {
-        match op {
-            SelOp::TurnCcw | SelOp::FlipX | SelOp::FlipY => {
-                let f = sel.floating.as_mut().unwrap();
-                let (cw, ch) = (f.clip.w as i32, f.clip.h as i32);
-                change(&mut f.clip);
-                // Turn about the middle of what's carried.
-                if op == SelOp::TurnCcw {
-                    f.grab = (f.grab.0 + (cw - ch) / 2, f.grab.1 + (ch - cw) / 2);
-                }
-                sel.changed();
-            }
-            SelOp::Copy => sel.clipboard = sel.floating.as_ref().map(|f| f.clip.clone()),
-            SelOp::Cancel | SelOp::Delete => {
-                let f = sel.floating.take().unwrap();
-                match f.origin {
-                    Some((clip, x, y)) if op == SelOp::Cancel => {
-                        sel.region = Some(clip.place(w, x, y));
-                        app.say("Move cancelled");
-                    }
-                    _ => app.say(if op == SelOp::Cancel { "Paste cancelled" } else { "Deleted" }),
-                }
-            }
-            _ => {}
-        }
-        return;
-    }
-    match op {
-        SelOp::Copy | SelOp::Cut => {
-            let Some(r) = sel.region else {
-                // As in TPT: drag out what to copy (cut) next.
-                app.select = true;
-                sel.after = Some(op);
-                app.say(if op == SelOp::Cut { "Drag a box to cut" } else { "Drag a box to copy" });
-                return;
-            };
-            let clip = Clip::copy(w, r);
-            if op == SelOp::Cut {
-                history.save(w);
-                clip::clear(w, r);
-                sel.region = None;
-                app.say(format!("Cut {}", clip.summary()));
-            } else {
-                app.say(format!("Copied {}", clip.summary()));
-            }
-            sel.clipboard = Some(clip);
-        }
-        SelOp::Paste => match sel.clipboard.clone() {
-            Some(clip) => {
-                history.save(w);
-                app.select = true;
-                app.say("Click to place (Shift+click: more) · R turns · Shift+R, Ctrl+Shift+R mirror · right-click cancels");
-                let grab = (-(clip.w as i32) / 2, -(clip.h as i32) / 2);
-                sel.region = None;
-                sel.carry(Floating { clip, grab, origin: None, drag: false });
-            }
-            None => app.say("Nothing copied yet: select something and press Ctrl+C"),
-        },
-        SelOp::Delete => {
-            if let Some(r) = sel.region.take() {
-                history.save(w);
-                clip::clear(w, r);
-                app.say("Deleted");
-            }
-        }
-        SelOp::TurnCcw | SelOp::FlipX | SelOp::FlipY => {
-            // Change it where it is: lift, change, put back about its middle.
-            let Some(r) = sel.region else { return };
-            history.save(w);
-            let mut clip = Clip::copy(w, r);
-            clip::clear(w, r);
-            change(&mut clip);
-            let (mx, my) = (r.x as i32 + r.w as i32 / 2, r.y as i32 + r.h as i32 / 2);
-            let placed = clip.place(w, mx - clip.w as i32 / 2, my - clip.h as i32 / 2);
-            sel.region = clip::hug(w, placed).or(Some(placed));
-        }
-        SelOp::All => {
-            app.select = true;
-            sel.region = clip::hug(w, Region { x: 0, y: 0, w: w.w, h: w.h });
-        }
-        SelOp::Cancel => sel.region = None,
-    }
-}
-
-/// A readout on the world: detector temperatures, turbine power.
-struct Label {
-    at: Vec2,
-    text: String,
-}
-
-/// An arrow over a fan or pump: which way it pushes (cell coordinates).
-struct Arrow {
-    at: Vec2,
-    dir: u8,
-}
-
-/// Arrows for fans and pumps: one per 12-cell patch of each.
-fn arrows(w: &World) -> Vec<Arrow> {
-    use std::collections::HashMap;
-    let mut tiles: HashMap<(usize, usize, u8, u8), (f32, f32, f32)> = HashMap::new();
-    for i in 0..w.mat.len() {
-        let m = w.mat[i];
-        if m != mat::FAN && m != mat::PUMP {
-            continue;
-        }
-        let (x, y) = (i % w.w, i / w.w);
-        let e = tiles.entry((x / 12, y / 12, m, (w.aux[i] & 3) as u8)).or_insert((0.0, 0.0, 0.0));
-        e.0 += x as f32 + 0.5;
-        e.1 += y as f32 + 0.5;
-        e.2 += 1.0;
-    }
-    tiles.into_iter().map(|((_, _, _, d), (sx, sy, n))| Arrow { at: vec2(sx / n, sy / n), dir: d }).collect()
-}
-
-/// Draw an arrow (screen px) pointing along device direction `d`.
-fn draw_arrow(at: Vec2, d: u8, len: f32) {
-    let (dx, dy) = forge_sim::devices::DIRS[d as usize];
-    let dv = vec2(dx as f32, dy as f32);
-    let n = vec2(-dv.y, dv.x);
-    let tip = at + dv * len * 0.5;
-    let tail = at - dv * len * 0.5;
-    let head = [tip, tip - dv * len * 0.45 + n * len * 0.35, tip - dv * len * 0.45 - n * len * 0.35];
-    let dark = Color::new(0.0, 0.0, 0.0, 0.7);
-    let lite = Color::new(1.0, 1.0, 1.0, 0.95);
-    draw_line(tail.x, tail.y, tip.x - dv.x * 2.0, tip.y - dv.y * 2.0, 4.0, dark);
-    draw_triangle(head[0] + dv * 1.5, head[1] - dv * 0.5 + n * 1.2, head[2] - dv * 0.5 - n * 1.2, dark);
-    draw_line(tail.x, tail.y, tip.x - dv.x * 2.0, tip.y - dv.y * 2.0, 2.0, lite);
-    draw_triangle(head[0], head[1], head[2], lite);
-}
-
-/// Group touching detector (and turbine) cells and read them.
-fn readouts(w: &World, app: &App) -> Vec<Label> {
-    let mut out = Vec::new();
-    let mut seen = vec![false; w.mat.len()];
-    for s in 0..w.mat.len() {
-        let m = w.mat[s];
-        let gauge = matches!(m, mat::DETECTOR | mat::AIR_THERMOMETER | mat::PRESSURE_SENSOR | mat::FLOW_SENSOR);
-        if seen[s] || !(gauge || m == mat::TURBINE) {
-            continue;
-        }
-        let mut stack = vec![s];
-        seen[s] = true;
-        let (mut n, mut sum, mut sx, mut miny) = (0.0f32, 0.0f32, 0.0f32, f32::MAX);
-        while let Some(i) = stack.pop() {
-            n += 1.0;
-            sum += if gauge { signals::reading(w, m, i).unwrap_or(0.0) } else { w.power[i] };
-            let (x, y) = (i % w.w, i / w.w);
-            sx += x as f32;
-            miny = miny.min(y as f32);
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                if let Some(j) = w.nb(x, y, dx, dy)
-                    && !seen[j]
-                    && w.mat[j] == m
-                {
-                    seen[j] = true;
-                    stack.push(j);
-                }
-            }
-        }
-        let text = match m {
-            mat::DETECTOR | mat::AIR_THERMOMETER => app.fmt_t(sum / n),
-            mat::PRESSURE_SENSOR => format!("{:.2} atm", sum / n / 100.0),
-            mat::FLOW_SENSOR => format!("{:.0} cm/s", sum / n),
-            _ => fmt_power(sum),
-        };
-        out.push(Label { at: vec2(sx / n + 0.5, miny) * CELL_PX, text });
-    }
-    out
-}
-
-/// A device's setting, for showing.
-fn fmt_setting(app: &App, s: forge_sim::devices::Setting) -> String {
-    use forge_sim::devices::Setting;
-    match s {
-        Setting::Temp(t) => app.fmt_t(t),
-        Setting::Atm(p) => format!("{p:.2} atm"),
-        Setting::Speed(v) => format!("{v:.0} cm/s"),
-        Setting::Period(s) => format!("every {s:.2} s"),
-    }
-}
-
-/// Picking up a device: what it's set to becomes what painting sets.
-fn take_setting(app: &mut App, w: &World, i: usize) {
-    use forge_sim::devices::{setting, Setting};
-    let m = w.mat[i];
-    if forge_sim::devices::turnable(m) {
-        app.dir = (w.aux[i] & 3) as u8;
-    }
-    match (m, setting(w, i)) {
-        (mat::HEATER, Some(Setting::Temp(t))) => app.heater_t = t,
-        (mat::COOLER, Some(Setting::Temp(t))) => app.cooler_t = t,
-        (mat::DETECTOR | mat::AIR_THERMOMETER, Some(Setting::Temp(t))) => app.sensor_t = t,
-        (mat::HOT_FILTER | mat::COLD_FILTER, Some(Setting::Temp(t))) => app.filter_t = t,
-        (_, Some(Setting::Atm(p))) => app.press_set = p,
-        (_, Some(Setting::Speed(v))) => app.flow_set = v,
-        (_, Some(Setting::Period(s))) => app.clock_s = s,
-        _ => {}
-    }
-}
-
-fn fmt_power(p: f32) -> String {
-    if p >= 1.0 {
-        format!("{p:.2} W")
-    } else if p >= 1e-3 {
-        format!("{:.1} mW", p * 1e3)
-    } else {
-        format!("{:.0} µW", p * 1e6)
-    }
-}
-
-#[macroquad::main(conf)]
-async fn main() {
-    let seed = env("FORGE_SEED").and_then(|s| s.parse().ok()).unwrap_or_else(|| miniquad::date::now().to_bits());
+/// The world's settings, as dev automation may set them (see `dev_app`).
+fn dev_settings() -> Settings {
     let mut settings = Settings::default();
     // Dev automation: FORGE_ATMO=air|oxygen|nitrogen|argon|co2|vacuum,
     // FORGE_GRAVITY=vertical|radial|off, FORGE_EDGES=void|solid|wrap,
@@ -619,19 +129,14 @@ async fn main() {
             _ => Edges::Void,
         };
     }
-    let (cw, ch) = world_size();
-    let mut w = World::new(cw, ch, settings, seed);
-    scenes::load(&mut w, env("FORGE_SCENE").and_then(|s| s.parse().ok()).unwrap_or(1));
-    // Dev: FORGE_LOAD=<path> opens a save (read only).
-    if let Some(p) = env("FORGE_LOAD")
-        && let Ok(v) = save::load(std::path::Path::new(&p), seed)
-    {
-        w = v;
-    }
-    let mut canvas = Canvas::new(w.w, w.h);
-    let mut gui = Gui::new();
-    gui.size = 13.0;
-    let mut app = App::new();
+    settings
+}
+
+/// The tools and views dev automation may start with: FORGE_OPEN=world|
+/// scenes|saves|keys, FORGE_LAYER=<k>, FORGE_MODE=wire|slide,
+/// FORGE_GROUP=<k>, FORGE_MAT=<id>, FORGE_AXLES, FORGE_VIEW=heat|oxygen|
+/// flow|pressure.
+fn dev_app(app: &mut App, w: &mut World) {
     match env("FORGE_OPEN").as_deref() {
         Some("world") => app.open_menu(Some(Tab::World)),
         Some("scenes") => app.open_menu(Some(Tab::Scenes)),
@@ -667,6 +172,26 @@ async fn main() {
         Some("pressure") => app.view = View::Pressure,
         _ => {}
     }
+}
+
+#[macroquad::main(conf)]
+async fn main() {
+    let seed = env("FORGE_SEED").and_then(|s| s.parse().ok()).unwrap_or_else(|| miniquad::date::now().to_bits());
+    let settings = dev_settings();
+    let (cw, ch) = world_size();
+    let mut w = World::new(cw, ch, settings, seed);
+    scenes::load(&mut w, env("FORGE_SCENE").and_then(|s| s.parse().ok()).unwrap_or(1));
+    // Dev: FORGE_LOAD=<path> opens a save (read only).
+    if let Some(p) = env("FORGE_LOAD")
+        && let Ok(v) = save::load(std::path::Path::new(&p), seed)
+    {
+        w = v;
+    }
+    let mut canvas = Canvas::new(w.w, w.h);
+    let mut gui = Gui::new();
+    gui.size = 13.0;
+    let mut app = App::new();
+    dev_app(&mut app, &mut w);
     let auto_shot = env("FORGE_SHOT");
     let shot_frame: u64 = env("FORGE_FRAMES").and_then(|s| s.parse().ok()).unwrap_or(240);
     let mut frame: u64 = 0;
@@ -1838,115 +1363,6 @@ fn load_world(w: &mut World, history: &mut History, app: &mut App, p: &std::path
         }
         Err(e) => app.say(format!("Couldn't load: {e}")),
     }
-}
-
-/// What's in a cell, for the hover tooltip.
-fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
-    let mut v = Vec::new();
-    if w.edit > 0 {
-        // A parts layer: what's on it here.
-        let l = &w.layers[w.edit as usize - 1];
-        let m = l.mat[i];
-        if m == EMPTY {
-            return v;
-        }
-        v.push(mat::get(m).name.to_string());
-        if let Some(b) = w.bodies.get(l.body[i]) {
-            v.push(format!("moving object · {:.1} kg · {:.0} rpm", b.mass, b.rpm()));
-        }
-        return v;
-    }
-    let m = w.mat[i];
-    let gas_line = || {
-        if w.settings.atmosphere.is_vacuum() {
-            "Vacuum".to_string()
-        } else {
-            let s = (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt() * mat::DX * 100.0;
-            let mut l = format!("{}  {} · O₂ {:.0} %", w.settings.atmosphere.name(), app.fmt_t(w.gt[i]), w.o2[i] * 100.0);
-            if s >= 0.5 {
-                l += &format!(" · {s:.0} cm/s");
-            }
-            if w.soot[i] > 0.02 {
-                l += &format!(" · smoke {:.0} %", w.soot[i] * 100.0);
-            }
-            if w.sealed.get(i).copied().unwrap_or(false) {
-                l += &format!(" · sealed, {:.2} atm", w.pr[i]);
-            } else if (w.pr[i] - 1.0).abs() >= 0.005 {
-                l += &format!(" · {:.2} atm", w.pr[i]);
-            }
-            l
-        }
-    };
-    if m == EMPTY {
-        v.push(gas_line());
-        return v;
-    }
-    let x = mat::get(m);
-    v.push(format!("{}  {}", w.name(i), app.fmt_t(w.t[i])));
-    if mat::is_alloy(m) {
-        v.push(alloy::describe(&w.alloys.get(w.aux[i]).comp));
-    }
-    let (up, down) = w.transitions(i);
-    if w.latent[i] > 0.0
-        && let Some(u) = up
-    {
-        v.push(format!("{:.0} % of the way to {}", 100.0 * w.latent[i] / (u.latent * w.mass(i)), mat::get(u.to).name.to_lowercase()));
-    }
-    if w.latent[i] < 0.0
-        && let Some(d) = down
-    {
-        v.push(format!("{:.0} % of the way to {}", 100.0 * -w.latent[i] / (d.latent * w.mass(i)), mat::get(d.to).name.to_lowercase()));
-    }
-    if x.burn.is_some()
-        && w.fuel[i] < 1.0
-        && m != mat::LITHIUM
-    {
-        v.push(format!("burning: {:.0} % left", w.fuel[i] * 100.0));
-    }
-    match m {
-        mat::SPAWNER => v.push(if w.aux[i] & 0xff == 0 { "makes: (touch it with something)".into() } else { format!("makes {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
-        mat::HEATER | mat::COOLER => v.push(format!("holds {}", app.fmt_t((w.aux[i] & !signals::OFF) as f32))),
-        mat::DETECTOR | mat::AIR_THERMOMETER => v.push(format!("on above {}", app.fmt_t((w.aux[i] & !signals::LIT) as f32))),
-        mat::PRESSURE_SENSOR => v.push(format!("on above {:.2} atm", (w.aux[i] & !signals::LIT) as f32 / 100.0)),
-        mat::FLOW_SENSOR => v.push(format!("on above {} cm/s", w.aux[i] & !signals::LIT)),
-        mat::CHECK_VALVE | mat::CHECK_OPEN => v.push(format!("lets by {}{}", ["→", "↓", "←", "↑"][(w.aux[i] & 3) as usize], if m == mat::CHECK_OPEN { ", open" } else { ", shut" })),
-        mat::HOT_FILTER => v.push(format!("passes above {}", app.fmt_t(w.aux[i] as f32))),
-        mat::COLD_FILTER => v.push(format!("passes below {}", app.fmt_t(w.aux[i] as f32))),
-        mat::ONLY_FILTER => v.push(if w.aux[i] == 0 { "passes: (the first thing to try)".into() } else { format!("passes only {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
-        mat::CLOCK => v.push(format!("every {:.2} s", (w.aux[i] & !signals::LIT) as f32 / 60.0)),
-        mat::VALVE => v.push("closed".into()),
-        mat::VALVE_OPEN => v.push("open".into()),
-        mat::FAN | mat::PUMP => v.push(["→", "↓", "←", "↑"][(w.aux[i] & 3) as usize].to_string()),
-        mat::TURBINE => v.push(fmt_power(w.power[i])),
-        _ => {}
-    }
-    if signals::is_sensor(m) {
-        v.push(if signals::lit(m, w.aux[i]) { "on".into() } else { "off".into() });
-    }
-    if signals::is_switched(m) && w.aux[i] & signals::OFF != 0 && !matches!(m, mat::SPARK | mat::VALVE | mat::VALVE_OPEN) {
-        v.push("switched off".into());
-    }
-    let wired = w.links.iter().filter(|l| l.from.cell as usize == i || l.to.cell as usize == i).count();
-    if wired > 0 {
-        v.push(format!("{wired} wire{}", if wired == 1 { "" } else { "s" }));
-    }
-    if let Some(b) = w.bodies.get(w.body_on(w.edit, i)) {
-        let mut l = String::from(if b.upright { "piston" } else { "moving object" });
-        l += &format!(" · {:.2} kg", b.mass);
-        let rpm = b.rpm();
-        if rpm.abs() >= 1.0 {
-            l += &format!(" · {:.0} rpm", rpm.abs());
-        }
-        let speed = b.vel.len() * mat::DX * 100.0;
-        if speed >= 1.0 {
-            l += &format!(" · {speed:.0} cm/s");
-        }
-        v.push(l);
-    }
-    if x.gas_open {
-        v.push(gas_line());
-    }
-    v
 }
 
 /// M on a selection: its solids become one moving object (Shift: a piston,
