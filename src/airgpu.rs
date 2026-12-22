@@ -57,11 +57,6 @@ struct Pipes {
     down: wgpu::ComputePipeline,
     up: wgpu::ComputePipeline,
     tail: wgpu::ComputePipeline,
-    matvec: wgpu::ComputePipeline,
-    fin_alpha: wgpu::ComputePipeline,
-    update: wgpu::ComputePipeline,
-    dots: wgpu::ComputePipeline,
-    fin_beta: wgpu::ComputePipeline,
     direction: wgpu::ComputePipeline,
 }
 
@@ -131,17 +126,7 @@ fn open() -> Option<Device> {
     let pipe = |name: &str| {
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(name), layout: Some(&pl), module: &module, entry_point: Some(name), compilation_options: Default::default(), cache: None })
     };
-    let pipes = Pipes {
-        down: pipe("k_down"),
-        up: pipe("k_up"),
-        tail: pipe("k_tail"),
-        matvec: pipe("k_matvec"),
-        fin_alpha: pipe("k_fin_alpha"),
-        update: pipe("k_update"),
-        dots: pipe("k_dots"),
-        fin_beta: pipe("k_fin_beta"),
-        direction: pipe("k_direction"),
-    };
+    let pipes = Pipes { down: pipe("k_down"), up: pipe("k_up"), tail: pipe("k_tail"), direction: pipe("k_direction") };
     if failed.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
@@ -176,8 +161,8 @@ pub struct Solver {
     tail: usize,
     n: usize,
     nwg: usize,
-    // Offsets of the solve's vectors, the wrapped edges' couplings, the
-    // scalars and the partial sums.
+    // Offsets of the residual (the first of the two it alternates
+    // between), the answer, the wrapped edges' couplings, the scalars.
     vr: u32,
     vdx: u32,
     sxo: u32,
@@ -188,13 +173,13 @@ pub struct Solver {
     stage: wgpu::Buffer,
     uni: wgpu::Buffer,
     group: wgpu::BindGroup,
-    // Parameter blocks: per grid above the tail, smoothing before and
-    // after the coarse correction, and restriction; then the solve's.
-    b_pre: Vec<u32>,
-
-    b_post: Vec<u32>,
-    b_cg: u32,
-    b_cg_first: u32,
+    // Parameter blocks: per grid between the finest and the tail,
+    // smoothing down and up; the tail's; and the finest grid's down, up
+    // and direction, for the start and for even and odd iterations.
+    b_down: Vec<u32>,
+    b_up: Vec<u32>,
+    b_tail: u32,
+    b_fine: [[u32; 3]; 3],
     /// Iterations the last solve took.
     last: usize,
 }
@@ -210,11 +195,51 @@ impl Clone for Slot {
     }
 }
 
+/// Parameter block fields (u32 indices into P: see the shader).
+mod pf {
+    pub const COARSE: usize = 9;
+    pub const Y: usize = 17;
+    pub const SWEEPS: usize = 18;
+    pub const OMEGA: usize = 19;
+    pub const N: usize = 20;
+    pub const VZ: usize = 21;
+    pub const VD: usize = 22;
+    pub const VQ: usize = 23;
+    pub const VDX: usize = 24;
+    pub const ROLD: usize = 25;
+    pub const SCAL: usize = 26;
+    pub const NWG: usize = 27;
+    pub const NTL: usize = 28;
+    pub const PDQ: usize = 29;
+    pub const PMAX: usize = 30;
+    pub const PZR: usize = 31;
+    pub const RZA: usize = 32;
+    pub const RZB: usize = 33;
+    pub const STEP: usize = 34;
+    pub const DOTS: usize = 35;
+    pub const FIRST: usize = 36;
+    pub const SXO: usize = 37;
+    pub const SYO: usize = 38;
+    pub const WRAP: usize = 39;
+    pub const TAIL: usize = 40;
+    pub const NLEV: usize = 41;
+    pub const TPRE: usize = 42;
+    pub const TPOST: usize = 43;
+    pub const CSWEEPS: usize = 44;
+    pub const COMEGA: usize = 45;
+}
+
+fn tiles(w: usize, h: usize) -> [u32; 2] {
+    [w.div_ceil(32) as u32, h.div_ceil(32) as u32]
+}
+
 impl Solver {
     fn new(d: &Device, levels: &[Level]) -> Solver {
         let dims: Vec<(usize, usize)> = levels.iter().map(|l| (l.w, l.h)).collect();
         let n = levels[0].w * levels[0].h;
         let nwg = n.div_ceil(WG);
+        let [tx, ty] = tiles(levels[0].w, levels[0].h);
+        let ntl = (tx * ty) as usize;
         let mut off = 0u32;
         let mut take = |k: usize| {
             let o = off;
@@ -231,39 +256,33 @@ impl Solver {
             }
             lv.push(v);
         }
-        let vr = take(n);
+        let rv = [take(n), take(n)];
         let vz = take(n);
         let vd = take(n);
         let vq = take(n);
-        let vo = take(n);
         let vdx = take(n);
         let sxo = take(levels[0].h);
         let syo = take(levels[0].w);
         let scal = take(8 + MOST + 8);
-        let part = take(3 * nwg);
+        let pdq = take(nwg);
+        let pmax = take(ntl);
+        let pzr = take(ntl);
+        let rz = [take(ntl), take(ntl)];
         let total = off as usize;
         // The tail: the most grids from the coarsest up whose cells fit
-        // in its shared memory together.
+        // in its shared memory together (never the finest: its kernels do
+        // the conjugate gradients' work too).
         let tail = {
             let mut k = levels.len() - 1;
             let mut sum = levels[k].w * levels[k].h;
-            while k > 0 && sum + levels[k - 1].w * levels[k - 1].h <= TAIL_CELLS {
+            while k > 1 && sum + levels[k - 1].w * levels[k - 1].h <= TAIL_CELLS {
                 k -= 1;
                 sum += levels[k].w * levels[k].h;
             }
             k
         };
-        // The finest grid's cycle works in the solve's vectors: b = r, its
-        // answer z (left in y, or in x if the tail does it all).
-        let mut lv_cycle = lv.clone();
-        lv_cycle[0].b = vr;
-        if tail == 0 {
-            lv_cycle[0].x = vz;
-        } else {
-            lv_cycle[0].y = vz;
-        }
         // Each grid's answer from the cycle: in y above the tail, x in it.
-        let answer = |k: usize| if k < tail { lv_cycle[k].y } else { lv_cycle[k].x };
+        let answer = |k: usize| if k < tail { lv[k].y } else { lv[k].x };
 
         let dev = &d.device;
         let mk = |usage: wgpu::BufferUsages, size: u64| dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: size.max(16), usage, mapped_at_creation: false });
@@ -271,68 +290,87 @@ impl Solver {
         let ag = mk(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, agg.max(1) as u64 * 4);
         let lvb = mk(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, (lv.len() * 9 * 4) as u64);
         let stage = mk(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, ((n + 8 + MOST) * 4) as u64);
-        let flat: Vec<u32> = lv_cycle.iter().flat_map(|l| [l.w, l.h, l.he, l.ce, l.cs, l.rest, l.x, l.b, l.agg]).collect();
+        let flat: Vec<u32> = lv.iter().flat_map(|l| [l.w, l.h, l.he, l.ce, l.cs, l.rest, l.x, l.b, l.agg]).collect();
         d.queue.write_buffer(&lvb, 0, bytemuck::cast_slice(&flat));
 
         // The parameter blocks.
-        let base = |b: &mut [u32; 64]| {
-            b[20] = n as u32;
-            b[21] = vr;
-            b[22] = vz;
-            b[23] = vd;
-            b[24] = vq;
-            b[25] = vo;
-            b[26] = vdx;
-            b[27] = scal;
-            b[28] = part;
-            b[29] = nwg as u32;
-            b[30] = sxo;
-            b[31] = syo;
-            // b[32]: wrap, set per solve (see `blocks_wrap`).
-            b[33] = tail as u32;
-            b[34] = levels.len() as u32;
-            b[35] = PRE;
-            b[36] = POST;
-            b[37] = COARSEST_SWEEPS;
-            b[38] = COARSEST_OMEGA.to_bits();
-            b[19] = 1.0f32.to_bits();
-            b[41] = 1.0f32.to_bits();
-            b[42] = TAIL_SWEEPS;
-            b[43] = TAIL_SWEEPS;
-        };
-        let set_fine = |b: &mut [u32; 64], l: &Lv| {
-            b[..9].copy_from_slice(&[l.w, l.h, l.he, l.ce, l.cs, l.rest, l.x, l.b, l.agg]);
-        };
-        let set_coarse = |b: &mut [u32; 64], l: &Lv| {
-            b[9..17].copy_from_slice(&[l.w, l.h, l.he, l.ce, l.cs, l.rest, l.x, l.b]);
-        };
+        let mut base = [0u32; 64];
+        for (k, v) in [
+            (pf::OMEGA, 1.0f32.to_bits()),
+            (pf::N, n as u32),
+            (pf::VZ, vz),
+            (pf::VD, vd),
+            (pf::VQ, vq),
+            (pf::VDX, vdx),
+            (pf::SCAL, scal),
+            (pf::NWG, nwg as u32),
+            (pf::NTL, ntl as u32),
+            (pf::PDQ, pdq),
+            (pf::PMAX, pmax),
+            (pf::PZR, pzr),
+            (pf::SXO, sxo),
+            (pf::SYO, syo),
+            (pf::TAIL, tail as u32),
+            (pf::NLEV, levels.len() as u32),
+            (pf::TPRE, TAIL_SWEEPS),
+            (pf::TPOST, TAIL_SWEEPS),
+            (pf::CSWEEPS, COARSEST_SWEEPS),
+            (pf::COMEGA, COARSEST_OMEGA.to_bits()),
+        ] {
+            base[k] = v;
+        }
+        let grid = |b: &mut [u32; 64], at: usize, l: &Lv| b[at..at + 8].copy_from_slice(&[l.w, l.h, l.he, l.ce, l.cs, l.rest, l.x, l.b]);
         let mut blocks: Vec<[u32; 64]> = Vec::new();
         let mut push = |b: [u32; 64]| {
             blocks.push(b);
             (blocks.len() - 1) as u32
         };
-        let (mut b_pre, mut b_post) = (Vec::new(), Vec::new());
-        for k in 0..tail {
-            let mut b = [0u32; 64];
-            base(&mut b);
-            set_fine(&mut b, &lv_cycle[k]);
-            set_coarse(&mut b, &lv_cycle[k + 1]);
-            b[39] = lv_cycle[k].y;
-            let _ = push(b);
-            b[18] = 1;
-            b[40] = PRE;
-            b_pre.push(push(b));
-            b[18] = 0;
-            b[40] = POST;
-            b[15] = answer(k + 1);
-            b_post.push(push(b));
+        // A grid's down and up blocks (b_in: where its b is).
+        let pair = |k: usize, b_in: u32| {
+            let mut b = base;
+            let mut l = lv[k];
+            l.b = b_in;
+            grid(&mut b, 0, &l);
+            b[8] = l.agg;
+            grid(&mut b, pf::COARSE, &lv[k + 1]);
+            b[pf::Y] = if k == 0 { vz } else { l.y };
+            let mut down = b;
+            down[pf::SWEEPS] = PRE;
+            let mut up = b;
+            up[pf::SWEEPS] = POST;
+            up[pf::COARSE + 6] = answer(k + 1);
+            (down, up)
+        };
+        let (mut b_down, mut b_up) = (Vec::new(), Vec::new());
+        for k in 1..tail {
+            let (dn, up) = pair(k, lv[k].b);
+            b_down.push(push(dn));
+            b_up.push(push(up));
         }
-        let mut b = [0u32; 64];
-        base(&mut b);
-        set_fine(&mut b, &lv_cycle[0]);
-        let b_cg = push(b);
-        b[18] = 1;
-        let b_cg_first = push(b);
+        let b_tail = push(base);
+        // The finest grid: [start, even, odd] × [down, up, direction]. At
+        // the start the residual is rv[0]; iteration k steps from rv[k % 2]
+        // into rv[(k + 1) % 2], r·z from rz[k % 2] into rz[(k + 1) % 2].
+        let mut b_fine = [[0u32; 3]; 3];
+        for (m, bf) in b_fine.iter_mut().enumerate() {
+            let (rold, rnew, rza, rzb) = match m {
+                0 => (rv[0], rv[0], rz[1], rz[0]),
+                1 => (rv[0], rv[1], rz[0], rz[1]),
+                _ => (rv[1], rv[0], rz[1], rz[0]),
+            };
+            let (mut dn, mut up) = pair(0, rnew);
+            for b in [&mut dn, &mut up] {
+                b[pf::ROLD] = rold;
+                b[pf::RZA] = rza;
+                b[pf::RZB] = rzb;
+            }
+            dn[pf::STEP] = (m > 0) as u32;
+            up[pf::DOTS] = 1;
+            let mut dir = dn;
+            dir[pf::STEP] = 0;
+            dir[pf::FIRST] = (m == 0) as u32;
+            *bf = [push(dn), push(up), push(dir)];
+        }
         let uni = mk(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, blocks.len() as u64 * BLOCK);
         let mut bytes = vec![0u8; blocks.len() * BLOCK as usize];
         for (k, b) in blocks.iter().enumerate() {
@@ -350,62 +388,48 @@ impl Solver {
             ],
         });
         // (lvb is kept alive by the bind group.)
-        Solver { dims, lv, tail, n, nwg, vr, vdx, sxo, syo, scal, f, ag, stage, uni, group, b_pre, b_post, b_cg, b_cg_first, last: 4 }
+        Solver { dims, lv, tail, n, nwg, vr: rv[0], vdx, sxo, syo, scal, f, ag, stage, uni, group, b_down, b_up, b_tail, b_fine, last: 4 }
     }
 
     /// The wrap flag in every block (it can change with the settings).
     fn set_wrap(&self, d: &Device, wrap: bool) {
         let nb = self.uni.size() / BLOCK;
         for k in 0..nb {
-            d.queue.write_buffer(&self.uni, k * BLOCK + 32 * 4, bytemuck::cast_slice(&[wrap as u32]));
+            d.queue.write_buffer(&self.uni, k * BLOCK + pf::WRAP as u64 * 4, bytemuck::cast_slice(&[wrap as u32]));
         }
     }
 
-    /// The dispatches of a V-cycle on the finest grid's r, into z.
-    fn cycle(&self, out: &mut Vec<Cmd>) {
-        let tiles = |w: usize, h: usize| [w.div_ceil(32) as u32, h.div_ceil(32) as u32];
-        for k in 0..self.tail {
-            let (w, h) = self.dims[k];
-            out.push(Cmd { pipe: K::Down, block: self.b_pre[k], groups: tiles(w, h), tag: "down" });
-        }
-        out.push(Cmd { pipe: K::Tail, block: self.b_cg, groups: [1, 1], tag: "tail" });
-        for k in (0..self.tail).rev() {
-            let (w, h) = self.dims[k];
-            out.push(Cmd { pipe: K::Up, block: self.b_post[k], groups: tiles(w, h), tag: "up" });
-        }
-    }
-
-    /// The dispatches of a round: `first` starts the solve; then `iters`
-    /// iterations.
-    fn commands(&self, first: bool, iters: usize) -> Vec<Cmd> {
-        let g1 = [self.nwg as u32, 1];
-        let one = [1, 1];
+    /// The dispatches of a round: from iteration `from` (0: the start, the
+    /// first cycle and direction), `iters` iterations.
+    fn commands(&self, from: usize, iters: usize) -> Vec<Cmd> {
         let mut c = Vec::new();
-        if first {
-            self.cycle(&mut c);
-            c.push(Cmd { pipe: K::Dots, block: self.b_cg, groups: g1, tag: "dots" });
-            c.push(Cmd { pipe: K::FinBeta, block: self.b_cg_first, groups: one, tag: "fin" });
-            c.push(Cmd { pipe: K::Direction, block: self.b_cg_first, groups: g1, tag: "dir" });
-        }
-        for _ in 0..iters {
-            c.push(Cmd { pipe: K::Matvec, block: self.b_cg, groups: g1, tag: "matvec" });
-            c.push(Cmd { pipe: K::FinAlpha, block: self.b_cg, groups: one, tag: "fin" });
-            c.push(Cmd { pipe: K::Update, block: self.b_cg, groups: g1, tag: "update" });
-            self.cycle(&mut c);
-            c.push(Cmd { pipe: K::Dots, block: self.b_cg, groups: g1, tag: "dots" });
-            c.push(Cmd { pipe: K::FinBeta, block: self.b_cg, groups: one, tag: "fin" });
-            c.push(Cmd { pipe: K::Direction, block: self.b_cg, groups: g1, tag: "dir" });
+        let (w, h) = self.dims[0];
+        let start = (from == 0).then_some(0);
+        for m in start.into_iter().chain((from..from + iters).map(|i| 1 + i % 2)) {
+            let [dn, up, dir] = self.b_fine[m];
+            c.push(Cmd { pipe: K::Down, block: dn, groups: tiles(w, h), tag: "down 0" });
+            for k in 1..self.tail {
+                let (w, h) = self.dims[k];
+                c.push(Cmd { pipe: K::Down, block: self.b_down[k - 1], groups: tiles(w, h), tag: "down" });
+            }
+            c.push(Cmd { pipe: K::Tail, block: self.b_tail, groups: [1, 1], tag: "tail" });
+            for k in (1..self.tail).rev() {
+                let (w, h) = self.dims[k];
+                c.push(Cmd { pipe: K::Up, block: self.b_up[k - 1], groups: tiles(w, h), tag: "up" });
+            }
+            c.push(Cmd { pipe: K::Up, block: up, groups: tiles(w, h), tag: "up 0" });
+            c.push(Cmd { pipe: K::Direction, block: dir, groups: [self.nwg as u32, 1], tag: "dir" });
         }
         c
     }
 
     /// One round (see `commands`). Returns the history of max |r| (per
     /// iteration so far) and dx.
-    fn round(&self, d: &Device, first: bool, iters: usize) -> (Vec<f32>, Vec<f32>) {
-        let cmds = self.commands(first, iters);
+    fn round(&self, d: &Device, from: usize, iters: usize) -> (Vec<f32>, Vec<f32>) {
+        let cmds = self.commands(from, iters);
         let mut enc = d.device.create_command_encoder(&Default::default());
         {
-            let mut pass = enc.begin_compute_pass(&Default::default());
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
             let mut last: Option<K> = None;
             for c in &cmds {
                 if last != Some(c.pipe) {
@@ -441,7 +465,7 @@ impl Solver {
             eprintln!("no timestamp queries");
             return;
         }
-        let cmds = self.commands(true, iters);
+        let cmds = self.commands(0, iters);
         let nq = (cmds.len() * 2) as u32;
         let qs = d.device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: nq });
         let res = d.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: nq as u64 * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
@@ -487,11 +511,6 @@ enum K {
     Down,
     Up,
     Tail,
-    Matvec,
-    FinAlpha,
-    Update,
-    Dots,
-    FinBeta,
     Direction,
 }
 
@@ -501,11 +520,6 @@ impl Pipes {
             K::Down => &self.down,
             K::Up => &self.up,
             K::Tail => &self.tail,
-            K::Matvec => &self.matvec,
-            K::FinAlpha => &self.fin_alpha,
-            K::Update => &self.update,
-            K::Dots => &self.dots,
-            K::FinBeta => &self.fin_beta,
             K::Direction => &self.direction,
         }
     }
@@ -544,8 +558,8 @@ pub fn solve(slot: &mut Slot, levels: &mut [Level], r0: &[f32], wrap: bool, most
         }
     }
     put(s.vr, r0);
-    // Not done; the tolerance.
-    put(s.scal + 4, &[0.0, tol]);
+    // No iterations, not done; the tolerance.
+    put(s.scal + 3, &[0.0, 0.0, tol]);
     put(s.sxo, &levels[0].seam_x);
     put(s.syo, &levels[0].seam_y);
     let most = most.min(MOST);
@@ -553,19 +567,20 @@ pub fn solve(slot: &mut Slot, levels: &mut [Level], r0: &[f32], wrap: bool, most
     // nothing — each kernel sees it's done and stops — while a second
     // round costs a wait.)
     let mut want = (s.last + s.last / 4 + 3).clamp(2, most);
-    let mut first = true;
+    let mut issued = 0;
     add(2, t0);
     TIMES[5].fetch_add(1, Relaxed);
     loop {
         TIMES[4].fetch_add(1, Relaxed);
-        if first && std::env::var_os("FORGE_GPU_PROFILE").is_some() {
+        if issued == 0 && std::env::var_os("FORGE_GPU_PROFILE").is_some() {
             s.profile(d, want);
-            q.write_buffer(&s.f, (s.scal as u64 + 4) * 4, bytemuck::cast_slice(&[0.0f32]));
+            q.write_buffer(&s.f, s.vr as u64 * 4, bytemuck::cast_slice(r0));
+            q.write_buffer(&s.f, (s.scal as u64 + 3) * 4, bytemuck::cast_slice(&[0.0f32, 0.0]));
         }
         let tr = std::time::Instant::now();
-        let (hist, dx) = s.round(d, first, want);
+        let (hist, dx) = s.round(d, issued, want);
         add(3, tr);
-        first = false;
+        issued += want;
         let done = hist.len();
         let hit = hist.iter().position(|&m| m <= tol);
         if d.failed.load(std::sync::atomic::Ordering::Relaxed) {

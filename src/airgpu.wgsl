@@ -2,50 +2,62 @@
 // each direction from a multigrid V-cycle, on the grids `airmg` builds.
 //
 // Everything lives in one buffer of floats (F: each grid's couplings, the
-// rest of its diagonals, x and b; the solve's vectors; scalars), the
-// coarse-cell maps in another (AG). Each dispatch is told where by its
-// block of parameters (P, at a dynamic offset).
+// rest of its diagonals, x and b; the solve's vectors; partial sums and
+// scalars), the coarse-cell maps in another (AG), the tail's grids'
+// layout in LV. Each dispatch is told where by its block of parameters
+// (P, at a dynamic offset).
 //
 // An equation is rest_i·x_i + Σ_j c_ij·(x_i − x_j) = b_i (j over the
 // neighbours with equations): in this form f32 keeps what the usual one
 // (d_i·x_i − Σ c_ij·x_j, d_i tens of thousands of times the rest) loses.
 // rest < 0: no equation (x held at 0).
+//
+// An iteration is eight dispatches: on the finest grid, `k_down` (the
+// step along the last direction — α from the last partial sums — then
+// the cycle's smoothing and restriction), down the larger grids, the tail
+// (all the small grids, one workgroup), up the larger grids, `k_up` on
+// the finest (with r·z and z·(r − r_last) by tiles), and `k_direction`
+// (β, the new direction d and q = A·d = A·z + β·q, and d·q by
+// workgroups). The residual alternates between two vectors (so tiles
+// reading their neighbours' while it is being written read the last).
 
 const NONE: u32 = 0xffffffffu;
 const OWN: u32 = 0xfffffffeu;
 const WG: u32 = 256u;
 
-// Scalars (at p.scal).
-const S_RZ: u32 = 0u;
-const S_ALPHA: u32 = 1u;
-const S_BETA: u32 = 2u;
+// Scalars (at p.scal): iterations done, done (once the residual is
+// within tol: every kernel after does nothing), and the history of the
+// largest residual.
 const S_ITER: u32 = 3u;
-// Set once the residual is within S_TOL: every kernel after does nothing.
 const S_DONE: u32 = 4u;
 const S_TOL: u32 = 5u;
 const S_HIST: u32 = 8u;
 
 struct P {
-    // A grid, and (for restrict and prolong) the next coarser.
+    // A grid, and (for restriction and prolongation) the next coarser.
     w: u32, h: u32, he: u32, ce: u32, cs: u32, rest: u32, x: u32, b: u32,
     agg: u32,
     cw: u32, ch: u32, che: u32, cce: u32, ccs: u32, crest: u32, cx: u32,
     cb: u32,
-    color: u32, first: u32, omega: f32,
-    // The solve's vectors on the finest grid (n cells): residual, the
-    // cycle's answer, direction, A·direction, last residual, the answer.
-    n: u32, vr: u32, vz: u32, vd: u32, vq: u32, vo: u32, vdx: u32,
-    scal: u32, part: u32, nwg: u32,
+    // Where smoothing after the coarse correction writes; sweeps; their
+    // over-relaxation.
+    y: u32, sweeps: u32, omega: f32,
+    // The solve's vectors on the finest grid (n cells): the cycle's
+    // answer z, direction d, q = A·d, the answer dx; the residual as it
+    // was (rold) and as this iteration leaves it (b).
+    n: u32, vz: u32, vd: u32, vq: u32, vdx: u32, rold: u32,
+    scal: u32,
+    // Partial sums: d·q by workgroups (nwg), and by tiles (ntl): the
+    // largest residual, z·(r − r_last), r·z as it was (rza) and new (rzb).
+    nwg: u32, ntl: u32, pdq: u32, pmax: u32, pzr: u32, rza: u32, rzb: u32,
+    // k_down: also the step along the last direction. k_up: also the dot
+    // products. k_direction: the first (β = 0).
+    step: u32, dots: u32, first: u32,
     // Couplings across wrapped edges (by row, by column), if wrap != 0.
     sxo: u32, syo: u32, wrap: u32,
-    // The grids the one-workgroup tail does (tail..nlev, in LV), its
-    // sweeps before and after, and on the coarsest.
-    tail: u32, nlev: u32, pre: u32, post: u32, csweeps: u32, comega: f32,
-    // Where a tile's smoothing writes (see `k_smooth`), and its sweeps.
-    y: u32, sweeps: u32,
-    // The coarse corrections scaled by (aggregates' piecewise-constant
-    // corrections fall short), and the tail's own sweeps.
-    over: f32, tpre: u32, tpost: u32,
+    // The grids the tail does (tail..nlev, in LV), its sweeps before and
+    // after, and on the coarsest (and their over-relaxation).
+    tail: u32, nlev: u32, tpre: u32, tpost: u32, csweeps: u32, comega: f32,
 };
 
 @group(0) @binding(0) var<uniform> p: P;
@@ -127,6 +139,22 @@ fn diag(l: L, x: u32, y: u32, i: u32) -> f32 {
     return d;
 }
 
+// Sums (and a max) over the workgroup.
+var<workgroup> ra: array<f32, 256>;
+var<workgroup> rb: array<f32, 256>;
+var<workgroup> rc: array<f32, 256>;
+
+fn reduce3(t: u32) {
+    for (var st = WG / 2u; st > 0u; st >>= 1u) {
+        if (t < st) {
+            ra[t] += ra[t + st];
+            rb[t] += rb[t + st];
+            rc[t] = max(rc[t], rc[t + st]);
+        }
+        workgroupBarrier();
+    }
+}
+
 // ---- One grid, many workgroups ----
 //
 // By tiles: each workgroup takes a T×T tile and H cells about it into
@@ -141,10 +169,13 @@ fn diag(l: L, x: u32, y: u32, i: u32) -> f32 {
 // Down (`k_down`): from x = 0, red then black, into x; then each cell's
 // residual, and each of the tile's 16×16 coarse cells' b (one a thread:
 // the residuals of the fine cells that make it up, its own and any
-// joined from next door, all within the region).
+// joined from next door, all within the region). On the finest grid,
+// first the step along the last direction: r = rold − α·q (the cycle's b,
+// and the new residual, kept for the tile's own cells), dx += α·d.
 //
 // Up (`k_up`): from x plus the coarse grid's answer (at p.cx), black
-// then red (so the cycle stays symmetric), into y.
+// then red (so the cycle stays symmetric), into y. On the finest grid,
+// then the tile's r·z and z·(r − rold).
 const T: u32 = 32u;
 const H: u32 = 3u;
 const R: u32 = 38u;
@@ -157,7 +188,23 @@ var<workgroup> srest: array<f32, 1444>;
 var<workgroup> sd: array<f32, 1444>;
 var<workgroup> sag: array<u32, 1444>;
 
-fn tile_load(l: L, c: L, ox: i32, oy: i32, post: bool, t: u32) {
+// α = r·z / d·q from the last partial sums (0 if it broke down).
+fn alpha_of(t: u32) -> f32 {
+    var dq = 0.0;
+    var rz = 0.0;
+    for (var k = t; k < p.nwg; k += WG) { dq += F[p.pdq + k]; }
+    for (var k = t; k < p.ntl; k += WG) { rz += F[p.rza + k]; }
+    ra[t] = dq;
+    rb[t] = rz;
+    rc[t] = 0.0;
+    workgroupBarrier();
+    reduce3(t);
+    let a = select(0.0, rb[0] / ra[0], ra[0] > 0.0 && rb[0] > 0.0);
+    workgroupBarrier();
+    return a;
+}
+
+fn tile_load(l: L, c: L, ox: i32, oy: i32, post: bool, step: bool, alpha: f32, t: u32) {
     for (var k = t; k < RR; k += WG) {
         let gx = ox + i32(k % R);
         let gy = oy + i32(k / R);
@@ -173,7 +220,11 @@ fn tile_load(l: L, c: L, ox: i32, oy: i32, post: bool, t: u32) {
             let i = at(l, x, y);
             rs = F[l.rest + i];
             if (rs >= 0.0) {
-                bv = F[l.b + i];
+                if (step) {
+                    bv = F[p.rold + i] - alpha * F[p.vq + i];
+                } else {
+                    bv = F[l.b + i];
+                }
                 a = AG[l.agg + i];
                 if (x + 1u < l.w) { ce = F[l.ce + i]; }
                 if (y + 1u < l.h) { cs = F[l.cs + i]; }
@@ -186,7 +237,7 @@ fn tile_load(l: L, c: L, ox: i32, oy: i32, post: bool, t: u32) {
                             tx = a & 0xffffu;
                             ty = a >> 16u;
                         }
-                        xv += p.over * F[c.x + at(c, tx, ty)];
+                        xv += F[c.x + at(c, tx, ty)];
                     }
                 }
             }
@@ -251,26 +302,53 @@ fn tile_sweeps(sweeps: u32, post: bool, om: f32, oxy: i32, t: u32) {
     }
 }
 
+// The tile's own cells (in the grid): their region index and layout index.
+fn own_cell(l: L, ox: i32, oy: i32, k: u32) -> vec3<u32> {
+    let lx = H + k % T;
+    let ly = H + k / T;
+    let gx = ox + i32(lx);
+    let gy = oy + i32(ly);
+    if (gx >= i32(l.w) || gy >= i32(l.h)) { return vec3<u32>(0u, 0u, 0u); }
+    return vec3<u32>(1u, ly * R + lx, at(l, u32(gx), u32(gy)));
+}
+
 fn tile_store(l: L, out: u32, ox: i32, oy: i32, t: u32) {
     for (var k = t; k < T * T; k += WG) {
-        let lx = H + k % T;
-        let ly = H + k / T;
-        let gx = ox + i32(lx);
-        let gy = oy + i32(ly);
-        if (gx < i32(l.w) && gy < i32(l.h)) {
-            F[out + at(l, u32(gx), u32(gy))] = sx[ly * R + lx];
-        }
+        let c = own_cell(l, ox, oy, k);
+        if (c.x != 0u) { F[out + c.z] = sx[c.y]; }
     }
 }
 
 @compute @workgroup_size(16, 16)
-fn k_down(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: vec3<u32>) {
+fn k_down(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     if (finished(t)) { return; }
     let l = fine_of_p();
     let c = coarse_of_p();
     let ox = i32(wg.x * T) - i32(H);
     let oy = i32(wg.y * T) - i32(H);
-    tile_load(l, c, ox, oy, false, t);
+    let step = p.step != 0u;
+    var alpha = 0.0;
+    if (step) { alpha = alpha_of(t); }
+    tile_load(l, c, ox, oy, false, step, alpha, t);
+    if (step) {
+        // The new residual and answer for the tile's own cells; its
+        // largest residual.
+        var m = 0.0;
+        for (var k = t; k < T * T; k += WG) {
+            let q = own_cell(l, ox, oy, k);
+            if (q.x != 0u) {
+                F[l.b + q.z] = sb[q.y];
+                F[p.vdx + q.z] += alpha * F[p.vd + q.z];
+                m = max(m, abs(sb[q.y]));
+            }
+        }
+        ra[t] = 0.0;
+        rb[t] = 0.0;
+        rc[t] = m;
+        workgroupBarrier();
+        reduce3(t);
+        if (t == 0u) { F[p.pmax + wg.y * nw.x + wg.x] = rc[0]; }
+    }
     tile_sweeps(p.sweeps, false, p.omega, ox + oy, t);
     tile_store(l, l.x, ox, oy, t);
     // Residuals (in place of b), for the coarse cells' b.
@@ -310,15 +388,38 @@ fn k_down(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: ve
 }
 
 @compute @workgroup_size(16, 16)
-fn k_up(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>) {
+fn k_up(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     if (finished(t)) { return; }
     let l = fine_of_p();
     let c = coarse_of_p();
     let ox = i32(wg.x * T) - i32(H);
     let oy = i32(wg.y * T) - i32(H);
-    tile_load(l, c, ox, oy, true, t);
+    tile_load(l, c, ox, oy, true, false, 0.0, t);
     tile_sweeps(p.sweeps, true, p.omega, ox + oy, t);
     tile_store(l, p.y, ox, oy, t);
+    if (p.dots != 0u) {
+        var zr = 0.0;
+        var rz = 0.0;
+        for (var k = t; k < T * T; k += WG) {
+            let q = own_cell(l, ox, oy, k);
+            if (q.x != 0u) {
+                let z = sx[q.y];
+                let r = sb[q.y];
+                zr += z * (r - F[p.rold + q.z]);
+                rz += z * r;
+            }
+        }
+        ra[t] = zr;
+        rb[t] = rz;
+        rc[t] = 0.0;
+        workgroupBarrier();
+        reduce3(t);
+        if (t == 0u) {
+            let tile = wg.y * nw.x + wg.x;
+            F[p.pzr + tile] = ra[0];
+            F[p.rzb + tile] = rb[0];
+        }
+    }
 }
 
 // ---- The small grids: the rest of the V-cycle in one workgroup ----
@@ -476,7 +577,7 @@ fn k_tail(@builtin(local_invocation_index) t: u32) {
                 ax = a & 0xffffu;
                 ay = a >> 16u;
             }
-            tx[fso + i] += p.over * tx[so + at(c, ax, ay)];
+            tx[fso + i] += tx[so + at(c, ax, ay)];
         }
         workgroupBarrier();
         for (var s = 0u; s < p.tpost; s++) {
@@ -495,168 +596,69 @@ fn k_tail(@builtin(local_invocation_index) t: u32) {
     }
 }
 
-// ---- Conjugate gradients on the finest grid ----
+// ---- The direction ----
 
-var<workgroup> sh_a: array<f32, 256>;
-var<workgroup> sh_b: array<f32, 256>;
-var<workgroup> sh_c: array<f32, 256>;
-
-fn sum_a(t: u32) {
-    for (var st = WG / 2u; st > 0u; st >>= 1u) {
-        if (t < st) { sh_a[t] += sh_a[t + st]; }
-        workgroupBarrier();
-    }
-}
-
-// q = A·d (with the wrapped edges' couplings), and each workgroup's d·q.
+// β = z·(r − rold) / rold·zold (Polak–Ribière, ≥ 0; 0 the first time), from
+// the tiles' sums; the largest residual into the history (and done, if
+// within tol); then d = z + β·d, q = A·z + β·q (= A·d), and the
+// workgroup's d·q.
 @compute @workgroup_size(256)
-fn k_matvec(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>) {
+fn k_direction(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     if (finished(t)) { return; }
+    var zr = 0.0;
+    var rzo = 0.0;
+    var m = 0.0;
+    for (var k = t; k < p.ntl; k += WG) {
+        zr += F[p.pzr + k];
+        rzo += F[p.rza + k];
+        m = max(m, F[p.pmax + k]);
+    }
+    ra[t] = zr;
+    rb[t] = rzo;
+    rc[t] = m;
+    workgroupBarrier();
+    reduce3(t);
+    let first = p.first != 0u;
+    let beta = select(select(0.0, max(ra[0] / rb[0], 0.0), rb[0] > 0.0), 0.0, first);
+    if (t == 0u && wg.x == 0u && !first) {
+        let k = u32(F[p.scal + S_ITER]);
+        F[p.scal + S_HIST + k] = rc[0];
+        F[p.scal + S_ITER] = f32(k + 1u);
+        if (rc[0] <= F[p.scal + S_TOL]) { F[p.scal + S_DONE] = 1.0; }
+    }
+    workgroupBarrier();
     let i = g.x;
     let l = fine_of_p();
     var s = 0.0;
     if (i < p.n) {
-        var q = 0.0;
+        var az = 0.0;
         if (F[l.rest + i] >= 0.0) {
             let c = xy_of(l, i);
-            q = apply(l, c.x, c.y, i, p.vd);
+            az = apply(l, c.x, c.y, i, p.vz);
             if (p.wrap != 0u) {
-                if (c.x == 0u && l.w > 1u) { q -= F[p.sxo + c.y] * F[p.vd + at(l, l.w - 1u, c.y)]; }
-                if (c.x == l.w - 1u && l.w > 1u) { q -= F[p.sxo + c.y] * F[p.vd + at(l, 0u, c.y)]; }
-                if (c.y == 0u && l.h > 1u) { q -= F[p.syo + c.x] * F[p.vd + at(l, c.x, l.h - 1u)]; }
-                if (c.y == l.h - 1u && l.h > 1u) { q -= F[p.syo + c.x] * F[p.vd + at(l, c.x, 0u)]; }
+                if (c.x == 0u && l.w > 1u) { az -= F[p.sxo + c.y] * F[p.vz + at(l, l.w - 1u, c.y)]; }
+                if (c.x == l.w - 1u && l.w > 1u) { az -= F[p.sxo + c.y] * F[p.vz + at(l, 0u, c.y)]; }
+                if (c.y == 0u && l.h > 1u) { az -= F[p.syo + c.x] * F[p.vz + at(l, c.x, l.h - 1u)]; }
+                if (c.y == l.h - 1u && l.h > 1u) { az -= F[p.syo + c.x] * F[p.vz + at(l, c.x, 0u)]; }
             }
         }
-        F[p.vq + i] = q;
-        s = q * F[p.vd + i];
-    }
-    sh_a[t] = s;
-    workgroupBarrier();
-    sum_a(t);
-    if (t == 0u) { F[p.part + wg.x] = sh_a[0]; }
-}
-
-// α = r·z / d·q (0 if the iteration broke down).
-@compute @workgroup_size(256)
-fn k_fin_alpha(@builtin(local_invocation_index) t: u32) {
-    if (finished(t)) { return; }
-    var s = 0.0;
-    for (var k = t; k < p.nwg; k += WG) { s += F[p.part + k]; }
-    sh_a[t] = s;
-    workgroupBarrier();
-    sum_a(t);
-    if (t == 0u) {
-        let dq = sh_a[0];
-        let rz = F[p.scal + S_RZ];
-        F[p.scal + S_ALPHA] = select(0.0, rz / dq, dq > 0.0 && rz > 0.0);
-    }
-}
-
-// x += α·d, r −= α·q (the last r kept), and each workgroup's max |r|.
-@compute @workgroup_size(256)
-fn k_update(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>) {
-    if (finished(t)) { return; }
-    let i = g.x;
-    var m = 0.0;
-    if (i < p.n) {
-        let a = F[p.scal + S_ALPHA];
-        let r = F[p.vr + i];
-        F[p.vo + i] = r;
-        F[p.vdx + i] += a * F[p.vd + i];
-        let rn = r - a * F[p.vq + i];
-        F[p.vr + i] = rn;
-        m = abs(rn);
-    }
-    sh_a[t] = m;
-    workgroupBarrier();
-    for (var st = WG / 2u; st > 0u; st >>= 1u) {
-        if (t < st) { sh_a[t] = max(sh_a[t], sh_a[t + st]); }
-        workgroupBarrier();
-    }
-    if (t == 0u) { F[p.part + wg.x] = sh_a[0]; }
-}
-
-// Each workgroup's z·(r − r_last) and r·z.
-@compute @workgroup_size(256)
-fn k_dots(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>) {
-    if (finished(t)) { return; }
-    let i = g.x;
-    var a = 0.0;
-    var b = 0.0;
-    if (i < p.n) {
         let z = F[p.vz + i];
-        let r = F[p.vr + i];
-        a = z * (r - F[p.vo + i]);
-        b = z * r;
-    }
-    sh_a[t] = a;
-    sh_b[t] = b;
-    workgroupBarrier();
-    for (var st = WG / 2u; st > 0u; st >>= 1u) {
-        if (t < st) {
-            sh_a[t] += sh_a[t + st];
-            sh_b[t] += sh_b[t + st];
-        }
-        workgroupBarrier();
-    }
-    if (t == 0u) {
-        F[p.part + p.nwg + wg.x] = sh_a[0];
-        F[p.part + 2u * p.nwg + wg.x] = sh_b[0];
-    }
-}
-
-// β (Polak–Ribière, ≥ 0), the new r·z, and this iteration's max |r| into
-// the history. First: no last iteration (β = 0, the count from 0).
-@compute @workgroup_size(256)
-fn k_fin_beta(@builtin(local_invocation_index) t: u32) {
-    if (finished(t)) { return; }
-    var m = 0.0;
-    var a = 0.0;
-    var b = 0.0;
-    for (var k = t; k < p.nwg; k += WG) {
-        m = max(m, F[p.part + k]);
-        a += F[p.part + p.nwg + k];
-        b += F[p.part + 2u * p.nwg + k];
-    }
-    sh_a[t] = a;
-    sh_b[t] = b;
-    sh_c[t] = m;
-    workgroupBarrier();
-    for (var st = WG / 2u; st > 0u; st >>= 1u) {
-        if (t < st) {
-            sh_a[t] += sh_a[t + st];
-            sh_b[t] += sh_b[t + st];
-            sh_c[t] = max(sh_c[t], sh_c[t + st]);
-        }
-        workgroupBarrier();
-    }
-    if (t == 0u) {
-        if (p.first != 0u) {
-            F[p.scal + S_BETA] = 0.0;
-            F[p.scal + S_ITER] = 0.0;
+        var d = z;
+        var q = az;
+        if (first) {
+            F[p.vdx + i] = 0.0;
         } else {
-            let rz = F[p.scal + S_RZ];
-            F[p.scal + S_BETA] = select(0.0, max(sh_a[0] / rz, 0.0), rz > 0.0);
-            let k = u32(F[p.scal + S_ITER]);
-            F[p.scal + S_HIST + k] = sh_c[0];
-            F[p.scal + S_ITER] = f32(k + 1u);
-            if (sh_c[0] <= F[p.scal + S_TOL]) { F[p.scal + S_DONE] = 1.0; }
+            d += beta * F[p.vd + i];
+            q += beta * F[p.vq + i];
         }
-        F[p.scal + S_RZ] = sh_b[0];
+        F[p.vd + i] = d;
+        F[p.vq + i] = q;
+        s = d * q;
     }
-}
-
-// d = z + β·d (first: d = z, and the answer from 0).
-@compute @workgroup_size(256)
-fn k_direction(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_index) t: u32) {
-    if (finished(t)) { return; }
-    let i = g.x;
-    if (i >= p.n) { return; }
-    if (p.first != 0u) {
-        F[p.vd + i] = F[p.vz + i];
-        F[p.vdx + i] = 0.0;
-        F[p.vo + i] = 0.0;
-    } else {
-        F[p.vd + i] = F[p.vz + i] + F[p.scal + S_BETA] * F[p.vd + i];
-    }
+    ra[t] = s;
+    rb[t] = 0.0;
+    rc[t] = 0.0;
+    workgroupBarrier();
+    reduce3(t);
+    if (t == 0u) { F[p.pdq + wg.x] = ra[0]; }
 }
