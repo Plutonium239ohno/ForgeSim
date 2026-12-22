@@ -46,9 +46,6 @@ pub struct Coarse {
     pub tg: Vec<f32>,
     pub o2: Vec<f32>,
     pub soot: Vec<f32>,
-    /// Handing back, per coarse cell: [the share mixed, Σ 1/T of its world
-    /// cells once mixed, the temperature scale, oxygen and smoke shifts].
-    pub back: Vec<[f32; 5]>,
 }
 
 impl Coarse {
@@ -67,7 +64,6 @@ impl Coarse {
         self.n.resize(n, 0);
         self.grav.resize(n, [0.0; 2]);
         self.fan.resize(n, [0.0; 2]);
-        self.back.resize(n, [0.0; 5]);
         self.ax.resize((w + 1) * h, 0.0);
         self.ay.resize(w * (h + 1), 0.0);
     }
@@ -94,7 +90,11 @@ pub(super) fn gas_t(w: &World, cf: u8, i: usize, amb: f32, heat_on: bool) -> f32
 /// Gather the world's gas into the coarse grid (over the coarse spans
 /// `live`). `fcf`: the world cells' flags.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, amb: f32, heat_on: bool, wrap: bool, void: bool) {
+/// Also each coarse cell's change of velocity since the air last left it
+/// (the mean of its world cells' changes, `w.u − cu`, in coarse cells/s:
+/// a blast, a body stamped) into `dv`, for `sync`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[f32], cv: &[f32], dv: &mut [[f32; 4]], amb: f32, heat_on: bool, wrap: bool, void: bool) {
     let (fw, fh) = (w.w, w.h);
     let (cw, ch) = (c.w, c.h);
     let flows = |i: usize| fcf[i] & (F_OPEN | F_SEALED) == F_OPEN;
@@ -103,16 +103,30 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, amb: f
     {
         let map_ptr = SharedU32(c.map.as_mut_ptr());
         let Coarse { cf, n, phi, grav, fan, g, p, tg, o2, soot, .. } = c;
-        let rows: Vec<_> = cf.par_chunks_mut(cw).zip(n.par_chunks_mut(cw)).zip(phi.par_chunks_mut(cw)).zip(grav.par_chunks_mut(cw)).zip(fan.par_chunks_mut(cw)).zip(g.par_chunks_mut(cw)).zip(p.par_chunks_mut(cw)).zip(tg.par_chunks_mut(cw)).zip(o2.par_chunks_mut(cw)).zip(soot.par_chunks_mut(cw)).collect();
-        rows.into_par_iter().enumerate().for_each(|(cy, (((((((((cfr, nr), phr), grr), fnr), gr), pr), tr), or), sr))| {
+        let rows: Vec<_> = cf.par_chunks_mut(cw).zip(n.par_chunks_mut(cw)).zip(phi.par_chunks_mut(cw)).zip(grav.par_chunks_mut(cw)).zip(fan.par_chunks_mut(cw)).zip(g.par_chunks_mut(cw)).zip(p.par_chunks_mut(cw)).zip(tg.par_chunks_mut(cw)).zip(o2.par_chunks_mut(cw)).zip(soot.par_chunks_mut(cw)).zip(dv.par_chunks_mut(cw)).collect();
+        rows.into_par_iter().enumerate().for_each(|(cy, ((((((((((cfr, nr), phr), grr), fnr), gr), pr), tr), or), sr), dvr))| {
             let map = map_ptr;
             for &(x0, x1) in cspans_of(live, cy) {
                 for cx in x0..x1 {
-                    let cells: Vec<usize> = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dy)| (2 * cx + dx, 2 * cy + dy)).filter(|&(x, y)| x < fw && y < fh).map(|(x, y)| y * fw + x).collect();
-                    let open: Vec<usize> = cells.iter().copied().filter(|&i| flows(i)).collect();
-                    let mut keep = open.clone();
-                    if open.len() == 2 {
-                        let (a, b) = (open[0], open[1]);
+                    // (Fixed arrays: this runs for every coarse cell.)
+                    let (mut cells, mut nc) = ([0usize; 4], 0usize);
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (x, y) = (2 * cx + dx, 2 * cy + dy);
+                        if x < fw && y < fh {
+                            cells[nc] = y * fw + x;
+                            nc += 1;
+                        }
+                    }
+                    let cells = &cells[..nc];
+                    let (mut keep, mut nk) = ([0usize; 4], 0usize);
+                    for &i in cells {
+                        if flows(i) {
+                            keep[nk] = i;
+                            nk += 1;
+                        }
+                    }
+                    if nk == 2 {
+                        let (a, b) = (keep[0], keep[1]);
                         let diag = a % fw != b % fw && a / fw != b / fw;
                         if diag {
                             // Keep the one more open to the cells around.
@@ -124,10 +138,12 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, amb: f
                                     nx >= 0 && ny >= 0 && nx < fw as i64 && ny < fh as i64 && flows(ny as usize * fw + nx as usize)
                                 }).count()
                             };
-                            keep = if around(b) > around(a) { vec![b] } else { vec![a] };
+                            keep[0] = if around(b) > around(a) { b } else { a };
+                            nk = 1;
                         }
                     }
-                    for &i in &cells {
+                    let keep = &keep[..nk];
+                    for &i in cells {
                         // SAFETY: each world cell is in one coarse cell,
                         // written by its row's thread alone.
                         unsafe { *map.0.add(i) = NONE };
@@ -135,8 +151,11 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, amb: f
                     let ci = cy * cw + cx;
                     let (mut gs, mut hs, mut os, mut ss) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                     let (mut powder, mut fanv, mut fans, mut turbine) = (0usize, [0.0f32; 2], false, false);
-                    for &i in &keep {
+                    let (mut du, mut dvv) = (0.0f32, 0.0f32);
+                    for &i in keep {
                         unsafe { *map.0.add(i) = ci as u32 };
+                        du += w.u[i] - cu[i];
+                        dvv += w.v[i] - cv[i];
                         let f = fcf[i];
                         let gi = w.gd[i].max(0.0);
                         let t = gas_t(w, f, i, amb, heat_on);
@@ -159,6 +178,7 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, amb: f
                     }
                     let k = keep.len();
                     nr[cx] = k as u8;
+                    dvr[cx] = if k > 0 { [0.5 * du / k as f32, 0.5 * dvv / k as f32, 0.0, 0.0] } else { [0.0; 4] };
                     if k == 0 {
                         cfr[cx] = 0;
                         phr[cx] = 0.0;
@@ -246,68 +266,176 @@ struct SharedU32(*mut u32);
 unsafe impl Send for SharedU32 {}
 unsafe impl Sync for SharedU32 {}
 
-/// Work out, per coarse cell, how its new gas (g, p, o2, soot: the coarse
-/// grid's, after the step) goes back to its world cells (into `back`):
-/// their temperatures mixed toward the cell's mean as far as the flow
-/// crossed it, then scaled so the cell's heat is its new heat, their gas
-/// shared so they all have its pressure.
+/// The world's per-cell arrays the hand-back writes (taken out of the
+/// world while it does: rows written by one thread each).
+pub(super) struct Out {
+    pub gd: Vec<f32>,
+    pub gt: Vec<f32>,
+    pub t: Vec<f32>,
+    pub pr: Vec<f32>,
+    pub soot: Vec<f32>,
+    pub u: Vec<f32>,
+    pub v: Vec<f32>,
+    pub power: Vec<f32>,
+    /// Oxygen shares as left (for diffusion after), and the velocities
+    /// again (for `sync` next step).
+    pub o2: Vec<f32>,
+    pub cu: Vec<f32>,
+    pub cv: Vec<f32>,
+}
+
+#[derive(Clone, Copy)]
+struct P(*mut f32);
+unsafe impl Send for P {}
+unsafe impl Sync for P {}
+impl P {
+    /// SAFETY: i in bounds, and written by this thread alone.
+    #[inline]
+    unsafe fn put(self, i: usize, v: f32) {
+        unsafe { *self.0.add(i) = v }
+    }
+    #[inline]
+    unsafe fn get(self, i: usize) -> f32 {
+        unsafe { *self.0.add(i) }
+    }
+}
+
+/// Settings for the hand-back.
+pub(super) struct Back {
+    pub amb: f32,
+    pub heat_on: bool,
+    pub dt: f32,
+    /// Fastest the gas may go (world cells/s).
+    pub vmax: f32,
+    /// Smoke's thinning this step; a cell's gas's kinetic energy per
+    /// (cell/s)², and heat capacity per cell's worth.
+    pub decay: f32,
+    pub ke: f32,
+    pub cg_unit: f32,
+}
+
+/// Each air cell's new gas (`out`: gas, heat, oxygen and smoke shares,
+/// per world cell's room) handed back to its world cells: their
+/// temperatures mixed toward the cell's mean as far as the flow crossed it
+/// this step, then scaled so its heat is its new heat; their gas shared so
+/// they all have its pressure; oxygen and smoke shifted to keep their
+/// amounts. Vapour's new gas mixes into its matter by heat capacity. Each
+/// world cell's velocity from its air cell's faces, as far across it as
+/// it sits. (Over the air grid's spans `live`; world cells closed are
+/// still, those not in an air cell left as they are.)
 #[allow(clippy::too_many_arguments)]
-pub(super) fn plan_back(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, ng: &[f32], np: &[f32], no: &[f32], ns: &[f32], fu: &[f32], fv: &[f32], amb: f32, heat_on: bool, dt: f32) {
+pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[[f32; 4]], fu: &[f32], fv: &[f32], o: &mut Out, k: &Back) {
     let (fw, fh, cw) = (w.w, w.h, c.w);
-    let Coarse { map, n, g, p, o2, soot, back, .. } = c;
-    let (map, n, g, p, o2, soot) = (&*map, &*n, &*g, &*p, &*o2, &*soot);
-    back.par_chunks_mut(cw).enumerate().for_each(|(cy, br)| {
+    let ps = [P(o.gd.as_mut_ptr()), P(o.gt.as_mut_ptr()), P(o.t.as_mut_ptr()), P(o.pr.as_mut_ptr()), P(o.soot.as_mut_ptr()), P(o.u.as_mut_ptr()), P(o.v.as_mut_ptr()), P(o.power.as_mut_ptr()), P(o.o2.as_mut_ptr()), P(o.cu.as_mut_ptr()), P(o.cv.as_mut_ptr())];
+    let amb = k.amb;
+    (0..c.h).into_par_iter().for_each(|cy| {
+        let [gd, gt, tt, pr, soot, uu, vv, pw, o2, cu, cv] = ps;
         for &(x0, x1) in cspans_of(live, cy) {
             for cx in x0..x1 {
                 let ci = cy * cw + cx;
-                if n[ci] == 0 {
-                    continue;
+                // Its world cells: index, and whether taken into it.
+                let mut cells = [(usize::MAX, false); 4];
+                for (q, cell) in cells.iter_mut().enumerate() {
+                    let (x, y) = (2 * cx + (q & 1), 2 * cy + (q >> 1));
+                    if x < fw && y < fh {
+                        let i = y * fw + x;
+                        *cell = (i, c.map[i] == ci as u32);
+                    }
                 }
-                // Across the cell this step (its cells: 1 to cross it).
-                let u = 0.5 * (fu[xf(cw, cx, cy)].abs() + fu[xf(cw, cx + 1, cy)].abs());
-                let v = 0.5 * (fv[yf(cw, cx, cy)].abs() + fv[yf(cw, cx, cy + 1)].abs());
-                let mix = ((u + v) * dt).min(1.0);
-                let t_mean = if g[ci] > 1e-9 { p[ci] / g[ci] * amb } else { amb };
-                let (o_mean, s_mean) = (o2[ci], soot[ci]);
-                let (mut inv, mut cnt) = (0.0f32, 0.0f32);
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let (x, y) = (2 * cx + dx, 2 * cy + dy);
-                    if x >= fw || y >= fh {
-                        continue;
+                let kn = c.n[ci] as usize;
+                // The plan: mixed temperatures, the scale, the shifts.
+                let mut tm = [0.0f32; 4];
+                let (mut mix, mut inv, mut scale, mut gn) = (0.0f32, 0.0f32, 1.0f32, 0.0f32);
+                let (mut o_shift, mut s_shift) = (0.0f32, 0.0f32);
+                if kn > 0 {
+                    let u = 0.5 * (fu[xf(cw, cx, cy)].abs() + fu[xf(cw, cx + 1, cy)].abs());
+                    let v = 0.5 * (fv[yf(cw, cx, cy)].abs() + fv[yf(cw, cx, cy + 1)].abs());
+                    mix = ((u + v) * k.dt).min(1.0);
+                    let t_mean = c.tg[ci] * amb;
+                    let mut cnt = 0.0f32;
+                    for q in 0..4 {
+                        let (i, mine) = cells[q];
+                        if !mine {
+                            continue;
+                        }
+                        // SAFETY (all reads here): cells of this air cell,
+                        // which this thread alone touches.
+                        let t0 = unsafe { if fcf[i] & F_VAPOUR != 0 { tt.get(i) } else if k.heat_on { gt.get(i) } else { amb } }.max(1.0);
+                        tm[q] = (t0 + mix * (t_mean - t0)).max(1.0);
+                        inv += 1.0 / tm[q];
+                        cnt += 1.0;
                     }
-                    let i = y * fw + x;
-                    if map[i] != ci as u32 {
-                        continue;
+                    gn = (out[ci][0] * kn as f32).max(1e-6);
+                    let hn = (out[ci][1] * kn as f32).max(0.0);
+                    if k.heat_on {
+                        scale = hn * amb * inv / (gn * cnt.max(1.0));
                     }
-                    let t = gas_t(w, fcf[i], i, amb, heat_on);
-                    let tm = t + mix * (t_mean - t);
-                    inv += 1.0 / tm.max(1.0);
-                    cnt += 1.0;
+                    let (mut om, mut sm) = (0.0f32, 0.0f32);
+                    for q in 0..4 {
+                        let (i, mine) = cells[q];
+                        if !mine {
+                            continue;
+                        }
+                        let gi = gn / (tm[q] * inv);
+                        let (o0, s0) = unsafe { (w.o2[i], soot.get(i)) };
+                        om += gi * (o0 + mix * (c.o2[ci] - o0));
+                        sm += gi * (s0 + mix * (c.soot[ci] - s0));
+                    }
+                    o_shift = out[ci][2] - om / gn;
+                    s_shift = out[ci][3] - sm / gn;
                 }
-                let kf = n[ci] as f32;
-                let gn = (ng[ci] * kf).max(1e-6);
-                let hn = (np[ci] * kf).max(0.0);
-                // Temperatures scaled by `scale` (so Σ g·T/amb = hn with
-                // g ∝ 1/T: each cell gets gn/(T·Σ 1/T)).
-                let scale = if heat_on { hn * amb * inv / (gn * cnt.max(1.0)) } else { 1.0 };
-                // The oxygen and smoke shifts (to keep their amounts).
-                let (mut om, mut sm) = (0.0f32, 0.0f32);
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let (x, y) = (2 * cx + dx, 2 * cy + dy);
-                    if x >= fw || y >= fh {
+                for q in 0..4 {
+                    let (i, mine) = cells[q];
+                    if i == usize::MAX {
                         continue;
                     }
-                    let i = y * fw + x;
-                    if map[i] != ci as u32 {
-                        continue;
+                    let cfi = fcf[i];
+                    unsafe {
+                        if cfi & F_OPEN == 0 {
+                            uu.put(i, 0.0);
+                            vv.put(i, 0.0);
+                        }
+                        o2.put(i, w.o2[i]);
+                        if mine {
+                            let g = gn / (tm[q] * inv);
+                            let mut t = (scale * tm[q]).clamp(1.0, T_MAX);
+                            if cfi & F_VAPOUR != 0 {
+                                let cap = w.cap(i);
+                                let t0 = tt.get(i);
+                                t = ((cap * t0 + k.cg_unit * g * t) / (cap + k.cg_unit * g).max(1e-9)).clamp(1.0, T_MAX);
+                                tt.put(i, t);
+                                gt.put(i, t);
+                            } else {
+                                if !k.heat_on {
+                                    t = amb;
+                                }
+                                gt.put(i, t);
+                                if w.mat[i] == crate::mat::EMPTY {
+                                    tt.put(i, t);
+                                }
+                            }
+                            gd.put(i, g);
+                            pr.put(i, (g * t / amb).clamp(P_MIN, P_MAX));
+                            let (o0, s0) = (w.o2[i], soot.get(i));
+                            o2.put(i, (o0 + mix * (c.o2[ci] - o0) + o_shift).clamp(0.0, 1.0));
+                            soot.put(i, (s0 + mix * (c.soot[ci] - s0) + s_shift).clamp(0.0, 1.0) * k.decay);
+                            let fx = if q & 1 == 0 { 0.25 } else { 0.75 };
+                            let fy = if q >> 1 == 0 { 0.25 } else { 0.75 };
+                            let uc = (2.0 * (fu[xf(cw, cx, cy)] * (1.0 - fx) + fu[xf(cw, cx + 1, cy)] * fx)).clamp(-k.vmax, k.vmax);
+                            let vc = (2.0 * (fv[yf(cw, cx, cy)] * (1.0 - fy) + fv[yf(cw, cx, cy + 1)] * fy)).clamp(-k.vmax, k.vmax);
+                            uu.put(i, uc);
+                            vv.put(i, vc);
+                            if cfi & F_TURBINE != 0 {
+                                // What the turbine took out of the flow.
+                                let kk = 1.0 - TURBINE_DRAG;
+                                let got = k.ke * (uc * uc + vc * vc) / (kk * kk) * (1.0 - kk * kk) / k.dt;
+                                pw.put(i, pw.get(i) * 0.9 + got * 0.1);
+                            }
+                        }
+                        cu.put(i, uu.get(i));
+                        cv.put(i, vv.get(i));
                     }
-                    let t = gas_t(w, fcf[i], i, amb, heat_on);
-                    let tm = (t + mix * (t_mean - t)).max(1.0);
-                    let gi = gn / (tm * inv);
-                    om += gi * (w.o2[i] + mix * (o_mean - w.o2[i]));
-                    sm += gi * (w.soot[i] + mix * (s_mean - w.soot[i]));
                 }
-                br[cx] = [mix, inv, scale, no[ci] - om / gn, ns[ci] - sm / gn];
             }
         }
     });

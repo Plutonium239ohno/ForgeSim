@@ -22,6 +22,9 @@
 //! moves a hundred cells in one), with the warming or cooling of gas
 //! squeezed or let expand. Sound is slowed (a setting), but kept well
 //! above the flow's speeds: the gas is stiff, as air is.
+//!
+//! With a GPU, the work on the air grid — all between the gathering and
+//! the handing back — is done there (see `gpu`), the same way.
 
 use crate::devices::DIRS;
 use crate::mat::{self, Kind, DX, FAN, TURBINE, VOL};
@@ -208,6 +211,8 @@ pub struct Bufs {
     cv: Vec<f32>,
     /// The pressure solve (its finest grid's x: the pressure).
     mg: crate::airmg::Mg,
+    /// The step's work on the air grid on the GPU, if there is one.
+    gpu: gpu::Slot,
 }
 
 impl Bufs {
@@ -523,6 +528,8 @@ macro_rules! rows_mut {
 
 mod coarse;
 mod flow;
+mod gpu;
+pub(crate) use gpu::{KERNELS as GPU_KERNELS, header as gpu_header};
 use flow::{Ctx, Push, xf, yf};
 
 /// The awake tiles and the asleep ones bordering them, together, per row
@@ -547,39 +554,11 @@ fn merge_spans(a: &Spans, b: &Spans) -> Spans {
 
 /// Changes to the world cells' velocities since the air last set them (a
 /// blast, a body stamped, a region pasted) passed on to the air grid's
-/// faces: each air cell's mean change, half to each of its faces. (The
-/// first time: the faces from the cells.) `live`: the air grid's spans.
-fn sync(w: &World, b: &mut Bufs, live: &Spans) {
-    let (fw, fh, n) = (w.w, w.h, w.mat.len());
-    let first = b.cu.len() != n || b.cv.len() != n;
-    if first {
-        b.cu = vec![0.0; n];
-        b.cv = vec![0.0; n];
-    }
-    let co = &b.co;
-    let (wd, h) = (co.w, co.h);
-    // Each air cell's (mean) change, in its cells/s, into `out`.
-    {
-        let (cu, cv, map) = (&b.cu, &b.cv, &co.map);
-        b.out.par_chunks_mut(wd).enumerate().for_each(|(cy, orow)| {
-            for &(x0, x1) in cspans_of(live, cy) {
-                for cx in x0..x1 {
-                    let ci = (cy * wd + cx) as u32;
-                    let (mut du, mut dv, mut k) = (0.0f32, 0.0f32, 0.0f32);
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        let (x, y) = (2 * cx + dx, 2 * cy + dy);
-                        if x < fw && y < fh && map[y * fw + x] == ci {
-                            let i = y * fw + x;
-                            du += w.u[i] - cu[i];
-                            dv += w.v[i] - cv[i];
-                            k += 1.0;
-                        }
-                    }
-                    orow[cx] = if k > 0.0 { [0.5 * du / k, 0.5 * dv / k, 0.0, 0.0] } else { [0.0; 4] };
-                }
-            }
-        });
-    }
+/// faces: each air cell's mean change (from `coarse::gather`, in b.out),
+/// half to each of its faces. (The first time: the faces from the cells.)
+/// `live`: the air grid's spans.
+fn sync(b: &mut Bufs, live: &Spans, first: bool) {
+    let (wd, h) = (b.co.w, b.co.h);
     let out = &b.out;
     if first {
         for y in 0..h {
@@ -660,8 +639,15 @@ pub fn step(w: &mut World, dt: f32) {
     let (snd, vmax) = (0.5 * snd, 0.5 * vmax_f);
 
     // ---- The state at the start, gathered into the air grid ----
-    coarse::gather(w, &b.cf, &clive, &mut b.co, amb, heat_on, wrap, void);
-    sync(w, &mut b, &clive);
+    // (The first time, or at a new size: every velocity new to the air.)
+    let n = w.mat.len();
+    let first = b.cu.len() != n || b.cv.len() != n;
+    if first {
+        b.cu = vec![0.0; n];
+        b.cv = vec![0.0; n];
+    }
+    coarse::gather(w, &b.cf, &clive, &mut b.co, &b.cu, &b.cv, &mut b.out, amb, heat_on, wrap, void);
+    sync(&mut b, &clive, first);
     lap(0, &mut clock);
 
     let tw = fw.div_ceil(TILE);
@@ -674,7 +660,7 @@ pub fn step(w: &mut World, dt: f32) {
         heat_on,
         vmax,
     };
-    let Bufs { cf: fcf, nt, co, cn, out, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, cu, cv, mg } = &mut b;
+    let Bufs { cf: fcf, nt, co, cn, out, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, cu, cv, mg, gpu: gslot } = &mut b;
     let c = Ctx {
         w: width,
         h,
@@ -696,6 +682,32 @@ pub fn step(w: &mut World, dt: f32) {
         fan: &co.fan,
     };
 
+    // ---- On the GPU, if there is one: all of what follows to the hand-back ----
+    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST));
+    let on_gpu = {
+        // The tiles: awake (1), worked on (2).
+        let (tw_, th_) = (fw.div_ceil(TILE), fh.div_ceil(TILE));
+        let mut tiles = vec![0u32; tw_ * th_];
+        for (ty, row) in live.iter().enumerate() {
+            for &(x0, x1) in row {
+                for tx in x0 / TILE..x1.div_ceil(TILE) {
+                    tiles[ty * tw_ + tx] |= 2;
+                }
+            }
+        }
+        for (t, &aw) in w.air_awake.iter().enumerate() {
+            if aw {
+                tiles[t] |= 1;
+            }
+        }
+        let s = gpu::Step { tiles: &tiles, dt, push: &k, wrap, void, a0: dt * dt * snd * snd, kd: dt * snd * snd / GAMMA, o2_amb: gas.o2, most };
+        gpu::run(gslot, co, fu, fv, out, &s, heat_on)
+    };
+    if let Some((iters, passes)) = on_gpu {
+        COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
+        COUNTS[1].fetch_add(passes as u64, std::sync::atomic::Ordering::Relaxed);
+        lap(3, &mut clock);
+    } else {
     // ---- The flow carried along and pushed; what each face carries ----
     flow::predict(&c, &clive, fu, fv, nfu, nfv, bu, bv, &k);
     flow::prep_faces(&c, &clive, nfu, nfv, bu, bv, qx, qy, dt * dt * snd * snd, dt);
@@ -705,7 +717,6 @@ pub fn step(w: &mut World, dt: f32) {
     flow::assemble(&c, &clive, nfu, nfv, qx, qy, &mut mg.levels[0], dt);
     lap(2, &mut clock);
     let active: Vec<bool> = spans.iter().zip(&edge).map(|(r, e)| !r.is_empty() || !e.is_empty()).collect();
-    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST));
     let (iters, _) = mg.pcg(&active, CT, most, SOLVE_TOL);
     COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
     lap(3, &mut clock);
@@ -737,112 +748,24 @@ pub fn step(w: &mut World, dt: f32) {
             }
         });
     }
-    // How it goes back to the world's cells.
-    {
-        let o: &[[f32; 4]] = out;
-        let col = |k: usize| -> Vec<f32> { o.iter().map(|q| q[k]).collect() };
-        let (ng, np, no, ns) = (col(0), col(1), col(2), col(3));
-        coarse::plan_back(w, fcf, &clive, co, &ng, &np, &no, &ns, fu, fv, amb, heat_on, dt);
     }
+    // Back to the world's cells.
     {
-        // Kinetic energy of one cell's gas per (cell/s)² of speed.
-        let ke = 0.5 * gas.rho * VOL * w.gas_factor() * DX * DX;
-        let cg_unit = w.gas_capacity();
-        // Smoke thins out as it mixes into the air.
-        let decay = 1.0 - 0.12 * dt;
-        let mut gd = std::mem::take(&mut w.gd);
-        let mut gt = std::mem::take(&mut w.gt);
-        let mut tt = std::mem::take(&mut w.t);
-        let mut pr = std::mem::take(&mut w.pr);
-        let mut soot = std::mem::take(&mut w.soot);
-        let mut u = std::mem::take(&mut w.u);
-        let mut v = std::mem::take(&mut w.v);
-        let mut pw = std::mem::take(&mut w.power);
-        let wr: &World = w;
-        let (fu, fv, out, co, fcf) = (&*fu, &*fv, &*out, &*co, &*fcf);
-        rows_mut!(fw, [gd, gt, tt, pr, soot, u, v, pw, nt], |y, (gdr, gtr, ttr, prr, sr, ur, vr, pwr, otr)| {
-            for &(x0, x1) in spans_of(&live, y) {
-                for x in x0..x1 {
-                    let i = y * fw + x;
-                    otr[x] = wr.o2[i];
-                    let cfi = fcf[i];
-                    if cfi & F_OPEN == 0 {
-                        ur[x] = 0.0;
-                        vr[x] = 0.0;
-                        continue;
-                    }
-                    let m = co.map[i];
-                    if m == coarse::NONE {
-                        continue;
-                    }
-                    let ci = m as usize;
-                    let [mix, inv, scale, o_shift, s_shift] = co.back[ci];
-                    let kf = co.n[ci] as f32;
-                    let gn = (out[ci][0] * kf).max(1e-6);
-                    let t_mean = co.tg[ci] * amb;
-                    // (As `coarse::gas_t`: w.t and w.gt are out, as rows.)
-                    let t0 = if cfi & F_VAPOUR != 0 { ttr[x] } else if heat_on { gtr[x] } else { amb }.max(1.0);
-                    let tm = (t0 + mix * (t_mean - t0)).max(1.0);
-                    let g = gn / (tm * inv);
-                    let vapour = cfi & F_VAPOUR != 0;
-                    let mut t = (scale * tm).clamp(1.0, T_MAX);
-                    if vapour {
-                        // The gas that comes in (or the warming of a
-                        // squeeze) mixes into the vapour's own matter, by
-                        // heat capacity.
-                        let cap = wr.cap(i);
-                        let t0 = ttr[x];
-                        t = ((cap * t0 + cg_unit * g * t) / (cap + cg_unit * g).max(1e-9)).clamp(1.0, T_MAX);
-                        ttr[x] = t;
-                        gtr[x] = t;
-                    } else {
-                        if !heat_on {
-                            t = amb;
-                        }
-                        gtr[x] = t;
-                        if wr.mat[i] == mat::EMPTY {
-                            ttr[x] = t;
-                        }
-                    }
-                    gdr[x] = g;
-                    prr[x] = (g * t / amb).clamp(P_MIN, P_MAX);
-                    let (o0, s0) = (wr.o2[i], sr[x]);
-                    let (cy, cx) = (ci / width, ci % width);
-                    otr[x] = (o0 + mix * (co.o2[ci] - o0) + o_shift).clamp(0.0, 1.0);
-                    sr[x] = (s0 + mix * (co.soot[ci] - s0) + s_shift).clamp(0.0, 1.0) * decay;
-                    // The cell's velocity: from its air cell's faces, as
-                    // far across it as it sits (in its own cells/s).
-                    let fx = if x % 2 == 0 { 0.25 } else { 0.75 };
-                    let fy = if y % 2 == 0 { 0.25 } else { 0.75 };
-                    let uc = 2.0 * (fu[xf(width, cx, cy)] * (1.0 - fx) + fu[xf(width, cx + 1, cy)] * fx);
-                    let vc = 2.0 * (fv[yf(width, cx, cy)] * (1.0 - fy) + fv[yf(width, cx, cy + 1)] * fy);
-                    let (uc, vc) = (uc.clamp(-vmax_f, vmax_f), vc.clamp(-vmax_f, vmax_f));
-                    ur[x] = uc;
-                    vr[x] = vc;
-                    if cfi & F_TURBINE != 0 {
-                        // What the turbine took out of the flow.
-                        let kk = 1.0 - TURBINE_DRAG;
-                        let got = ke * (uc * uc + vc * vc) / (kk * kk) * (1.0 - kk * kk) / dt;
-                        pwr[x] = pwr[x] * 0.9 + got * 0.1;
-                    }
-                }
-            }
-        });
-        // The velocities as left, for `sync` next step.
-        cu.par_chunks_mut(fw).zip(cv.par_chunks_mut(fw)).enumerate().for_each(|(y, (cur, cvr))| {
-            for &(x0, x1) in spans_of(&live, y) {
-                cur[x0..x1].copy_from_slice(&u[y * fw + x0..y * fw + x1]);
-                cvr[x0..x1].copy_from_slice(&v[y * fw + x0..y * fw + x1]);
-            }
-        });
-        w.gd = gd;
-        w.gt = gt;
-        w.t = tt;
-        w.pr = pr;
-        w.soot = soot;
-        w.u = u;
-        w.v = v;
-        w.power = pw;
+        let take = |v: &mut Vec<f32>| std::mem::take(v);
+        let mut o = coarse::Out { gd: take(&mut w.gd), gt: take(&mut w.gt), t: take(&mut w.t), pr: take(&mut w.pr), soot: take(&mut w.soot), u: take(&mut w.u), v: take(&mut w.v), power: take(&mut w.power), o2: take(nt), cu: take(cu), cv: take(cv) };
+        let k = coarse::Back { amb, heat_on, dt, vmax: vmax_f, decay: 1.0 - 0.12 * dt, ke: 0.5 * gas.rho * VOL * w.gas_factor() * DX * DX, cg_unit: w.gas_capacity() };
+        coarse::hand_back(w, fcf, &clive, co, out, fu, fv, &mut o, &k);
+        w.gd = o.gd;
+        w.gt = o.gt;
+        w.t = o.t;
+        w.pr = o.pr;
+        w.soot = o.soot;
+        w.u = o.u;
+        w.v = o.v;
+        w.power = o.power;
+        *nt = o.o2;
+        *cu = o.cu;
+        *cv = o.cv;
     }
     // The flow kept for next step: no faster than the gas may go (the
     // step itself carried what the solve said, to keep to it).

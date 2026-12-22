@@ -623,3 +623,51 @@ fn a_shut_box_keeps_its_gas() {
     assert!(hottest > 400.0, "the heater warmed the air: {hottest:.0} K");
     assert!((g1 / g0 - 1.0).abs() < 1e-4, "gas kept: {g0:.3} then {g1:.3}");
 }
+
+/// The air step on the GPU (if there is one) does what it does on the CPU:
+/// from the same state, a step each way leaves the gas within the pressure
+/// solve's tolerance, and the flows close; over a stretch of steps, gas and
+/// heat stay where the CPU has them (but in the engine, whose firing
+/// drifts apart either way after a while, as chaos does). Scenes with fans
+/// and heat, and with wrapped edges.
+#[test]
+fn air_on_the_gpu_matches_the_cpu() {
+    if !forge_sim::airgpu::available() {
+        eprintln!("no GPU: skipped");
+        return;
+    }
+    for (scene, edges, chaotic) in [(8usize, Edges::Solid, true), (1, Edges::Wrap, false), (6, Edges::Void, false), (3, Edges::Solid, false)] {
+        let make = || {
+            let mut w = world(300, 170, |s| s.edges = edges);
+            forge_sim::scenes::load(&mut w, scene);
+            w.settings.edges = edges;
+            forge_sim::airmg::with_cpu_only(true, || run(&mut w, 40));
+            w
+        };
+        let (mut a, mut b) = (make(), make());
+        forge_sim::airmg::with_cpu_only(true, || a.step(1.0 / 60.0));
+        forge_sim::airmg::with_cpu_only(false, || b.step(1.0 / 60.0));
+        let (mut dp, mut du, mut umax) = (0f32, 0f64, 0f64);
+        for i in 0..a.mat.len() {
+            if a.gd[i] > 0.0 {
+                dp = dp.max((a.pr[i] - b.pr[i]).abs());
+            }
+            du += (a.u[i] - b.u[i]).abs() as f64 + (a.v[i] - b.v[i]).abs() as f64;
+            umax += a.u[i].abs() as f64 + a.v[i].abs() as f64;
+        }
+        assert!(dp < 0.05, "scene {scene} {edges:?}: pressures {dp} apart");
+        assert!(du < 0.02 * umax.max(1.0), "scene {scene} {edges:?}: flows {:.3}% apart", 100.0 * du / umax);
+        if chaotic {
+            continue;
+        }
+        // A stretch on each.
+        forge_sim::airmg::with_cpu_only(true, || run(&mut a, 60));
+        forge_sim::airmg::with_cpu_only(false, || run(&mut b, 60));
+        let sum = |w: &World, f: &dyn Fn(usize) -> f64| (0..w.mat.len()).map(f).sum::<f64>();
+        let (ga, gb) = (sum(&a, &|i| a.gd[i].max(0.0) as f64), sum(&b, &|i| b.gd[i].max(0.0) as f64));
+        let (ha, hb) = (sum(&a, &|i| (a.gd[i].max(0.0) * a.gt[i]) as f64), sum(&b, &|i| (b.gd[i].max(0.0) * b.gt[i]) as f64));
+        assert!(b.gd.iter().chain(&b.gt).chain(&b.u).chain(&b.pr).all(|v| v.is_finite()), "scene {scene} {edges:?}: not finite on the GPU");
+        assert!((ga - gb).abs() < 1e-3 * ga, "scene {scene} {edges:?}: gas {ga} vs {gb}");
+        assert!((ha - hb).abs() < 2e-3 * ha, "scene {scene} {edges:?}: heat {ha} vs {hb}");
+    }
+}
