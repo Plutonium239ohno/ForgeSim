@@ -58,6 +58,9 @@ struct P {
     // The grids the tail does (tail..nlev, in LV), its sweeps before and
     // after, and on the coarsest (and their over-relaxation).
     tail: u32, nlev: u32, tpre: u32, tpost: u32, csweeps: u32, comega: f32,
+    // The start (`k_start`): the first guess, the right-hand side, where
+    // the first residual goes, and its largest by workgroups.
+    xg: u32, b0: u32, r0: u32, pm0: u32,
 };
 
 @group(0) @binding(0) var<uniform> p: P;
@@ -608,23 +611,30 @@ fn k_direction(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invoc
     var zr = 0.0;
     var rzo = 0.0;
     var m = 0.0;
+    let first = p.first != 0u;
     for (var k = t; k < p.ntl; k += WG) {
         zr += F[p.pzr + k];
         rzo += F[p.rza + k];
-        m = max(m, F[p.pmax + k]);
     }
+    // (The largest residual: the step's, or at the start the first's.)
+    let mn = select(p.ntl, p.nwg, first);
+    let mo = select(p.pmax, p.pm0, first);
+    for (var k = t; k < mn; k += WG) { m = max(m, F[mo + k]); }
     ra[t] = zr;
     rb[t] = rzo;
     rc[t] = m;
     workgroupBarrier();
     reduce3(t);
-    let first = p.first != 0u;
     let beta = select(select(0.0, max(ra[0] / rb[0], 0.0), rb[0] > 0.0), 0.0, first);
-    if (t == 0u && wg.x == 0u && !first) {
-        let k = u32(F[p.scal + S_ITER]);
-        F[p.scal + S_HIST + k] = rc[0];
-        F[p.scal + S_ITER] = f32(k + 1u);
-        if (rc[0] <= F[p.scal + S_TOL]) { F[p.scal + S_DONE] = 1.0; }
+    if (t == 0u && wg.x == 0u) {
+        if (first) {
+            if (rc[0] <= F[p.scal + S_TOL]) { F[p.scal + S_DONE] = 1.0; }
+        } else {
+            let k = u32(F[p.scal + S_ITER]);
+            F[p.scal + S_HIST + k] = rc[0];
+            F[p.scal + S_ITER] = f32(k + 1u);
+            if (rc[0] <= F[p.scal + S_TOL]) { F[p.scal + S_DONE] = 1.0; }
+        }
     }
     workgroupBarrier();
     let i = g.x;
@@ -661,4 +671,39 @@ fn k_direction(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invoc
     workgroupBarrier();
     reduce3(t);
     if (t == 0u) { F[p.pdq + wg.x] = ra[0]; }
+}
+
+// ---- The start ----
+
+// The first residual, b − A·x (x the first guess, at p.xg; wrapped edges'
+// couplings too), into p.r0, and its largest by workgroups; the answer's
+// change dx from 0.
+@compute @workgroup_size(256)
+fn k_start(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>) {
+    let i = g.x;
+    let l = fine_of_p();
+    var m = 0.0;
+    if (i < p.n) {
+        var r = 0.0;
+        if (F[l.rest + i] >= 0.0) {
+            let c = xy_of(l, i);
+            var ax = apply(l, c.x, c.y, i, p.xg);
+            if (p.wrap != 0u) {
+                if (c.x == 0u && l.w > 1u) { ax -= F[p.sxo + c.y] * F[p.xg + at(l, l.w - 1u, c.y)]; }
+                if (c.x == l.w - 1u && l.w > 1u) { ax -= F[p.sxo + c.y] * F[p.xg + at(l, 0u, c.y)]; }
+                if (c.y == 0u && l.h > 1u) { ax -= F[p.syo + c.x] * F[p.xg + at(l, c.x, l.h - 1u)]; }
+                if (c.y == l.h - 1u && l.h > 1u) { ax -= F[p.syo + c.x] * F[p.xg + at(l, c.x, 0u)]; }
+            }
+            r = F[p.b0 + i] - ax;
+        }
+        F[p.r0 + i] = r;
+        F[p.vdx + i] = 0.0;
+        m = abs(r);
+    }
+    ra[t] = 0.0;
+    rb[t] = 0.0;
+    rc[t] = m;
+    workgroupBarrier();
+    reduce3(t);
+    if (t == 0u) { F[p.pm0 + wg.x] = rc[0]; }
 }

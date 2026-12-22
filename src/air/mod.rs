@@ -22,6 +22,9 @@
 //! moves a hundred cells in one), with the warming or cooling of gas
 //! squeezed or let expand. Sound is slowed (a setting), but kept well
 //! above the flow's speeds: the gas is stiff, as air is.
+//!
+//! With a GPU, the work on the air grid — all between the gathering and
+//! the handing back — is done there (see `gpu`), the same way.
 
 use crate::devices::DIRS;
 use crate::mat::{self, Kind, DX, FAN, TURBINE, VOL};
@@ -208,6 +211,8 @@ pub struct Bufs {
     cv: Vec<f32>,
     /// The pressure solve (its finest grid's x: the pressure).
     mg: crate::airmg::Mg,
+    /// The step's work on the air grid on the GPU, if there is one.
+    gpu: gpu::Slot,
 }
 
 impl Bufs {
@@ -523,6 +528,8 @@ macro_rules! rows_mut {
 
 mod coarse;
 mod flow;
+mod gpu;
+pub(crate) use gpu::{KERNELS as GPU_KERNELS, header as gpu_header};
 use flow::{Ctx, Push, xf, yf};
 
 /// The awake tiles and the asleep ones bordering them, together, per row
@@ -653,7 +660,7 @@ pub fn step(w: &mut World, dt: f32) {
         heat_on,
         vmax,
     };
-    let Bufs { cf: fcf, nt, co, cn, out, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, cu, cv, mg } = &mut b;
+    let Bufs { cf: fcf, nt, co, cn, out, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, cu, cv, mg, gpu: gslot } = &mut b;
     let c = Ctx {
         w: width,
         h,
@@ -675,6 +682,32 @@ pub fn step(w: &mut World, dt: f32) {
         fan: &co.fan,
     };
 
+    // ---- On the GPU, if there is one: all of what follows to the hand-back ----
+    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST));
+    let on_gpu = {
+        // The tiles: awake (1), worked on (2).
+        let (tw_, th_) = (fw.div_ceil(TILE), fh.div_ceil(TILE));
+        let mut tiles = vec![0u32; tw_ * th_];
+        for (ty, row) in live.iter().enumerate() {
+            for &(x0, x1) in row {
+                for tx in x0 / TILE..x1.div_ceil(TILE) {
+                    tiles[ty * tw_ + tx] |= 2;
+                }
+            }
+        }
+        for (t, &aw) in w.air_awake.iter().enumerate() {
+            if aw {
+                tiles[t] |= 1;
+            }
+        }
+        let s = gpu::Step { tiles: &tiles, dt, push: &k, wrap, void, a0: dt * dt * snd * snd, kd: dt * snd * snd / GAMMA, o2_amb: gas.o2, most };
+        gpu::run(gslot, co, fu, fv, out, &s, heat_on)
+    };
+    if let Some((iters, passes)) = on_gpu {
+        COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
+        COUNTS[1].fetch_add(passes as u64, std::sync::atomic::Ordering::Relaxed);
+        lap(3, &mut clock);
+    } else {
     // ---- The flow carried along and pushed; what each face carries ----
     flow::predict(&c, &clive, fu, fv, nfu, nfv, bu, bv, &k);
     flow::prep_faces(&c, &clive, nfu, nfv, bu, bv, qx, qy, dt * dt * snd * snd, dt);
@@ -684,7 +717,6 @@ pub fn step(w: &mut World, dt: f32) {
     flow::assemble(&c, &clive, nfu, nfv, qx, qy, &mut mg.levels[0], dt);
     lap(2, &mut clock);
     let active: Vec<bool> = spans.iter().zip(&edge).map(|(r, e)| !r.is_empty() || !e.is_empty()).collect();
-    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST));
     let (iters, _) = mg.pcg(&active, CT, most, SOLVE_TOL);
     COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
     lap(3, &mut clock);
@@ -715,6 +747,7 @@ pub fn step(w: &mut World, dt: f32) {
                 }
             }
         });
+    }
     }
     // Back to the world's cells.
     {

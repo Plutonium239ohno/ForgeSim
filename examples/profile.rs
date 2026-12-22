@@ -57,7 +57,7 @@ fn main() {
     if solves > 0.0 {
         let t = |k: usize| forge_sim::airgpu::TIMES[k].load(std::sync::atomic::Ordering::Relaxed) as f64;
         let per = steps as f64;
-        println!("  solve parts (ms/step): coarsen {:.2}, residual {:.2}, upload {:.2}, gpu wait {:.2}; rounds per solve {:.2}", t(0) / 1e6 / per, t(1) / 1e6 / per, t(2) / 1e6 / per, t(3) / 1e6 / per, t(4) / solves);
+        println!("  gpu air (ms/step): upload {:.2}, encode {:.2}, wait {:.2}, download {:.2}; rounds per step {:.2}", t(0) / 1e6 / per, t(1) / 1e6 / per, t(2) / 1e6 / per, t(3) / 1e6 / per, t(4) / solves);
     }
     let awake = w.air_awake.iter().filter(|&&a| a).count();
     println!("awake tiles {awake}/{}", w.air_awake.len());
