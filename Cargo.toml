@@ -13,6 +13,9 @@ name = "forge-sim"
 path = "src/main.rs"
 
 [dependencies]
+wgpu = "31"
+pollster = "0.4"
+bytemuck = "1"
 sim-core = { git = "https://github.com/Plutonium239ohno/SimCore.git", branch = "main" }
 macroquad = "0.4.16"
 rayon = "1"

@@ -725,16 +725,17 @@ pub(super) fn assemble(c: &Ctx, live: &Spans, nfu: &[f32], nfv: &[f32], qx: &[[f
     let he = l0.he;
     // Whether a cell gets an equation.
     let has_eq = |j: usize| c.flows(j) && spans_of(live, j / w).iter().any(|&(x0, x1)| (x0..x1).contains(&(j % w)));
-    let Level { ce, cs, idg, m, b, mass, x, seam_x, seam_y, .. } = l0;
+    let Level { ce, cs, idg, m, b, mass, rest, x, seam_x, seam_y, .. } = l0;
     for (y, s) in seam_x.iter_mut().enumerate() {
         *s = if c.wrap && w > 1 && has_eq(y * w) && has_eq(y * w + w - 1) { qx[xf(w, 0, y)][3] } else { 0.0 };
     }
     for (xx, s) in seam_y.iter_mut().enumerate() {
         *s = if c.wrap && h > 1 && has_eq(xx) && has_eq((h - 1) * w + xx) { qy[yf(w, xx, 0)][3] } else { 0.0 };
     }
-    rows_mut!(w, [ce, cs, idg, m, b, mass, x], |y, (er, sr, ir, mr, br, msr, xr)| {
+    rows_mut!(w, [ce, cs, idg, m, b, mass, rest, x], |y, (er, sr, ir, mr, br, msr, rr, xr)| {
         ir.fill(0.0);
         mr.fill(0.0);
+        rr.fill(-1.0);
         for &(x0, x1) in spans_of(live, y) {
             for xx in x0..x1 {
                 let i = y * w + xx;
@@ -754,6 +755,9 @@ pub(super) fn assemble(c: &Ctx, live: &Spans, nfu: &[f32], nfv: &[f32], qx: &[[f
                 let p = c.p[i].max(P_MIN);
                 let phi = c.phi[i];
                 let (mut diag, mut lag, mut flux) = (phi, 0.0f32, 0.0f32);
+                // (The diagonal but for couplings to neighbours in the
+                // solve's grid with equations.)
+                let mut rs = phi;
                 for (is_x, f, (a, b), out) in faces_of(c, xx, y) {
                     let (u, q) = if is_x { (nfu[f], qx[f]) } else { (nfv[f], qy[f]) };
                     let (a_, hf, pb) = (q[3], q[0], q[2]);
@@ -770,12 +774,16 @@ pub(super) fn assemble(c: &Ctx, live: &Spans, nfu: &[f32], nfv: &[f32], qx: &[[f
                     if wrapped && let Side::Cell(j) = other && !has_eq(j) {
                         lag += a_ * (c.p[j] - 1.0);
                     }
+                    if wrapped || !matches!(other, Side::Cell(j) if has_eq(j)) {
+                        rs += a_;
+                    }
                     flux += out * u * c.alpha(is_x, f) * (hf + (GAMMA - 1.0) * pb);
                 }
                 // (The equation times the cell's share open: its mass φ,
                 // its faces' couplings as open as they are, symmetric.)
                 br[k] = phi * (p - 1.0) - dt * flux + lag;
                 msr[k] = phi;
+                rr[k] = rs;
                 ir[k] = 1.0 / diag;
                 mr[k] = 1.0;
             }

@@ -48,6 +48,11 @@ pub struct Level {
     /// The part of each diagonal that isn't coupling to a neighbour or the
     /// outside: what the coarse grids sum (couplings they halve).
     pub mass: Vec<f32>,
+    /// The diagonal less the couplings to neighbours with equations (what
+    /// holds the cell to its mass, held cells and the outside), worked out
+    /// so as not to lose it to rounding; −1 where there is no equation.
+    /// (For the GPU's solve: see `airgpu`.)
+    pub rest: Vec<f32>,
     /// Scratch: a V-cycle's residual on this grid.
     pub r: Vec<f32>,
     /// Right-hand side, and the solution: x, or (after `Mg::pcg`) x + dx,
@@ -84,7 +89,7 @@ impl Level {
         self.h = h;
         self.he = w.div_ceil(2);
         let n = w * h;
-        for v in [&mut self.ce, &mut self.cs, &mut self.idg, &mut self.m, &mut self.mass, &mut self.r, &mut self.b, &mut self.x, &mut self.dx] {
+        for v in [&mut self.ce, &mut self.cs, &mut self.idg, &mut self.m, &mut self.mass, &mut self.rest, &mut self.r, &mut self.b, &mut self.x, &mut self.dx] {
             if v.len() != n {
                 v.clear();
                 v.resize(n, 0.0);
@@ -105,6 +110,10 @@ pub struct Mg {
     /// Conjugate gradients' vectors: residual, preconditioned residual,
     /// direction, the operator on it, the last residual.
     cg: [Vec<f32>; 5],
+    /// The solve's buffers on the GPU, if there is one (see `airgpu`).
+    gpu: crate::airgpu::Slot,
+    /// Solve on the CPU even with a GPU.
+    pub cpu: bool,
 }
 
 /// Over-relaxation of the plain sweeps, and of the V-cycle's smoothing.
@@ -173,7 +182,10 @@ impl Mg {
         }
         // (Afresh each step: where gas can flow changes as things move, and
         // grids grouped for the old walls guide the iterations astray.)
+        let t0 = std::time::Instant::now();
         self.coarsen();
+        crate::airgpu::add(0, t0);
+        let t0 = std::time::Instant::now();
         let n = self.levels[0].w * self.levels[0].h;
         for v in self.cg.iter_mut() {
             if v.len() != n {
@@ -181,47 +193,57 @@ impl Mg {
                 v.resize(n, 0.0);
             }
         }
-        let [r, z, d, q, r0] = &mut self.cg;
-        let (fine, coarse) = self.levels.split_first_mut().unwrap();
-        let x0 = std::mem::take(&mut fine.x);
-        let mut x = std::mem::take(&mut fine.dx);
-        x.par_iter_mut().for_each(|v| *v = 0.0);
-        let b = std::mem::take(&mut fine.b);
-        residual(fine, &b, &x0, r, active, tile);
-        seams(fine, &x0, r, 1.0);
-        let mut worst = max_abs(r);
-        let mut k = 0;
-        if worst > tol {
-            vcycle(fine, coarse, r, z, active, tile);
-            d.par_iter_mut().zip(z.par_iter()).for_each(|(d, z)| *d = *z);
-            let mut rz = dot(r, z);
-            while k < iters {
-                k += 1;
-                row_op(fine, d, q, active, tile, None, -1.0);
-                seams(fine, d, q, -1.0);
-                let dq = dot(d, q);
-                if dq <= 0.0 || rz == 0.0 {
-                    break;
-                }
-                let alpha = (rz / dq) as f32;
-                r0.par_iter_mut().zip(r.par_iter()).for_each(|(o, r)| *o = *r);
-                x.par_iter_mut().zip(d.par_iter()).for_each(|(x, d)| *x += alpha * d);
-                r.par_iter_mut().zip(q.par_iter()).for_each(|(r, q)| *r -= alpha * q);
-                worst = max_abs(r);
-                if worst <= tol || k == iters {
-                    break;
-                }
-                vcycle(fine, coarse, r, z, active, tile);
-                // β = z·(r − r_old) / (z_old·r_old).
-                let zr: f64 = z.par_chunks(4096).zip(r.par_chunks(4096)).zip(r0.par_chunks(4096)).map(|((z, r), o)| z.iter().zip(r).zip(o).map(|((z, r), o)| *z as f64 * (*r as f64 - *o as f64)).sum::<f64>()).sum();
-                let beta = (zr / rz).max(0.0) as f32;
-                rz = dot(r, z);
-                d.par_iter_mut().zip(z.par_iter()).for_each(|(d, z)| *d = *z + beta * *d);
+        let worst = {
+            let fine = &mut self.levels[0];
+            let r = &mut self.cg[0];
+            residual(fine, &fine.b, &fine.x, r, active, tile);
+            seams(fine, &fine.x, r, 1.0);
+            fine.dx.par_iter_mut().for_each(|v| *v = 0.0);
+            max_abs(r)
+        };
+        crate::airgpu::add(1, t0);
+        if worst <= tol {
+            return (0, worst);
+        }
+        if !cpu_only() && !self.cpu {
+            let wrap = self.levels[0].seam_x.iter().chain(&self.levels[0].seam_y).any(|&s| s != 0.0);
+            let got = crate::airgpu::solve(&mut self.gpu, &mut self.levels, &self.cg[0], wrap, iters, tol);
+            if let Some(got) = got {
+                return got;
             }
         }
-        fine.x = x0;
+        let [r, z, d, q, r0] = &mut self.cg;
+        let (fine, coarse) = self.levels.split_first_mut().unwrap();
+        let mut x = std::mem::take(&mut fine.dx);
+        let mut worst = worst;
+        let mut k = 0;
+        vcycle(fine, coarse, r, z, active, tile);
+        d.par_iter_mut().zip(z.par_iter()).for_each(|(d, z)| *d = *z);
+        let mut rz = dot(r, z);
+        while k < iters {
+            k += 1;
+            row_op(fine, d, q, active, tile, None, -1.0);
+            seams(fine, d, q, -1.0);
+            let dq = dot(d, q);
+            if dq <= 0.0 || rz == 0.0 {
+                break;
+            }
+            let alpha = (rz / dq) as f32;
+            r0.par_iter_mut().zip(r.par_iter()).for_each(|(o, r)| *o = *r);
+            x.par_iter_mut().zip(d.par_iter()).for_each(|(x, d)| *x += alpha * d);
+            r.par_iter_mut().zip(q.par_iter()).for_each(|(r, q)| *r -= alpha * q);
+            worst = max_abs(r);
+            if worst <= tol || k == iters {
+                break;
+            }
+            vcycle(fine, coarse, r, z, active, tile);
+            // β = z·(r − r_old) / (z_old·r_old).
+            let zr: f64 = z.par_chunks(4096).zip(r.par_chunks(4096)).zip(r0.par_chunks(4096)).map(|((z, r), o)| z.iter().zip(r).zip(o).map(|((z, r), o)| *z as f64 * (*r as f64 - *o as f64)).sum::<f64>()).sum();
+            let beta = (zr / rz).max(0.0) as f32;
+            rz = dot(r, z);
+            d.par_iter_mut().zip(z.par_iter()).for_each(|(d, z)| *d = *z + beta * *d);
+        }
         fine.dx = x;
-        fine.b = b;
         (k, worst)
     }
 
@@ -471,6 +493,11 @@ fn coarse_equations(f: &Level, c: &mut Level) {
             }
         });
     }
+    // What isn't coupling to coarse neighbours with equations.
+    {
+        let (m, mass) = (&c.m, &c.mass);
+        c.rest.par_iter_mut().zip(held.par_iter()).enumerate().for_each(|(i, (r, h))| *r = if m[i] != 0.0 { mass[i] + h } else { -1.0 });
+    }
     // Diagonals: mass, held, and every coupling to a coarse neighbour
     // with an equation.
     let (ce, cs, m, mass) = (&c.ce, &c.cs, &c.m, &c.mass);
@@ -616,6 +643,17 @@ fn op_row(o: &mut [f32], v: &[f32], up: &[f32], dn: &[f32], ce: &[f32], cs: &[f3
         }
         oo[k] = fin(he + k, s);
     }
+}
+
+/// The CPU solves even with a GPU (FORGE_AIR_CPU set; or `set_cpu_only`).
+static CPU_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_cpu_only(on: bool) {
+    CPU_ONLY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn cpu_only() -> bool {
+    CPU_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A pool of one thread, for the small grids' work.
@@ -867,6 +905,7 @@ mod tests {
             for x in 0..w {
                 let k = y * w + sx(x, he);
                 if !open(x, y) {
+                    l.rest[k] = -1.0;
                     continue;
                 }
                 let nb = [(x + 1 < w && open(x + 1, y)), (x > 0 && open(x - 1, y)), (y + 1 < h && open(x, y + 1)), (y > 0 && open(x, y - 1))];
@@ -874,6 +913,7 @@ mod tests {
                 l.cs[k] = if nb[2] { a0 } else { 0.0 };
                 let sum = nb.iter().filter(|&&b| b).count() as f32 * a0;
                 l.mass[k] = 1.0;
+                l.rest[k] = 1.0;
                 l.idg[k] = 1.0 / (1.0 + sum);
                 l.m[k] = 1.0;
                 l.b[k] = if (x * 7 + y * 13) % 5 == 0 { 0.01 } else { 0.0 };
@@ -904,10 +944,21 @@ mod tests {
             }
             let r1 = max_abs(&r);
             assert!(r1 < 1e-3 * r0, "a0 {a0}: {r0:e} -> {r1:e}");
-            // Conjugate gradients get there in a handful of iterations.
-            let mut mg = setup(w, h, a0, walls);
-            let (its, r2) = mg.pcg(&active, 1, 30, 1e-4 * r0);
-            assert!(r2 <= 1e-4 * r0 && its <= 10, "a0 {a0}: pcg {its} iterations, {r0:e} -> {r2:e}");
+            // Conjugate gradients get there in a handful of iterations (on
+            // the CPU; and on the GPU, if there is one, in a few more).
+            for cpu in [true, false] {
+                let mut mg = setup(w, h, a0, walls);
+                mg.cpu = cpu;
+                let (its, r2) = mg.pcg(&active, 1, 30, 1e-4 * r0);
+                let most = if cpu { 10 } else { 20 };
+                assert!(r2 <= 1e-4 * r0 && its <= most, "a0 {a0} (cpu: {cpu}): pcg {its} iterations, {r0:e} -> {r2:e}");
+                // The answer is the solve's: its true residual is as small.
+                let l = &mg.levels[0];
+                let xs: Vec<f32> = l.x.iter().zip(&l.dx).map(|(a, b)| a + b).collect();
+                let mut rr = vec![0.0; w * h];
+                residual(l, &l.b, &xs, &mut rr, &active, 1);
+                assert!(max_abs(&rr) <= 1e-3 * r0, "a0 {a0} (cpu: {cpu}): true residual {:e}", max_abs(&rr));
+            }
         }
     }
 }

@@ -21,6 +21,10 @@ fn main() {
         scenes::load(&mut w, scene);
     }
     for _ in 0..60 { w.step(1.0 / 60.0); }
+    // (Counted from here: the first steps start the GPU, if any.)
+    for t in air::TIMES.iter().chain(air::COUNTS.iter()).chain(forge_sim::airgpu::TIMES.iter()) {
+        t.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     let names = ["motion", "bodies", "devices", "air", "conduct", "radiate", "fire", "chem", "phases", "hold"];
     let mut t = [0f64; 10];
     let dt = 1.0 / 60.0;
@@ -45,10 +49,20 @@ fn main() {
     for k in 0..10 { println!("{:8} {:6.2} ms", names[k], t[k] * 1000.0 / steps as f64); }
     println!("total    {total:6.2} ms/step");
     for (k, nme) in air::PARTS.iter().enumerate() {
-        println!("  air {nme:8} {:6.2}", air::TIMES[k].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / (steps + 60) as f64);
+        println!("  air {nme:8} {:6.2}", air::TIMES[k].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / steps as f64);
     }
-    let it = |k: usize| air::COUNTS[k].load(std::sync::atomic::Ordering::Relaxed) as f64 / (steps + 60) as f64;
+    let it = |k: usize| air::COUNTS[k].load(std::sync::atomic::Ordering::Relaxed) as f64 / steps as f64;
     println!("  air iterations per step: solve {:.1}, shares {:.1}", it(0), it(1));
+    let solves = air_gpu_count();
+    if solves > 0.0 {
+        let t = |k: usize| forge_sim::airgpu::TIMES[k].load(std::sync::atomic::Ordering::Relaxed) as f64;
+        let per = steps as f64;
+        println!("  solve parts (ms/step): coarsen {:.2}, residual {:.2}, upload {:.2}, gpu wait {:.2}; rounds per solve {:.2}", t(0) / 1e6 / per, t(1) / 1e6 / per, t(2) / 1e6 / per, t(3) / 1e6 / per, t(4) / solves);
+    }
     let awake = w.air_awake.iter().filter(|&&a| a).count();
     println!("awake tiles {awake}/{}", w.air_awake.len());
+}
+
+fn air_gpu_count() -> f64 {
+    forge_sim::airgpu::TIMES[5].load(std::sync::atomic::Ordering::Relaxed) as f64
 }
