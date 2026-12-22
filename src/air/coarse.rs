@@ -11,6 +11,12 @@
 //! (and mixed as far as the flow crossed the cell). Velocities go back
 //! interpolated from the coarse faces.
 //!
+//! Between the gathering and the hand-back (while the GPU works) heat,
+//! fire, chemistry and phases change the world's cells: what a coarse
+//! cell's world cells gained or lost meanwhile is added to what the air
+//! left it, a cell changed in kind keeps what it has, and no cell comes
+//! out hotter or colder than what went into it.
+//!
 //! A wall drawn corner to corner through a 2×2 (a diagonal line) leaves two
 //! world cells that don't touch: one of them is left out of the coarse
 //! cell (its gas held as it is), or the coarse cell would leak through the
@@ -46,6 +52,12 @@ pub struct Coarse {
     pub tg: Vec<f32>,
     pub o2: Vec<f32>,
     pub soot: Vec<f32>,
+    /// Per coarse cell, its world cells' gas, heat, oxygen and smoke as
+    /// gathered, summed (to tell what they gained or lost before the
+    /// hand-back: see `hand_back`).
+    pub sum0: Vec<[f32; 4]>,
+    /// Per world cell of vapour taken, its temperature as gathered.
+    pub vt0: Vec<f32>,
 }
 
 impl Coarse {
@@ -56,6 +68,7 @@ impl Coarse {
         let n = w * h;
         if self.map.len() != fw * fh {
             self.map = vec![NONE; fw * fh];
+            self.vt0 = vec![0.0; fw * fh];
         }
         for v in [&mut self.phi, &mut self.g, &mut self.p, &mut self.tg, &mut self.o2, &mut self.soot] {
             v.resize(n, 0.0);
@@ -64,6 +77,7 @@ impl Coarse {
         self.n.resize(n, 0);
         self.grav.resize(n, [0.0; 2]);
         self.fan.resize(n, [0.0; 2]);
+        self.sum0.resize(n, [0.0; 4]);
         self.ax.resize((w + 1) * h, 0.0);
         self.ay.resize(w * (h + 1), 0.0);
     }
@@ -102,10 +116,12 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
     // a pair split by a diagonal wall).
     {
         let map_ptr = SharedU32(c.map.as_mut_ptr());
-        let Coarse { cf, n, phi, grav, fan, g, p, tg, o2, soot, .. } = c;
-        let rows: Vec<_> = cf.par_chunks_mut(cw).zip(n.par_chunks_mut(cw)).zip(phi.par_chunks_mut(cw)).zip(grav.par_chunks_mut(cw)).zip(fan.par_chunks_mut(cw)).zip(g.par_chunks_mut(cw)).zip(p.par_chunks_mut(cw)).zip(tg.par_chunks_mut(cw)).zip(o2.par_chunks_mut(cw)).zip(soot.par_chunks_mut(cw)).zip(dv.par_chunks_mut(cw)).collect();
-        rows.into_par_iter().enumerate().for_each(|(cy, ((((((((((cfr, nr), phr), grr), fnr), gr), pr), tr), or), sr), dvr))| {
+        let vt0_ptr = P(c.vt0.as_mut_ptr());
+        let Coarse { cf, n, phi, grav, fan, g, p, tg, o2, soot, sum0, .. } = c;
+        let rows: Vec<_> = cf.par_chunks_mut(cw).zip(n.par_chunks_mut(cw)).zip(phi.par_chunks_mut(cw)).zip(grav.par_chunks_mut(cw)).zip(fan.par_chunks_mut(cw)).zip(g.par_chunks_mut(cw)).zip(p.par_chunks_mut(cw)).zip(tg.par_chunks_mut(cw)).zip(o2.par_chunks_mut(cw)).zip(soot.par_chunks_mut(cw)).zip(dv.par_chunks_mut(cw)).zip(sum0.par_chunks_mut(cw)).collect();
+        rows.into_par_iter().enumerate().for_each(|(cy, (((((((((((cfr, nr), phr), grr), fnr), gr), pr), tr), or), sr), dvr), s0r))| {
             let map = map_ptr;
+            let vt0 = vt0_ptr;
             for &(x0, x1) in cspans_of(live, cy) {
                 for cx in x0..x1 {
                     // (Fixed arrays: this runs for every coarse cell.)
@@ -161,6 +177,10 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
                         let t = gas_t(w, f, i, amb, heat_on);
                         gs += gi;
                         hs += gi * t / amb;
+                        if f & F_VAPOUR != 0 {
+                            // SAFETY: as the map's.
+                            unsafe { vt0.put(i, t) };
+                        }
                         os += gi * w.o2[i];
                         ss += gi * w.soot[i];
                         if f & F_POWDER != 0 {
@@ -178,6 +198,7 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
                     }
                     let k = keep.len();
                     nr[cx] = k as u8;
+                    s0r[cx] = [gs, hs, os, ss];
                     dvr[cx] = if k > 0 { [0.5 * du / k as f32, 0.5 * dvv / k as f32, 0.0, 0.0] } else { [0.0; 4] };
                     if k == 0 {
                         cfr[cx] = 0;
@@ -328,6 +349,7 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
     let (fw, fh, cw) = (w.w, w.h, c.w);
     let ps = [P(o.gd.as_mut_ptr()), P(o.gt.as_mut_ptr()), P(o.t.as_mut_ptr()), P(o.pr.as_mut_ptr()), P(o.soot.as_mut_ptr()), P(o.u.as_mut_ptr()), P(o.v.as_mut_ptr()), P(o.power.as_mut_ptr()), P(o.o2.as_mut_ptr()), P(o.cu.as_mut_ptr()), P(o.cv.as_mut_ptr())];
     let amb = k.amb;
+    let lite = crate::mat::lite();
     (0..c.h).into_par_iter().for_each(|cy| {
         let [gd, gt, tt, pr, soot, uu, vv, pw, o2, cu, cv] = ps;
         for &(x0, x1) in cspans_of(live, cy) {
@@ -339,7 +361,17 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                     let (x, y) = (2 * cx + (q & 1), 2 * cy + (q >> 1));
                     if x < fw && y < fh {
                         let i = y * fw + x;
-                        *cell = (i, c.map[i] == ci as u32);
+                        // (Taken, and as it was: one shut since the
+                        // gathering, or turned to vapour or flame or back
+                        // — a fire's work, vapour condensed — keeps all it
+                        // has, as any cell changed between steps; the rest
+                        // share the air cell's gas without what it brought.
+                        // In a vapour or a flame, gas and matter are at one
+                        // temperature: handed back as plain gas, a cell lit
+                        // meanwhile had its flame's heat twice.)
+                        let l = lite[w.mat[i] as usize];
+                        let same = l.open && (l.kind == Kind::Gas) == (fcf[i] & F_VAPOUR != 0);
+                        *cell = (i, c.map[i] == ci as u32 && same);
                     }
                 }
                 let kn = c.n[ci] as usize;
@@ -348,9 +380,45 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                 let (mut mix, mut inv, mut scale, mut gn) = (0.0f32, 0.0f32, 1.0f32, 0.0f32);
                 let (mut o_shift, mut s_shift) = (0.0f32, 0.0f32);
                 if kn > 0 {
+                    // SAFETY (all reads here): cells of this air cell,
+                    // which this thread alone touches.
+                    let t_now = |i: usize| unsafe { if fcf[i] & F_VAPOUR != 0 { tt.get(i) } else if k.heat_on { gt.get(i) } else { amb } }.max(1.0);
+                    // What its world cells gained or lost since they were
+                    // gathered (heat, burning, chemistry run meanwhile),
+                    // counted as the gathering did, kept on top of what
+                    // the air left: nothing made or lost by the overlap.
+                    // (Vapour's gas at its temperature as gathered: what
+                    // its matter gained or lost meanwhile stays there.)
+                    let (mut gs, mut hs, mut os, mut ss) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    let (mut p_lo, mut p_hi) = (f32::MAX, 0.0f32);
+                    for &(i, mine) in &cells {
+                        if !mine {
+                            continue;
+                        }
+                        let f = fcf[i];
+                        let gi = unsafe { gd.get(i) }.max(0.0);
+                        gs += gi;
+                        let t = if f & F_VAPOUR != 0 { c.vt0[i] } else if k.heat_on { unsafe { gt.get(i) } } else { amb }.max(1.0);
+                        hs += gi * t / amb;
+                        os += gi * w.o2[i];
+                        ss += gi * unsafe { soot.get(i) };
+                        let p = gi * t_now(i);
+                        p_lo = p_lo.min(p);
+                        p_hi = p_hi.max(p);
+                    }
+                    let s0 = c.sum0[ci];
+                    let changed = gs != s0[0] || hs != s0[1];
                     let u = 0.5 * (fu[xf(cw, cx, cy)].abs() + fu[xf(cw, cx + 1, cy)].abs());
                     let v = 0.5 * (fv[yf(cw, cx, cy)].abs() + fv[yf(cw, cx, cy + 1)].abs());
                     mix = ((u + v) * k.dt).min(1.0);
+                    if changed && p_hi > 0.0 {
+                        // Its cells pushed apart meanwhile (a flame heating
+                        // some of them where they stand) mix as far: the
+                        // air's flow, worked out before, knew nothing of it.
+                        // (Spread to one pressure as they are, the cells a
+                        // flame left at 2000 K came to 4000.)
+                        mix = mix.max(1.0 - p_lo / p_hi);
+                    }
                     let t_mean = c.tg[ci] * amb;
                     let mut cnt = 0.0f32;
                     for q in 0..4 {
@@ -358,15 +426,50 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                         if !mine {
                             continue;
                         }
-                        // SAFETY (all reads here): cells of this air cell,
-                        // which this thread alone touches.
-                        let t0 = unsafe { if fcf[i] & F_VAPOUR != 0 { tt.get(i) } else if k.heat_on { gt.get(i) } else { amb } }.max(1.0);
+                        let t0 = t_now(i);
                         tm[q] = (t0 + mix * (t_mean - t0)).max(1.0);
                         inv += 1.0 / tm[q];
                         cnt += 1.0;
                     }
-                    gn = (out[ci][0] * kn as f32).max(1e-6);
-                    let hn = (out[ci][1] * kn as f32).max(0.0);
+                    let ga = (out[ci][0] * kn as f32).max(1e-6);
+                    gn = (ga + (gs - s0[0])).max(1e-6);
+                    let mut hn = (out[ci][1] * kn as f32 + (hs - s0[1])).max(0.0);
+                    if changed {
+                        // A mix is no hotter than the hottest of what went
+                        // into it, nor colder than the coldest: here the
+                        // air's gas as it left it, and the cells' as they
+                        // are. (Changes added up can say otherwise: the
+                        // air let out gas it found cool, a flame passing
+                        // meanwhile left it all hot; what stays would have
+                        // the flame's heat for twice the gas.)
+                        let ta = out[ci][1] / out[ci][0].max(1e-9) * amb;
+                        let (mut lo, mut hi) = (ta, ta);
+                        for &(i, mine) in &cells {
+                            if mine {
+                                let t = t_now(i);
+                                lo = lo.min(t);
+                                hi = hi.max(t);
+                            }
+                        }
+                        // (Each of its cells, not just their mean: spread,
+                        // the cell at tm is the mean × tm / the harmonic
+                        // mean of them.)
+                        let (mut tlo, mut thi) = (f32::MAX, 0.0f32);
+                        for q in 0..4 {
+                            if cells[q].1 {
+                                tlo = tlo.min(tm[q]);
+                                thi = thi.max(tm[q]);
+                            }
+                        }
+                        let harm = cnt / inv.max(1e-12);
+                        let (mut a, mut b) = (lo, hi);
+                        if thi > 0.0 && lo * harm / tlo <= hi * harm / thi {
+                            a = lo * harm / tlo;
+                            b = hi * harm / thi;
+                        }
+                        hn = hn.clamp(gn * a / amb, gn * b / amb);
+                    }
+                    let (o_tot, s_tot) = ((out[ci][2] * ga + (os - s0[2])).max(0.0), (out[ci][3] * ga + (ss - s0[3])).max(0.0));
                     if k.heat_on {
                         scale = hn * amb * inv / (gn * cnt.max(1.0));
                     }
@@ -381,8 +484,8 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                         om += gi * (o0 + mix * (c.o2[ci] - o0));
                         sm += gi * (s0 + mix * (c.soot[ci] - s0));
                     }
-                    o_shift = out[ci][2] - om / gn;
-                    s_shift = out[ci][3] - sm / gn;
+                    o_shift = (o_tot - om) / gn;
+                    s_shift = (s_tot - sm) / gn;
                 }
                 for q in 0..4 {
                     let (i, mine) = cells[q];

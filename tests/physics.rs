@@ -641,7 +641,7 @@ fn air_on_the_gpu_matches_the_cpu() {
             let mut w = world(300, 170, |s| s.edges = edges);
             forge_sim::scenes::load(&mut w, scene);
             w.settings.edges = edges;
-            forge_sim::airmg::with_cpu_only(true, || run(&mut w, 40));
+            forge_sim::airmg::with_cpu_only(true, || run(&mut w, 60));
             w
         };
         let (mut a, mut b) = (make(), make());
@@ -669,5 +669,63 @@ fn air_on_the_gpu_matches_the_cpu() {
         assert!(b.gd.iter().chain(&b.gt).chain(&b.u).chain(&b.pr).all(|v| v.is_finite()), "scene {scene} {edges:?}: not finite on the GPU");
         assert!((ga - gb).abs() < 1e-3 * ga, "scene {scene} {edges:?}: gas {ga} vs {gb}");
         assert!((ha - hb).abs() < 2e-3 * ha, "scene {scene} {edges:?}: heat {ha} vs {hb}");
+    }
+}
+
+/// Between an air step's beginning and its end (while the GPU works), heat,
+/// fire and chemistry change the gas: what they add or take is kept, none
+/// of it lost to what the air hands back.
+#[test]
+fn gas_changed_while_the_air_works_is_kept() {
+    for cpu in [true, false] {
+        let make = || {
+            let mut w = world(160, 100, |_| {});
+            fill(&mut w, 70, 40, 90, 60, COAL, 900.0);
+            run(&mut w, 30);
+            w
+        };
+        let totals = |w: &World| {
+            let (mut g, mut h, mut o) = (0f64, 0f64, 0f64);
+            for i in 0..w.mat.len() {
+                if w.mat[i] == EMPTY {
+                    let gi = w.gd[i].max(0.0) as f64;
+                    g += gi;
+                    h += gi * w.gt[i] as f64;
+                    o += gi * w.o2[i] as f64;
+                }
+            }
+            (g, h, o)
+        };
+        let (mut a, mut b) = (make(), make());
+        forge_sim::airmg::with_cpu_only(cpu, || {
+            forge_sim::air::step(&mut a, 1.0 / 60.0);
+            let p = forge_sim::air::begin(&mut b, 1.0 / 60.0).expect("air");
+            // A puff of hot gas in a few cells (as rich in oxygen as
+            // theirs: the oxygen's spreading after evens out shares, not
+            // amounts), and some oxygen burnt out of others.
+            let (mut dg, mut dh, mut d_o, mut burnt) = (0f64, 0f64, 0f64, 0f64);
+            for y in 20..24 {
+                for x in 30..34 {
+                    let i = y * b.w + x;
+                    let (g0, t0) = (b.gd[i], b.gt[i]);
+                    b.gd[i] = g0 + 0.5;
+                    b.gt[i] = (g0 * t0 + 0.5 * 600.0) / b.gd[i];
+                    dg += 0.5;
+                    dh += 0.5 * 600.0;
+                    d_o += (0.5 * b.o2[i]) as f64;
+                }
+                for x in 120..124 {
+                    let i = y * b.w + x;
+                    burnt += (b.gd[i] * b.o2[i] * 0.5) as f64;
+                    b.o2[i] *= 0.5;
+                }
+            }
+            d_o -= burnt;
+            forge_sim::air::finish(&mut b, p);
+            let ((ga, ha, oa), (gb, hb, ob)) = (totals(&a), totals(&b));
+            assert!(((gb - ga) - dg).abs() < 1e-3 * dg, "cpu {cpu}: gas {} kept of {dg}", gb - ga);
+            assert!(((hb - ha) - dh).abs() < 2e-3 * dh, "cpu {cpu}: heat {} kept of {dh}", hb - ha);
+            assert!(((ob - oa) - d_o).abs() < 2e-2 * burnt, "cpu {cpu}: oxygen {} kept of {d_o} (burnt {burnt})", ob - oa);
+        });
     }
 }

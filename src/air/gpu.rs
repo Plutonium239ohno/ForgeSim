@@ -322,7 +322,8 @@ impl Gpu {
 
     /// Submit dispatches, copy back, wait. Returns (the solve's history of
     /// its largest residual, whether it's done, the settling's passes).
-    fn round(&self, d: &Device, cmds: &[Cmd], fu: &mut [f32], fv: &mut [f32], out: &mut [[f32; 4]]) -> (Vec<f32>, bool, usize) {
+    /// Send a round of work off (its results read by `collect`).
+    fn submit(&self, d: &Device, cmds: &[Cmd]) {
         let t0 = std::time::Instant::now();
         let mut enc = d.device.create_command_encoder(&Default::default());
         enc.clear_buffer(&self.c, 0, None);
@@ -337,10 +338,17 @@ impl Gpu {
         enc.copy_buffer_to_buffer(&self.solver.f, self.solver.scal as u64 * 4, &self.stage, flows, scal);
         enc.copy_buffer_to_buffer(&self.c, 0, &self.stage, flows + scal, SETTLE_PASSES as u64 * 4);
         d.queue.submit([enc.finish()]);
+        self.stage.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         airgpu::add(1, t0);
+    }
+
+    /// Wait for the round sent off, and read its results: the faces' flows,
+    /// the cells' shares, the solve's history, whether it's done, and the
+    /// settling's passes.
+    fn collect(&self, d: &Device, fu: &mut [f32], fv: &mut [f32], out: &mut [[f32; 4]]) -> (Vec<f32>, bool, usize) {
+        let (n, nx, ny) = (self.w * self.h, (self.w + 1) * self.h, self.w * (self.h + 1));
         let t1 = std::time::Instant::now();
         let slice = self.stage.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = d.device.poll(wgpu::PollType::wait_indefinitely());
         airgpu::add(2, t1);
         let t2 = std::time::Instant::now();
@@ -363,11 +371,17 @@ impl Gpu {
     }
 }
 
-/// The air step's work on the air grid, on the GPU: `co` as gathered, the
-/// faces' flows `fu`, `fv` (updated), each cell's gas, heat, oxygen and
-/// smoke shares left into `out`. Returns the solve's iterations and the
-/// settling's passes, or None if there's no GPU (the CPU does it).
-pub fn run(slot: &mut Slot, co: &coarse::Coarse, fu: &mut [f32], fv: &mut [f32], out: &mut [[f32; 4]], s: &Step, heat: bool) -> Option<(usize, usize)> {
+/// Work sent off to the GPU, to be waited for by `finish`.
+pub struct Pending {
+    cmds: Vec<Cmd>,
+    issued: usize,
+    most: usize,
+}
+
+/// The air step's work on the air grid, sent off to the GPU: `co` as
+/// gathered and the faces' flows `fu`, `fv` go up. None if there's no GPU
+/// (the CPU does it). The CPU is free till `finish`.
+pub fn begin(slot: &mut Slot, co: &coarse::Coarse, fu: &[f32], fv: &[f32], s: &Step, heat: bool) -> Option<Pending> {
     if crate::airmg::cpu_only() {
         return None;
     }
@@ -411,7 +425,7 @@ pub fn run(slot: &mut Slot, co: &coarse::Coarse, fu: &mut [f32], fv: &mut [f32],
     airgpu::add(0, t0);
     airgpu::TIMES[5].fetch_add(1, Relaxed);
     let most = s.most.min(airgpu::MOST);
-    let mut want = g.solver.want(most);
+    let want = g.solver.want(most);
     let mut cmds = Vec::new();
     g.before(&mut cmds);
     g.solver.commands(0, want, &mut cmds);
@@ -419,10 +433,21 @@ pub fn run(slot: &mut Slot, co: &coarse::Coarse, fu: &mut [f32], fv: &mut [f32],
     if std::env::var_os("FORGE_GPU_PROFILE").is_some() {
         airgpu::profile(d, &g.solver, &g.group, &cmds);
     }
-    let mut issued = want;
+    airgpu::TIMES[4].fetch_add(1, Relaxed);
+    g.submit(d, &cmds);
+    Some(Pending { cmds, issued: want, most })
+}
+
+/// Wait for the work `begin` sent off: the faces' flows `fu`, `fv`
+/// updated, each cell's gas, heat, oxygen and smoke shares left into
+/// `out`. Returns the solve's iterations and the settling's passes, or
+/// None if the GPU failed (the CPU does it; `fu`, `fv` may be lost).
+pub fn finish(slot: &mut Slot, p: Pending, fu: &mut [f32], fv: &mut [f32], out: &mut [[f32; 4]]) -> Option<(usize, usize)> {
+    let d = airgpu::device()?;
+    let g = slot.0.as_mut()?;
+    let Pending { mut cmds, mut issued, most } = p;
     loop {
-        airgpu::TIMES[4].fetch_add(1, Relaxed);
-        let (hist, done, passes) = g.round(d, &cmds, fu, fv, out);
+        let (hist, done, passes) = g.collect(d, fu, fv, out);
         if d.failed.load(Relaxed) {
             return None;
         }
@@ -432,10 +457,12 @@ pub fn run(slot: &mut Slot, co: &coarse::Coarse, fu: &mut [f32], fv: &mut [f32],
             return Some((k, passes));
         }
         // More iterations, then all that comes after the solve again.
-        want = (k / 2).max(3).min(most - k);
+        let want = (k / 2).max(3).min(most - k);
         cmds.clear();
         g.solver.commands(issued, want, &mut cmds);
         g.after(&mut cmds);
         issued += want;
+        airgpu::TIMES[4].fetch_add(1, Relaxed);
+        g.submit(d, &cmds);
     }
 }

@@ -1316,9 +1316,10 @@ impl World {
         crate::bodies::step(self, dt);
         let dh = dt * self.settings.heat_speed;
         crate::devices::step(self, dt, dh);
-        if !self.settings.atmosphere.is_vacuum() {
-            crate::air::step(self, dt);
-        }
+        // The air's work sent off to the GPU; heat, fire, chemistry and
+        // phases meanwhile (on the gas as it was gathered: what they change
+        // of it is kept by the hand-back), then the air handed back.
+        let air = crate::air::begin(self, dt);
         crate::heat::conduct(self, dh);
         if self.settings.radiation {
             crate::heat::radiate(self, dh);
@@ -1326,6 +1327,9 @@ impl World {
         crate::fire::step(self, dh);
         crate::chem::step(self, dh);
         crate::heat::phases(self);
+        if let Some(p) = air {
+            crate::air::finish(self, p);
+        }
         crate::devices::hold(self);
         self.time += dh as f64;
     }

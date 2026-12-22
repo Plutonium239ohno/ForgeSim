@@ -614,9 +614,35 @@ fn sync(b: &mut Bufs, live: &Spans, first: bool) {
     }
 }
 
+/// One air step (`begin` and `finish` with nothing between).
 pub fn step(w: &mut World, dt: f32) {
+    if let Some(p) = begin(w, dt) {
+        finish(w, p);
+    }
+}
+
+/// An air step begun: the world's gas gathered into the air grid, and its
+/// work there sent off to the GPU (or done on the CPU).
+pub struct Pending {
+    b: Bufs,
+    spans: Spans,
+    edge: Spans,
+    live: Spans,
+    clive: Spans,
+    k: Push,
+    snd: f32,
+    most: usize,
+    gpu: Option<gpu::Pending>,
+    clock: std::time::Instant,
+}
+
+/// Begin an air step: gather the world's gas into the air grid and send
+/// its work there off to the GPU. Till `finish`, the world's gas may change
+/// (heat, fire, chemistry): what a cell of the air grid gains or loses
+/// meanwhile is kept, added to what the air left it.
+pub fn begin(w: &mut World, dt: f32) -> Option<Pending> {
     if w.settings.atmosphere.is_vacuum() {
-        return;
+        return None;
     }
     let fw = w.w;
     let fh = w.h;
@@ -650,7 +676,6 @@ pub fn step(w: &mut World, dt: f32) {
     sync(&mut b, &clive, first);
     lap(0, &mut clock);
 
-    let tw = fw.div_ceil(TILE);
     let k = Push {
         dt,
         damp: (1.0 - DRAG * dt).max(0.0),
@@ -660,31 +685,10 @@ pub fn step(w: &mut World, dt: f32) {
         heat_on,
         vmax,
     };
-    let Bufs { cf: fcf, nt, co, cn, out, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, cu, cv, mg, gpu: gslot } = &mut b;
-    let c = Ctx {
-        w: width,
-        h,
-        wrap,
-        void,
-        cf: &co.cf,
-        awake: &w.air_awake,
-        tw,
-        g: &co.g,
-        p: &co.p,
-        tg: &co.tg,
-        o2: &co.o2,
-        soot: &co.soot,
-        o2_amb: gas.o2,
-        phi: &co.phi,
-        ax: &co.ax,
-        ay: &co.ay,
-        grav: &co.grav,
-        fan: &co.fan,
-    };
+    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST));
 
     // ---- On the GPU, if there is one: all of what follows to the hand-back ----
-    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST));
-    let on_gpu = {
+    let pending = {
         // The tiles: awake (1), worked on (2).
         let (tw_, th_) = (fw.div_ceil(TILE), fh.div_ceil(TILE));
         let mut tiles = vec![0u32; tw_ * th_];
@@ -701,41 +705,75 @@ pub fn step(w: &mut World, dt: f32) {
             }
         }
         let s = gpu::Step { tiles: &tiles, dt, push: &k, wrap, void, a0: dt * dt * snd * snd, kd: dt * snd * snd / GAMMA, o2_amb: gas.o2, most };
-        gpu::run(gslot, co, fu, fv, out, &s, heat_on)
+        gpu::begin(&mut b.gpu, &b.co, &b.fu, &b.fv, &s, heat_on)
     };
-    if let Some((iters, passes)) = on_gpu {
-        COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
-        COUNTS[1].fetch_add(passes as u64, std::sync::atomic::Ordering::Relaxed);
-        lap(3, &mut clock);
-    } else {
+    lap(2, &mut clock);
+    let mut p = Pending { b, spans, edge, live, clive, k, snd, most, gpu: pending, clock };
+    if p.gpu.is_none() {
+        on_cpu(w, &mut p);
+    }
+    Some(p)
+}
+
+/// The work on the air grid, on the CPU: the flow carried and pushed, the
+/// pressure solve, what each face carries, and each air cell's gas, heat,
+/// oxygen and smoke shares as left (into `out`).
+fn on_cpu(w: &World, p: &mut Pending) {
+    let Pending { b, spans, edge, clive, k, snd, most, clock, .. } = p;
+    let (clive, k, snd, most) = (&*clive, &*k, *snd, *most);
+    let dt = k.dt;
+    let vmax = k.vmax;
+    let (width, h) = (b.co.w, b.co.h);
+    let tw = w.w.div_ceil(TILE);
+    let Bufs { co, cn, out, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, mg, .. } = b;
+    let c = Ctx {
+        w: width,
+        h,
+        wrap: w.settings.edges == Edges::Wrap,
+        void: w.settings.edges == Edges::Void,
+        cf: &co.cf,
+        awake: &w.air_awake,
+        tw,
+        g: &co.g,
+        p: &co.p,
+        tg: &co.tg,
+        o2: &co.o2,
+        soot: &co.soot,
+        o2_amb: w.settings.atmosphere.gas().o2,
+        phi: &co.phi,
+        ax: &co.ax,
+        ay: &co.ay,
+        grav: &co.grav,
+        fan: &co.fan,
+    };
     // ---- The flow carried along and pushed; what each face carries ----
-    flow::predict(&c, &clive, fu, fv, nfu, nfv, bu, bv, &k);
-    flow::prep_faces(&c, &clive, nfu, nfv, bu, bv, qx, qy, dt * dt * snd * snd, dt);
-    lap(1, &mut clock);
+    flow::predict(&c, clive, fu, fv, nfu, nfv, bu, bv, k);
+    flow::prep_faces(&c, clive, nfu, nfv, bu, bv, qx, qy, dt * dt * snd * snd, dt);
+    lap(1, clock);
 
     // ---- The pressure solve: implicit sound waves (see flow::assemble) ----
-    flow::assemble(&c, &clive, nfu, nfv, qx, qy, &mut mg.levels[0], dt);
-    lap(2, &mut clock);
-    let active: Vec<bool> = spans.iter().zip(&edge).map(|(r, e)| !r.is_empty() || !e.is_empty()).collect();
+    flow::assemble(&c, clive, nfu, nfv, qx, qy, &mut mg.levels[0], dt);
+    lap(2, clock);
+    let active: Vec<bool> = spans.iter().zip(edge.iter()).map(|(r, e)| !r.is_empty() || !e.is_empty()).collect();
     let (iters, _) = mg.pcg(&active, CT, most, SOLVE_TOL);
     COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
-    lap(3, &mut clock);
+    lap(3, clock);
 
     // ---- The pressure's push; what the faces carry, cell by cell ----
     let he = mg.levels[0].he;
-    flow::correct(&c, &clive, &mg.levels[0].x, &mg.levels[0].dx, he, nfu, nfv, qx, qy, fu, fv, dt * snd * snd / GAMMA);
-    flow::face_fluxes(&c, &clive, fu, fv, nfu, nfv, qx, qy);
-    lap(4, &mut clock);
-    flow::shares_after(&c, &clive, fu, fv, sh, dt, vmax);
-    let settled = flow::settle_shares(&c, &clive, qx, qy, sh, bal, cn, SHARE_ITERS, SHARE_TOL, dt);
+    flow::correct(&c, clive, &mg.levels[0].x, &mg.levels[0].dx, he, nfu, nfv, qx, qy, fu, fv, dt * snd * snd / GAMMA);
+    flow::face_fluxes(&c, clive, fu, fv, nfu, nfv, qx, qy);
+    lap(4, clock);
+    flow::shares_after(&c, clive, fu, fv, sh, dt, vmax);
+    let settled = flow::settle_shares(&c, clive, qx, qy, sh, bal, cn, SHARE_ITERS, SHARE_TOL, dt);
     COUNTS[1].fetch_add(settled as u64, std::sync::atomic::Ordering::Relaxed);
-    lap(5, &mut clock);
-    flow::limit(&c, &clive, qx, qy, sh, lam, dt);
+    lap(5, clock);
+    flow::limit(&c, clive, qx, qy, sh, lam, dt);
     // Each air cell's gas, heat, oxygen and smoke shares as left.
     {
         let (qx, qy, sh, lam) = (&*qx, &*qy, &*sh, &*lam);
         out.par_chunks_mut(width).enumerate().for_each(|(y, orow)| {
-            for &(x0, x1) in cspans_of(&clive, y) {
+            for &(x0, x1) in cspans_of(clive, y) {
                 for x in x0..x1 {
                     let i = y * width + x;
                     if !c.flows(i) {
@@ -748,7 +786,35 @@ pub fn step(w: &mut World, dt: f32) {
             }
         });
     }
+}
+
+/// Finish an air step begun: wait for the GPU, and hand the air's gas back
+/// to the world's cells.
+pub fn finish(w: &mut World, p: Pending) {
+    let mut p = p;
+    // (The solve's time: what's left of it to wait for.)
+    p.clock = std::time::Instant::now();
+    if let Some(g) = p.gpu.take() {
+        let Bufs { fu, fv, out, gpu: gslot, .. } = &mut p.b;
+        match gpu::finish(gslot, g, fu, fv, out) {
+            Some((iters, passes)) => {
+                COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
+                COUNTS[1].fetch_add(passes as u64, std::sync::atomic::Ordering::Relaxed);
+                lap(3, &mut p.clock);
+            }
+            None => on_cpu(w, &mut p),
+        }
     }
+    let Pending { mut b, spans, live, clive, k: push, mut clock, .. } = p;
+    let (fw, fh) = (w.w, w.h);
+    let amb = w.settings.ambient;
+    let gas = w.settings.atmosphere.gas();
+    let heat_on = w.settings.gas_heat;
+    let wrap = w.settings.edges == Edges::Wrap;
+    let dt = push.dt;
+    let (vmax, vmax_f) = (push.vmax, 2.0 * push.vmax);
+    let tw = fw.div_ceil(TILE);
+    let Bufs { cf: fcf, nt, co, out, fu, fv, cu, cv, .. } = &mut b;
     // Back to the world's cells.
     {
         let take = |v: &mut Vec<f32>| std::mem::take(v);
