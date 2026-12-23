@@ -189,6 +189,11 @@ async fn main() {
         w = v;
     }
     let mut canvas = Canvas::new(w.w, w.h);
+    // Frames left to paint the world afresh: the picture only changes with
+    // a step or with input (and what that input does may land after this
+    // frame's painting: so the next frame too). Paused, or with more
+    // frames than steps, the rest are drawn from the last picture.
+    let mut repaint = 2u8;
     let mut gui = Gui::new();
     gui.size = 13.0;
     let mut app = App::new();
@@ -742,6 +747,8 @@ async fn main() {
             }
             step_debt = step_debt.min(2.0);
             if n > 0 {
+                // (Painted after it, this frame: enough.)
+                repaint = repaint.max(1);
                 app.step_ms = app.step_ms * 0.9 + t0.elapsed().as_secs_f32() * 100.0 / n as f32;
             }
             app.step_once = false;
@@ -753,7 +760,17 @@ async fn main() {
 
         // ---- Draw ----
         clear_background(Color::from_rgba(8, 8, 11, 255));
-        canvas.paint(&w, app.view);
+        let input = [MouseButton::Left, MouseButton::Right, MouseButton::Middle].iter().any(|&b| is_mouse_button_down(b) || is_mouse_button_released(b))
+            || !get_keys_down().is_empty()
+            || !get_keys_released().is_empty()
+            || mouse_wheel() != (0.0, 0.0);
+        if input || canvas.view != Some(app.view) {
+            repaint = 2;
+        }
+        if repaint > 0 {
+            canvas.paint(&w, app.view);
+            repaint -= 1;
+        }
         // Moving objects are drawn between where they were before the last
         // step and where they are, as far on as the next step is due: they
         // move smoothly however the steps fall among the frames. (Put back

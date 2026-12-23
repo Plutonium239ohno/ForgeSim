@@ -28,9 +28,16 @@ impl View {
     }
 }
 
-/// Colour of a black body at temperature t (K), 0..1 per channel (after
-/// Tanner Helland's fit).
+/// Colour of a black body at temperature t (K), 0..1 per channel: from a
+/// table every 10 K (the fit's logarithms and powers, per cell per frame,
+/// were most of drawing's time).
 pub fn blackbody(t: f32) -> [f32; 3] {
+    static TABLE: std::sync::LazyLock<Vec<[f32; 3]>> = std::sync::LazyLock::new(|| (0..=3900).map(|k| blackbody_fit(1000.0 + 10.0 * k as f32)).collect());
+    TABLE[((t - 1000.0) * 0.1 + 0.5).clamp(0.0, 3900.0) as usize]
+}
+
+/// The black body's colour (after Tanner Helland's fit).
+fn blackbody_fit(t: f32) -> [f32; 3] {
     let t = (t / 100.0).clamp(10.0, 400.0);
     let r = if t <= 66.0 { 1.0 } else { (329.7 * (t - 60.0).powf(-0.1332) / 255.0).clamp(0.0, 1.0) };
     let g = if t <= 66.0 { ((99.47 * t.ln() - 161.12) / 255.0).clamp(0.0, 1.0) } else { (288.12 * (t - 60.0).powf(-0.0755) / 255.0).clamp(0.0, 1.0) };
@@ -46,11 +53,20 @@ pub fn blackbody(t: f32) -> [f32; 3] {
 
 /// How strongly something at t glows (0 below ~500 °C, 1 when white hot).
 fn glow(t: f32) -> f32 {
-    ((t - 760.0) / 1100.0).clamp(0.0, 1.0).powf(0.8)
+    if t <= 760.0 {
+        return 0.0;
+    }
+    ((t - 760.0) / 1100.0).min(1.0).powf(0.8)
 }
 
-/// A temperature map: black → blue → red → yellow → white (log scale).
+/// A temperature map: black → blue → red → yellow → white (log scale);
+/// from a table every kelvin up to where it is white.
 fn heat_map(t: f32) -> [f32; 3] {
+    static TABLE: std::sync::LazyLock<Vec<[f32; 3]>> = std::sync::LazyLock::new(|| (0..=4000).map(|k| heat_map_fit(k as f32)).collect());
+    TABLE[(t + 0.5).clamp(0.0, 4000.0) as usize]
+}
+
+fn heat_map_fit(t: f32) -> [f32; 3] {
     let x = ((t.max(1.0) / 200.0).ln() / (4000.0f32 / 200.0).ln()).clamp(0.0, 1.0);
     let stops: [(f32, [f32; 3]); 6] = [
         (0.0, [0.05, 0.05, 0.25]),
@@ -206,6 +222,8 @@ impl Tex {
 pub struct Canvas {
     pub image: Image,
     pub texture: Texture2D,
+    /// The view last painted.
+    pub view: Option<View>,
     /// The parts layers' fixed cells, and when each was last drawn.
     layers: Vec<(Option<Tex>, u32, View)>,
     /// Each moving object, drawn whole at its exact place and angle.
@@ -217,7 +235,7 @@ impl Canvas {
         let image = Image::gen_image_color(w as u16, h as u16, BLACK);
         let texture = Texture2D::from_image(&image);
         texture.set_filter(FilterMode::Nearest);
-        Canvas { image, texture, layers: Vec::new(), sprites: Default::default() }
+        Canvas { image, texture, view: None, layers: Vec::new(), sprites: Default::default() }
     }
 
     /// The parts layers and moving objects, made ready to draw.
@@ -276,15 +294,18 @@ impl Canvas {
     }
 
     pub fn paint(&mut self, w: &World, view: View) {
+        self.view = Some(view);
         let bg = [0.05, 0.05, 0.07];
         let gas_on = w.gas_active();
         use rayon::prelude::*;
+        let width = w.w;
         let px = self.image.get_image_data_mut();
-        px.par_iter_mut().enumerate().for_each(|(i, out)| {
+        px.par_chunks_mut(width).enumerate().for_each(|(y, row)| for (x, out) in row.iter_mut().enumerate() {
+            let i = y * width + x;
             if w.body[i] != 0 {
                 // A moving object's cell: the object is drawn whole, over it.
                 *out = rgba(bg);
-                return;
+                continue;
             }
             let m = w.mat[i];
             let x = mat::get(m);
