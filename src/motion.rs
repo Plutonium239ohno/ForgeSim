@@ -42,7 +42,11 @@ fn can_enter(w: &mut World, m_kind: Kind, wm: f32, j: usize) -> bool {
         Kind::Gas => m_kind != Kind::Gas,
         Kind::Liquid if matches!(m_kind, Kind::Powder | Kind::Liquid) => {
             let wj = w.weight(j);
-            wm > wj * 1.02 && w.rng.chance(0.5)
+            // (May sink through by chance: kept awake.)
+            wm > wj * 1.02 && {
+                w.mark(j);
+                w.rng.chance(0.5)
+            }
         }
         _ => false,
     }
@@ -59,13 +63,54 @@ pub fn step(w: &mut World) {
     const PRIMES: [usize; 6] = [7919, 104729, 1299709, 15485863, 32452843, 49979687];
     let stride = PRIMES.iter().copied().find(|p| n % p != 0).unwrap_or(1);
     let start = w.rng.below(n.max(1));
-    for k in 0..n {
+    // Only the awake tiles: bottom row first, each row's awake stretches
+    // (or for other gravity, the cells in the fresh order that are awake).
+    let spans = w.act.spans.clone();
+    // (Walked without listing them: a list of every cell cost more than
+    // the walk saved when all was awake.)
+    let mut k = 0usize;
+    let (mut row, mut si, mut x) = (height, 0usize, 0usize);
+    let (mut x0, mut x1) = (0usize, 0usize);
+    loop {
         let i = if vertical {
-            let row = height - 1 - k / width;
-            let col = k % width;
-            row * width + if flip { width - 1 - col } else { col }
+            // The next awake cell: bottom row first, its stretches in order
+            // (backwards when flipped).
+            if x >= x1 - x0 {
+                let mut found = false;
+                while !found {
+                    let sp = if row < height { &spans[row / crate::world::TILE] } else { &spans[0] };
+                    if row < height && si < sp.len() {
+                        let s = if flip { sp[sp.len() - 1 - si] } else { sp[si] };
+                        x0 = s.0;
+                        x1 = s.1;
+                        si += 1;
+                        x = 0;
+                        found = x1 > x0;
+                    } else {
+                        if row == 0 {
+                            break;
+                        }
+                        row -= 1;
+                        si = 0;
+                    }
+                }
+                if !found {
+                    break;
+                }
+            }
+            let col = if flip { x1 - 1 - x } else { x0 + x };
+            x += 1;
+            row * width + col
         } else {
-            (start + k * stride) % n
+            if k >= n {
+                break;
+            }
+            let i = (start + k * stride) % n;
+            k += 1;
+            if !w.awake_at(i) {
+                continue;
+            }
+            i
         };
         let m = w.mat[i];
         if m == mat::EMPTY || w.moved[i] == frame {
@@ -90,8 +135,15 @@ pub fn step(w: &mut World) {
                 fall(w, i, cx, cy, dir_index(gx, gy, r), x.kind, wm, runny)
             }
             // Fire clings to what it's burning: it drifts up slowly.
-            Kind::Gas if m == mat::FIRE && !w.rng.chance(0.2) => None,
-            Kind::Gas => rise(w, i, cx, cy, gx, gy),
+            // (A vapour drifts and jiggles: always awake.)
+            Kind::Gas if m == mat::FIRE && !w.rng.chance(0.2) => {
+                w.mark(i);
+                None
+            }
+            Kind::Gas => {
+                w.mark(i);
+                rise(w, i, cx, cy, gx, gy)
+            }
             _ => None,
         };
         if let Some(j) = moved_to {
@@ -154,6 +206,13 @@ fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm:
         return Some(at);
     }
     if !runny {
+        // (It may yet run this way next step, if there's room.)
+        if [1usize, 7, 2, 6].iter().any(|&s| {
+            let (dx, dy) = DIRS[(d + s) % 8];
+            w.nb(cx, cy, dx, dy).is_some_and(|j| matches!(mat::get(w.mat[j]).kind, Kind::Empty | Kind::Gas))
+        }) {
+            w.mark(i);
+        }
         return None;
     }
     // A liquid keeps the way it was flowing (one bit in its shade), so it

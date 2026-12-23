@@ -109,6 +109,7 @@ impl World {
     }
 
     fn aux_mut(&mut self, e: End) -> &mut u16 {
+        self.mark(e.cell as usize);
         if e.layer == 0 { &mut self.aux[e.cell as usize] } else { &mut self.layers[e.layer as usize - 1].aux[e.cell as usize] }
     }
 
@@ -457,6 +458,7 @@ fn set_valve(w: &mut World, e: End, open: bool) {
     let i = e.cell as usize;
     let to = if open { VALVE_OPEN } else { VALVE };
     if w.mat[i] != to {
+        w.mark(i);
         w.mat[i] = to;
     }
 }
@@ -469,10 +471,12 @@ pub fn valves(w: &mut World) {
     if !has(&w.mat, |m| m == VALVE_OPEN) {
         return;
     }
-    for i in 0..w.mat.len() {
+    // (An open valve keeps its tile awake.)
+    for i in w.awake_where(|i| w.mat[i] == VALVE_OPEN) {
         if w.mat[i] != VALVE_OPEN {
             continue;
         }
+        w.mark(i);
         let (x, y) = (i % w.w, i / w.w);
         let (gx, gy) = w.gravity_at(x, y);
         for (dx, dy) in crate::devices::DIRS {

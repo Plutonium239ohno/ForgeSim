@@ -656,6 +656,20 @@ pub fn step(w: &mut World, dt: f32) {
         crate::signals::go(w);
         open_push(w, h);
     }
+    mark_bodies(w);
+}
+
+/// The bodies and the sealed spaces beside them kept awake (the gas
+/// about a body is worked in many places).
+fn mark_bodies(w: &mut World) {
+    for b in &w.bodies.list {
+        for &(i, _) in &b.stamped {
+            w.mark(i as usize);
+        }
+    }
+    for &i in &w.bodies.sealed_cells {
+        w.mark(i as usize);
+    }
 }
 
 /// How far (cells) a body's motion may run on the gas's push as it
@@ -677,6 +691,7 @@ fn substeps(w: &World, dt: f32) -> usize {
 /// No bodies: no sealed spaces (the gas in them goes on as the rest).
 fn unseal(w: &mut World) {
     if w.bodies.had_sealed {
+        w.wake_all();
         w.sealed.fill(false);
         w.bodies.had_sealed = false;
     }
@@ -697,6 +712,7 @@ pub fn step_held(w: &mut World, dt: f32) {
         b.vel = v2(0.0, 0.0);
         b.omega = 0.0;
     }
+    mark_bodies(w);
 }
 
 /// a − b as an angle in (−π, π].

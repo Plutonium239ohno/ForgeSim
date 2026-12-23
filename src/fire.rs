@@ -137,10 +137,10 @@ pub fn step(w: &mut World, dt: f32) {
     let amb_o2 = w.settings.atmosphere.gas().o2;
     let vacuum = w.settings.atmosphere.is_vacuum();
     let ctx = Ctx { gas_on, cg, o2_cell, gas_mass, amb_o2, dt };
-    for i in 0..n {
+    w.each_awake(|w, i| {
         let m = w.mat[i];
         if m == EMPTY {
-            continue;
+            return;
         }
         let x = mat::get(m);
         let (cx, cy) = (i % w.w, i / w.w);
@@ -148,18 +148,20 @@ pub fn step(w: &mut World, dt: f32) {
         // ---- Burning ----
         // ---- Fire: lights what it touches, fades, needs oxygen ----
         if m == mat::FIRE {
+            w.mark(i);
             fire_cell(w, i, cx, cy, dt);
-            continue;
+            return;
         }
 
         if !vacuum && burn_here(w, i, cx, cy, &ctx) {
-            continue;
+            return;
         }
 
         // ---- Charring (wood → charcoal), with or without air ----
         if let Some((t0, into)) = x.chars
             && w.t[i] > t0
         {
+            w.mark(i);
             let rate = 0.004 * ((w.t[i] - t0) / 100.0).min(4.0);
             if w.rng.chance(rate * dt) {
                 let t = w.t[i];
@@ -175,7 +177,8 @@ pub fn step(w: &mut World, dt: f32) {
                 }
             }
         }
-    }
+    });
+    let _ = n;
     // Flame fronts: a flame runs through a fuel-air mixture far faster
     // than a cell a step (metres a second): vapour beside fresh flame gets a
     // few more goes this step.
@@ -184,7 +187,7 @@ pub fn step(w: &mut World, dt: f32) {
             let x = mat::get(m);
             x.kind == Kind::Gas && x.burn.is_some()
         };
-        let cells: Vec<usize> = (0..n).filter(|&i| fuel_gas(w.mat[i])).collect();
+        let cells: Vec<usize> = w.awake_where(|i| fuel_gas(w.mat[i]));
         for pass in 0..FLAME_PASSES {
             let mut any = false;
             for k in 0..cells.len() {
@@ -213,6 +216,8 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
     if !(w.t[i] >= b.ignite || (w.t[i] >= b.flash && near)) {
         return false;
     }
+    // (Alight, or may light by chance: kept awake.)
+    w.mark(i);
     // A vapour hot enough to light itself takes a while to (ignition
     // delay: a few tenths of a second just past its autoignition point,
     // milliseconds well beyond): a quick squeeze in a cylinder needn't

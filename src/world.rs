@@ -4,6 +4,7 @@
 use crate::alloy::Alloys;
 use crate::mat::{self, Kind, Mat, Transition, EMPTY, VOL};
 use crate::rng::Rng;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Which way things fall.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,6 +176,127 @@ impl Default for Settings {
     }
 }
 
+/// Side of the tiles the world sleeps in (the air's too).
+pub const TILE: usize = 32;
+
+/// Which tiles are worked on. A tile sleeps while nothing in it or beside
+/// it changes: every system that changes a cell marks its tile (`mark`),
+/// and so does one that could change it next step by chance (a fire that
+/// may spread, a reaction that may happen); things always at work (fires,
+/// devices, hot cells cooling) keep theirs awake by working. Below what
+/// would show (a hundredth of a kelvin, a stir of gas no one could see) a
+/// tile's last slight differences are left as they are.
+pub struct Activity {
+    pub tw: usize,
+    pub th: usize,
+    changed: Vec<std::sync::atomic::AtomicBool>,
+    all: bool,
+    /// Every tile awake this step (so no need to look).
+    pub every: bool,
+    /// Asleep tiles whose heat has settled too: left out of conduction's
+    /// beats (see `heat`) till woken.
+    pub still: Vec<bool>,
+    pub awake: Vec<bool>,
+    /// The world's width, and 2^42 over it: a cell's row by a multiply
+    /// (a divide, per cell, cost more than skipping tiles saved).
+    w: usize,
+    inv_w: u64,
+    /// Per row of tiles, the stretches of cells (x0..x1) awake.
+    pub spans: std::sync::Arc<Vec<Vec<(usize, usize)>>>,
+}
+
+/// FORGE_NO_SLEEP set: every tile worked on every step (as before tiles
+/// slept: to compare).
+fn no_sleep() -> bool {
+    static N: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("FORGE_NO_SLEEP").is_some());
+    *N
+}
+
+impl Activity {
+    /// Cell i's tile. (Exact while i × width < 2^42.)
+    #[inline]
+    pub fn tile(&self, i: usize) -> usize {
+        (self.tiler())(i)
+    }
+
+    /// `tile`, as a closure apart from the world (to use while it changes).
+    pub fn tiler(&self) -> impl Fn(usize) -> usize + Copy + Send + Sync {
+        let (w, inv, tw) = (self.w, self.inv_w, self.tw);
+        move |i| {
+            let y = ((i as u64 * inv) >> 42) as usize;
+            (y / TILE) * tw + (i - y * w) / TILE
+        }
+    }
+
+    pub fn new(w: usize, h: usize) -> Activity {
+        let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
+        Activity {
+            tw,
+            th,
+            changed: (0..tw * th).map(|_| std::sync::atomic::AtomicBool::new(true)).collect(),
+            all: true,
+            every: true,
+            still: vec![false; tw * th],
+            awake: vec![true; tw * th],
+            w,
+            inv_w: (1u64 << 42) / w.max(1) as u64 + 1,
+            spans: std::sync::Arc::new(vec![vec![(0, w)]; th]),
+        }
+    }
+
+    /// Per row of tiles, the stretches of cells in tiles set in `set`.
+    pub fn spans_of(&self, set: &[bool], w: usize) -> Vec<Vec<(usize, usize)>> {
+        (0..self.th)
+            .map(|ty| {
+                let mut v: Vec<(usize, usize)> = Vec::new();
+                for tx in 0..self.tw {
+                    if !set[ty * self.tw + tx] {
+                        continue;
+                    }
+                    let (x0, x1) = (tx * TILE, ((tx + 1) * TILE).min(w));
+                    match v.last_mut() {
+                        Some(l) if l.1 == x0 => l.1 = x1,
+                        _ => v.push((x0, x1)),
+                    }
+                }
+                v
+            })
+            .collect()
+    }
+
+    /// The tiles in `set` and those beside them (across a side or corner).
+    pub fn grown(&self, set: &[bool], wrap: bool) -> Vec<bool> {
+        let (tw, th) = (self.tw, self.th);
+        let mut out = set.to_vec();
+        for ty in 0..th {
+            for tx in 0..tw {
+                if !set[ty * tw + tx] {
+                    continue;
+                }
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let (mut x, mut y) = (tx as i32 + dx, ty as i32 + dy);
+                        if wrap {
+                            x = x.rem_euclid(tw as i32);
+                            y = y.rem_euclid(th as i32);
+                        }
+                        if x >= 0 && y >= 0 && (x as usize) < tw && (y as usize) < th {
+                            out[y as usize * tw + x as usize] = true;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The tiles marked changed so far this step.
+    pub fn changed_now(&self) -> Vec<bool> {
+        self.changed.iter().map(|c| c.load(Relaxed)).collect()
+    }
+}
+
+
 pub struct World {
     pub w: usize,
     pub h: usize,
@@ -216,6 +338,9 @@ pub struct World {
     pub(crate) airb: crate::air::Bufs,
     /// Air tiles awake last step (the air sleeps where it's still).
     pub air_awake: Vec<bool>,
+    /// Where anything is happening: the rest of the world sleeps (see
+    /// `Activity`).
+    pub act: Activity,
     // ---- Moving solid objects ----
     /// Which body each cell belongs to (0: none).
     pub body: Vec<u16>,
@@ -437,6 +562,102 @@ fn sparse(v: &[f32], usual: f32) -> Vec<(u32, f32)> {
 }
 
 impl World {
+    /// Mark cell i's tile as changed: it (and the tiles about it) will be
+    /// worked on next step. Callable from parallel code.
+    #[inline]
+    pub fn mark(&self, i: usize) {
+        let t = self.act.tile(i);
+        let c = &self.act.changed[t];
+        if !c.load(Relaxed) {
+            c.store(true, Relaxed);
+        }
+    }
+
+    /// Mark tile t as changed.
+    #[inline]
+    pub fn mark_tile(&self, t: usize) {
+        self.act.changed[t].store(true, Relaxed);
+    }
+
+    /// The tile cell i is in.
+    #[inline]
+    pub fn tile_of(&self, i: usize) -> usize {
+        self.act.tile(i)
+    }
+
+    /// Wake the whole world (after changes made from outside the step:
+    /// edits, loading, settings).
+    pub fn wake_all(&mut self) {
+        self.act.all = true;
+        self.act.every = true;
+        self.act.still.fill(false);
+        self.act.awake.fill(true);
+        self.act.spans = std::sync::Arc::new(vec![vec![(0, self.w)]; self.act.th]);
+    }
+
+    /// Run f on each cell in an awake tile, row by row (as `0..n` did).
+    pub fn each_awake(&mut self, mut f: impl FnMut(&mut World, usize)) {
+        let spans = self.act.spans.clone();
+        let w = self.w;
+        for y in 0..self.h {
+            for &(x0, x1) in &spans[y / TILE] {
+                for x in x0..x1 {
+                    f(self, y * w + x);
+                }
+            }
+        }
+    }
+
+    /// The cells in awake tiles that pass `f`, in order.
+    pub fn awake_where(&self, f: impl Fn(usize) -> bool) -> Vec<usize> {
+        let mut out = Vec::new();
+        for y in 0..self.h {
+            for &(x0, x1) in &self.act.spans[y / TILE] {
+                out.extend((y * self.w + x0..y * self.w + x1).filter(|&i| f(i)));
+            }
+        }
+        out
+    }
+
+    /// Whether cell i's tile is awake this step.
+    #[inline]
+    pub fn awake_at(&self, i: usize) -> bool {
+        self.act.every || self.act.awake[self.act.tile(i)]
+    }
+
+    /// The tiles awake this step: those changed last step and those about
+    /// them. (The air keeps its own: see `air`; heat flows where either is
+    /// awake.)
+    pub fn roll(&mut self) {
+        let wrap = self.settings.edges == Edges::Wrap;
+        let a = &mut self.act;
+        let (tw, th) = (a.tw, a.th);
+        let all = a.all || self.air_awake.len() != tw * th && !self.air_awake.is_empty() || no_sleep();
+        let ch: Vec<bool> = a.changed.iter().map(|c| c.swap(false, Relaxed)).collect();
+        for ty in 0..th {
+            for tx in 0..tw {
+                let mut on = all;
+                'n: for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        if on {
+                            break 'n;
+                        }
+                        let (mut x, mut y) = (tx as i32 + dx, ty as i32 + dy);
+                        if wrap {
+                            x = x.rem_euclid(tw as i32);
+                            y = y.rem_euclid(th as i32);
+                        }
+                        on = x >= 0 && y >= 0 && (x as usize) < tw && (y as usize) < th && ch[y as usize * tw + x as usize];
+                    }
+                }
+                a.awake[ty * tw + tx] = on;
+            }
+        }
+        a.all = false;
+        a.every = a.awake.iter().all(|&b| b);
+        a.spans = std::sync::Arc::new(a.spans_of(&a.awake, self.w));
+    }
+
     pub fn new(w: usize, h: usize, settings: Settings, seed: u64) -> World {
         let n = w * h;
         let mut rng = Rng::new(seed);
@@ -466,6 +687,7 @@ impl World {
             nb_buf: Vec::new(),
             airb: Default::default(),
             air_awake: Vec::new(),
+            act: Activity::new(w, h),
             body: vec![0; n],
             bodies: Default::default(),
             layers: (1..LAYERS).map(|_| Layer::new(n, settings.ambient)).collect(),
@@ -567,6 +789,7 @@ impl World {
         if s.w != self.w || s.h != self.h {
             return false;
         }
+        self.wake_all();
         self.mat.copy_from_slice(&s.mat);
         self.t.copy_from_slice(&s.t);
         self.aux.copy_from_slice(&s.aux);
@@ -850,7 +1073,8 @@ impl World {
         // (Only the cells that feel it: most of the world doesn't.)
         let mut cells = std::mem::take(&mut self.lp_cells);
         cells.clear();
-        cells.extend((0..n).filter(|&i| {
+        let _ = n;
+        cells.extend(self.awake_where(|i| {
             let m = self.mat[i];
             m != EMPTY && lite[m as usize].kind != mat::Kind::Empty && feels(m)
         }));
@@ -901,6 +1125,8 @@ impl World {
     /// together, so a falling stone pushes the air up out of its way).
     #[inline]
     pub fn swap_cells(&mut self, a: usize, b: usize) {
+        self.mark(a);
+        self.mark(b);
         self.mat.swap(a, b);
         self.t.swap(a, b);
         self.latent.swap(a, b);
@@ -917,6 +1143,7 @@ impl World {
     /// The gas in cell i pushed into the open cells beside it (mixed with
     /// theirs by amount), as something comes to fill i.
     pub fn displace_gas(&mut self, i: usize) {
+        self.mark(i);
         let g = self.gd[i];
         if g <= 0.0 {
             return;
@@ -962,6 +1189,7 @@ impl World {
     /// back to the pump's inlet with every drop: the air there came to
     /// 140 °C, and the charge leaked away.)
     pub fn carry(&mut self, a: usize, b: usize) {
+        self.mark(a);
         self.displace_gas(b);
         self.mat.swap(a, b);
         self.t.swap(a, b);
@@ -1003,6 +1231,7 @@ impl World {
     }
 
     pub fn set_aux(&mut self, i: usize, m: Mat, temp: f32, aux: u16) {
+        self.mark(i);
         self.sensors_at = None;
         self.body[i] = 0;
         self.mat[i] = m;
@@ -1020,6 +1249,7 @@ impl World {
 
     /// Empty a cell (the gas around flows in).
     pub fn clear_cell(&mut self, i: usize) {
+        self.mark(i);
         self.body[i] = 0;
         self.mat[i] = EMPTY;
         self.latent[i] = 0.0;
@@ -1029,6 +1259,7 @@ impl World {
 
     /// Paint one cell (of the layer being edited).
     pub fn paint_cell(&mut self, i: usize, b: &Brush) {
+        self.mark(i);
         self.sensors_at = None;
         if self.edit > 0 {
             let amb = self.settings.ambient;
@@ -1165,9 +1396,11 @@ impl World {
             let dk = rate * if square { 1.0 } else { f } * dt;
             if self.mat[i] == EMPTY {
                 if gas {
+                    self.mark(i);
                     self.set_gt(i, (self.gt[i] + dk).clamp(1.0, 6000.0));
                 }
             } else if mat::get(self.mat[i]).device.is_none() {
+                self.mark(i);
                 self.t[i] = (self.t[i] + dk).clamp(1.0, 6000.0);
             }
         }
@@ -1175,6 +1408,7 @@ impl World {
 
     /// Empty everything (keeps the settings), gas back to the atmosphere.
     pub fn clear(&mut self) {
+        self.wake_all();
         let gas = self.settings.atmosphere.gas();
         let amb = self.settings.ambient;
         self.mat.fill(EMPTY);
@@ -1208,6 +1442,7 @@ impl World {
     /// the gas around), taken back from its neighbours. Boiling in a closed
     /// vessel raises the pressure; condensing there lowers it again.
     pub fn vapour_condensed(&mut self, i: usize) {
+        self.mark(i);
         let p = self.pr[i].max(0.0);
         self.gd[i] = -1.0;
         let (x, y) = (i % self.w, i / self.w);
@@ -1250,6 +1485,7 @@ impl World {
     /// The gas everywhere back to one atmosphere (its amount worked out
     /// again from its temperature).
     pub fn reset_gas(&mut self) {
+        self.wake_all();
         self.open_mask.clear();
         self.air_awake.clear();
         self.pr.fill(1.0);
@@ -1273,6 +1509,7 @@ impl World {
     /// A new atmosphere: the gas is replaced everywhere at the ambient
     /// temperature.
     pub fn set_atmosphere(&mut self, a: Atmosphere) {
+        self.wake_all();
         self.settings.atmosphere = a;
         let gas = a.gas();
         self.o2.fill(gas.o2);
@@ -1311,6 +1548,7 @@ impl World {
     /// changes by `dt × heat_speed`.
     pub fn step(&mut self, dt: f32) {
         self.frame = self.frame.wrapping_add(1).max(1);
+        self.roll();
         crate::signals::begin(self);
         crate::motion::step(self);
         crate::bodies::step(self, dt);
@@ -1332,5 +1570,19 @@ impl World {
         }
         crate::devices::hold(self);
         self.time += dh as f64;
+    }
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+    #[test]
+    fn tile_by_multiply_matches_divide() {
+        for &(w, h) in &[(1usize, 1usize), (7, 5), (33, 65), (960, 544), (1920, 1088), (4097, 3001)] {
+            let a = Activity::new(w, h);
+            for i in (0..w * h).step_by(((w * h) / 20000).max(1)).chain([w * h - 1]) {
+                assert_eq!(a.tile(i), (i / w / TILE) * a.tw + (i % w) / TILE, "w {w} i {i}");
+            }
+        }
     }
 }
