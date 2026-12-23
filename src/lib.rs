@@ -20,3 +20,16 @@ pub mod save;
 pub mod signals;
 pub mod clip;
 pub mod bodies;
+
+/// The worker threads: one per core, not per hardware thread (two threads
+/// sharing a core only fight over its caches and memory here: 4% slower on
+/// a Ryzen 7 5800H, and hotter). RAYON_NUM_THREADS still decides if set.
+pub fn threads() {
+    if std::env::var_os("RAYON_NUM_THREADS").is_some() {
+        return;
+    }
+    let all = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let smt = std::fs::read_to_string("/sys/devices/system/cpu/smt/active").is_ok_and(|s| s.trim() == "1");
+    let n = if smt && all >= 4 { all / 2 } else { all };
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(n).build_global();
+}

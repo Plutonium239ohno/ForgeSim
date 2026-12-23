@@ -176,6 +176,7 @@ fn dev_app(app: &mut App, w: &mut World) {
 
 #[macroquad::main(conf)]
 async fn main() {
+    forge_sim::threads();
     let seed = env("FORGE_SEED").and_then(|s| s.parse().ok()).unwrap_or_else(|| miniquad::date::now().to_bits());
     let settings = dev_settings();
     let (cw, ch) = world_size();

@@ -4,6 +4,7 @@ use forge_sim::world::{Settings, World};
 use forge_sim::*;
 use std::time::Instant;
 fn main() {
+    forge_sim::threads();
     let a: Vec<String> = std::env::args().collect();
     let scene: usize = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(8);
     let steps: usize = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(300);
