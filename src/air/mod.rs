@@ -98,6 +98,14 @@ const SOLVE_TOL: f32 = 1e-2;
 const CG_ITERS: usize = 30;
 const CG_CELLS: usize = 6_000_000;
 const CG_MOST: usize = 300;
+/// Wrapped round, as many times more. (The solve's guide takes the wrapped
+/// edges as walls: only the iterations reach across, and a wide wrapped
+/// world takes twice as many as an open one, 40 to 60. Cut off at 47, the
+/// seams were left out by more than the rest, step on step: fast flows
+/// across them (fan jets running round the world) fed that back till the
+/// corner where the seams meet swung between top and bottom, doubling each
+/// time, and the air blew up to the temperature cap in a few steps.)
+const WRAP_ITERS: usize = 3;
 /// Rounds settling what the gas carries (see `flow::settle_shares`).
 const SHARE_ITERS: usize = 12;
 const SHARE_TOL: f32 = 1e-2;
@@ -718,7 +726,7 @@ pub fn begin(w: &mut World, dt: f32) -> Option<Pending> {
         heat_on,
         vmax,
     };
-    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST));
+    let most = CG_ITERS.max((CG_CELLS / (width * h).max(1)).min(CG_MOST)) * if wrap { WRAP_ITERS } else { 1 };
 
     // ---- On the GPU, if there is one: all of what follows to the hand-back ----
     let pending = {
