@@ -303,6 +303,18 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
     let void = w.settings.edges == Edges::Void;
     let wrap = w.settings.edges == Edges::Wrap;
     let lite = mat::lite();
+    // Worked on: tiles awake, or changed so far this step, and those beside
+    // them (a neighbour's change alters a cell's neighbours). The rest
+    // haven't changed: as they were, the air there asleep.
+    let proc: Vec<bool> = if first || w.act.awake.len() != tw * th {
+        vec![true; tw * th]
+    } else {
+        let mut c = w.act.changed_now();
+        for (k, a) in w.act.awake.iter().enumerate() {
+            c[k] |= *a || w.air_awake.get(k).copied().unwrap_or(false);
+        }
+        w.act.grown(&c, wrap)
+    };
     let wr: &World = w;
     let rows: Vec<(Vec<bool>, Vec<usize>)> = m
         .par_chunks_mut(width * TILE)
@@ -314,67 +326,82 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
             let mut act = vec![first; tw];
             let mut opened = Vec::new();
             let base = ty * TILE * width;
-            for k in 0..mc.len() {
-                let i = base + k;
-                let (x, y) = (k % width, ty * TILE + k / width);
-                let mt = wr.mat[i];
-                let lt = lite[mt as usize];
-                let o = lt.open;
-                let tx = x / TILE;
-                if mc[k] != o || first {
-                    act[tx] |= mc[k] != o;
-                    if o {
-                        if gc[k] < 0.0 || first {
-                            opened.push(i);
+            let rows_here = mc.len() / width;
+            // (The stretches of tiles worked on, side by side ones joined.)
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            for tx in (0..tw).filter(|&tx| proc[ty * tw + tx]) {
+                let (a, b) = (tx * TILE, ((tx + 1) * TILE).min(width));
+                match runs.last_mut() {
+                    Some(r) if r.1 == a => r.1 = b,
+                    _ => runs.push((a, b)),
+                }
+            }
+            for r in 0..rows_here {
+                for &(xa, xb) in &runs {
+                    for x in xa..xb {
+                        let k = r * width + x;
+                        let i = base + k;
+                        let y = ty * TILE + r;
+                        let mt = wr.mat[i];
+                        let lt = lite[mt as usize];
+                        let o = lt.open;
+                        let tx = x / TILE;
+                        if mc[k] != o || first {
+                            act[tx] |= mc[k] != o;
+                            if o {
+                                if gc[k] < 0.0 || first {
+                                    opened.push(i);
+                                }
+                            } else {
+                                gc[k] = -1.0;
+                            }
                         }
-                    } else {
-                        gc[k] = -1.0;
+                        mc[k] = o;
+                        let mut c = 0u8;
+                        if o {
+                            c |= F_OPEN;
+                            match lt.kind {
+                                Kind::Powder => c |= F_POWDER,
+                                Kind::Gas => c |= F_VAPOUR,
+                                _ => {}
+                            }
+                            if mt == FAN && wr.aux[i] & crate::signals::OFF == 0 {
+                                c |= F_FAN;
+                            }
+                            if mt == TURBINE {
+                                c |= F_TURBINE;
+                            }
+                            if wr.sealed[i] {
+                                c |= F_SEALED;
+                            }
+                        }
+                        cc[k] = c;
+                        // Neighbours (from their materials: their mask may not be
+                        // refreshed yet).
+                        let (up, dn) = row_nbs(y, width, h, wrap);
+                        let mut bits = 0u8;
+                        for (d, j) in nbs(x, y * width, width, up, dn, wrap).into_iter().enumerate() {
+                            match j {
+                                Some(j) if lite[wr.mat[j] as usize].open => bits |= OPEN_BIT << d,
+                                Some(_) => {}
+                                None if void => bits |= OUT_BIT << d,
+                                None => {}
+                            }
+                        }
+                        fc[k] = bits;
+                        if o && !act[tx] {
+                            let p = wr.pr[i];
+                            let t = if c & F_VAPOUR != 0 { wr.t[i] } else { wr.gt[i] };
+                            act[tx] = wr.u[i].abs() + wr.v[i].abs() > EPS_V
+                                || (heat_on && (t - amb).abs() > EPS_T)
+                                || wr.soot[i] > EPS_SOOT
+                                || (wr.o2[i] - o2_amb).abs() > EPS_O2
+                                || c & (F_FAN | F_TURBINE) != 0
+                                || (bits & OPEN_BIT != 0 && (wr.pr[i + if x + 1 < width { 1 } else { 0 }] - p).abs() > EPS_P)
+                                || (bits & (OPEN_BIT << 2) != 0 && dn.is_some_and(|d| (wr.pr[d + x] - p).abs() > EPS_P))
+                                || (bits & 0xf0 != 0 && (p - 1.0).abs() > EPS_P);
+                        }
                     }
-                }
-                mc[k] = o;
-                let mut c = 0u8;
-                if o {
-                    c |= F_OPEN;
-                    match lt.kind {
-                        Kind::Powder => c |= F_POWDER,
-                        Kind::Gas => c |= F_VAPOUR,
-                        _ => {}
-                    }
-                    if mt == FAN && wr.aux[i] & crate::signals::OFF == 0 {
-                        c |= F_FAN;
-                    }
-                    if mt == TURBINE {
-                        c |= F_TURBINE;
-                    }
-                    if wr.sealed[i] {
-                        c |= F_SEALED;
-                    }
-                }
-                cc[k] = c;
-                // Neighbours (from their materials: their mask may not be
-                // refreshed yet).
-                let (up, dn) = row_nbs(y, width, h, wrap);
-                let mut bits = 0u8;
-                for (d, j) in nbs(x, y * width, width, up, dn, wrap).into_iter().enumerate() {
-                    match j {
-                        Some(j) if lite[wr.mat[j] as usize].open => bits |= OPEN_BIT << d,
-                        Some(_) => {}
-                        None if void => bits |= OUT_BIT << d,
-                        None => {}
-                    }
-                }
-                fc[k] = bits;
-                if o && !act[tx] {
-                    let p = wr.pr[i];
-                    let t = if c & F_VAPOUR != 0 { wr.t[i] } else { wr.gt[i] };
-                    act[tx] = wr.u[i].abs() + wr.v[i].abs() > EPS_V
-                        || (heat_on && (t - amb).abs() > EPS_T)
-                        || wr.soot[i] > EPS_SOOT
-                        || (wr.o2[i] - o2_amb).abs() > EPS_O2
-                        || c & (F_FAN | F_TURBINE) != 0
-                        || (bits & OPEN_BIT != 0 && (wr.pr[i + if x + 1 < width { 1 } else { 0 }] - p).abs() > EPS_P)
-                        || (bits & (OPEN_BIT << 2) != 0 && dn.is_some_and(|d| (wr.pr[d + x] - p).abs() > EPS_P))
-                        || (bits & 0xf0 != 0 && (p - 1.0).abs() > EPS_P);
                 }
             }
             (act, opened)
@@ -656,6 +683,12 @@ pub fn begin(w: &mut World, dt: f32) -> Option<Pending> {
     let mut clock = std::time::Instant::now();
     let (spans, edge) = refresh_open(w, &mut b);
     let live = merge_spans(&spans, &edge);
+    // (All still: nothing to do.)
+    if live.iter().all(|r| r.is_empty()) {
+        lap(0, &mut clock);
+        w.airb = b;
+        return None;
+    }
     // The air grid: its cells twice the world's, so its speeds (cells/s)
     // and accelerations half.
     let (width, h) = (b.co.w, b.co.h);

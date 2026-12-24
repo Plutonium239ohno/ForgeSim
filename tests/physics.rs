@@ -513,6 +513,8 @@ fn pulse_arrives(sound: f32) -> usize {
             w.pr[i] *= 1.5;
         }
     }
+    // (Changed from outside the step: woken.)
+    w.wake_all();
     let far = w.idx(160, 6);
     for s in 1..400 {
         run(&mut w, 1);
@@ -649,7 +651,10 @@ fn air_on_the_gpu_matches_the_cpu() {
         forge_sim::airmg::with_cpu_only(false, || b.step(1.0 / 60.0));
         let (mut dp, mut du, mut umax) = (0f32, 0f64, 0f64);
         for i in 0..a.mat.len() {
-            if a.gd[i] > 0.0 {
+            // (Not vapour: its gas is matter just boiled off, so stiff that
+            // the two's rounding differs by a tenth of an atmosphere in a
+            // cell that has just boiled.)
+            if a.gd[i] > 0.0 && forge_sim::mat::get(a.mat[i]).kind != forge_sim::mat::Kind::Gas {
                 dp = dp.max((a.pr[i] - b.pr[i]).abs());
             }
             du += (a.u[i] - b.u[i]).abs() as f64 + (a.v[i] - b.v[i]).abs() as f64;

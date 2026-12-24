@@ -25,12 +25,11 @@ fn sparks(w: &mut World) {
     if w.bodies.is_empty() && touched.is_empty() {
         return;
     }
-    for i in 0..w.mat.len() {
-        if w.mat[i] != SPARK {
-            continue;
-        }
+    let wires = w.awake_where(|i| w.mat[i] == SPARK);
+    for i in wires {
         // The low bits count down how long it shows lit.
         if w.aux[i] & 0xff > 0 {
+            w.mark(i);
             w.aux[i] -= 1;
         }
         let (x, y) = (i % w.w, i / w.w);
@@ -49,6 +48,7 @@ fn sparks(w: &mut World) {
         }
         stack.push(s);
         while let Some(i) = stack.pop() {
+            w.mark(i);
             w.aux[i] = (w.aux[i] & !0xff) | 6;
             let (x, y) = (i % w.w, i / w.w);
             for (dx, dy) in DIRS {
@@ -101,12 +101,12 @@ fn check_valve(w: &mut World, i: usize, x: usize, y: usize) {
 /// Heaters and coolers back to their set temperature (after heat has
 /// flowed: they are sources and sinks without limit).
 pub fn hold(w: &mut World) {
-    for i in 0..w.mat.len() {
+    w.each_awake(|w, i| {
         let m = w.mat[i];
         if (m == HEATER || m == COOLER) && w.aux[i] & OFF == 0 {
             w.t[i] = w.aux[i].max(1) as f32;
         }
-    }
+    });
 }
 
 pub fn step(w: &mut World, _dt: f32, _dh: f32) {
@@ -115,12 +115,16 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
     crate::signals::step(w);
     sparks(w);
     crate::signals::valves(w);
-    for i in 0..n {
+    let _ = n;
+    // (A device at work keeps its tile awake.)
+    let cells = w.awake_where(|i| is_device(w.mat[i]));
+    for i in cells {
         let m = w.mat[i];
-        // Switched off by a signal: idle.
+        // (Changed by an earlier one this step.)
         if !is_device(m) || w.aux[i] & OFF != 0 {
             continue;
         }
+        w.mark(i);
         let (x, y) = (i % w.w, i / w.w);
         match m {
             HEATER | COOLER => {

@@ -117,6 +117,7 @@ pub(super) fn restamp(w: &mut World, from: &[(V2, f32)]) {
         for &(i, _) in &b.stamped {
             let i = i as usize;
             if w.body[i] == b.id {
+                w.mark(i);
                 w.body[i] = 0;
                 w.mat[i] = EMPTY;
                 w.latent[i] = 0.0;
@@ -229,6 +230,7 @@ pub(super) fn restamp(w: &mut World, from: &[(V2, f32)]) {
                 squeeze(w, i, j);
             }
             let c = &b.cells[k];
+            w.mark(i);
             w.mat[i] = c.mat;
             w.t[i] = c.t;
             w.latent[i] = c.latent;

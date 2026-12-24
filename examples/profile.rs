@@ -32,6 +32,7 @@ fn main() {
     let t0 = Instant::now();
     for _ in 0..steps {
         w.frame = w.frame.wrapping_add(1).max(1);
+        w.roll();
         let dh = dt * w.settings.heat_speed;
         let mut lap = |k: usize, f: &mut dyn FnMut(&mut World), w: &mut World| { let s = Instant::now(); f(w); t[k] += s.elapsed().as_secs_f64(); };
         lap(0, &mut |w| motion::step(w), &mut w);
@@ -64,7 +65,7 @@ fn main() {
         println!("  gpu air (ms/step): upload {:.2}, encode {:.2}, wait {:.2}, download {:.2}; rounds per step {:.2}", t(0) / 1e6 / per, t(1) / 1e6 / per, t(2) / 1e6 / per, t(3) / 1e6 / per, t(4) / solves);
     }
     let awake = w.air_awake.iter().filter(|&&a| a).count();
-    println!("awake tiles {awake}/{}", w.air_awake.len());
+    println!("awake tiles {awake}/{} (air), {}/{} (world)", w.air_awake.len(), w.act.awake.iter().filter(|&&a| a).count(), w.act.awake.len());
 }
 
 fn air_gpu_count() -> f64 {

@@ -69,6 +69,7 @@ fn mix(w: &mut World, i: usize, j: usize) {
     };
     let e = w.cap(i) * w.t[i] + w.cap(j) * w.t[j];
     for c in [i, j] {
+        w.mark(c);
         w.mat[c] = m;
         w.aux[c] = aux;
     }
@@ -83,10 +84,11 @@ const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 pub fn step(w: &mut World, dh: f32) {
     let n = w.mat.len();
     let mut blasts: Vec<(usize, Blast)> = Vec::new();
-    for i in 0..n {
+    let _ = n;
+    w.each_awake(|w, i| {
         let m = w.mat[i];
         if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY {
-            continue;
+            return;
         }
         let (x, y) = (i % w.w, i / w.w);
         // ---- Molten metals mix ----
@@ -95,23 +97,24 @@ pub fn step(w: &mut World, dh: f32) {
                 if let Some(j) = w.nb(x, y, dx, dy)
                     && mat::is_molten_metal(w.mat[j])
                     && !same_metal(w, i, j)
-                    && w.rng.chance(0.5)
+                    && { w.mark(i); w.rng.chance(0.5) }
                 {
                     mix(w, i, j);
                 }
             }
-            continue;
+            return;
         }
         match m {
             // ---- Cracking: heavy oil breaks into lighter above ~450 °C ----
             TAR | OIL_VAPOUR => {
                 let t = w.t[i];
                 if t < 720.0 || (m == OIL_VAPOUR && w.aux[i] == 0) {
-                    continue;
+                    return;
                 }
+                w.mark(i);
                 let rate = 0.01 * ((t - 720.0) / 100.0).min(4.0);
                 if !w.rng.chance(rate * dh) {
-                    continue;
+                    return;
                 }
                 if m == TAR {
                     if w.rng.chance(0.3) {
@@ -139,7 +142,11 @@ pub fn step(w: &mut World, dh: f32) {
             _ if mat::get(m).metal == Some(3) || unpowdered(m) == Some(LITHIUM) => {
                 for (dx, dy) in N4 {
                     let Some(j) = w.nb(x, y, dx, dy) else { continue };
-                    if w.mat[j] != WATER || !w.rng.chance((0.05 * dh).min(1.0)) {
+                    if w.mat[j] != WATER {
+                        continue;
+                    }
+                    w.mark(i);
+                    if !w.rng.chance((0.05 * dh).min(1.0)) {
                         continue;
                     }
                     let used = 0.2f32.min(w.fuel[i]);
@@ -158,7 +165,7 @@ pub fn step(w: &mut World, dh: f32) {
             }
             _ => react(w, i, m, x, y, dh, &mut blasts),
         }
-    }
+    });
     for (i, b) in blasts {
         if mat::blast(w.mat[i]).is_some() {
             explode(w, i, b);
@@ -188,12 +195,14 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
         IRON => {
             let o2 = airy(w, x, y);
             if o2 > 0.05 && t > 900.0 {
+                w.mark(i);
                 if w.rng.chance((4e-4 * dh * o2 / 0.21).min(1.0)) {
                     w.set(i, WUSTITE, t);
                 }
             } else if t < 373.0 && touching(w, x, y, |n| n == WATER).is_some() {
                 // Water carries dissolved oxygen; at the waterline (air
                 // too) it rusts fastest.
+                w.mark(i);
                 let rate = if o2 > 0.05 { 6e-4 } else { 1.5e-4 };
                 if w.rng.chance((rate * dh).min(1.0)) {
                     w.set(i, HEMATITE, t);
@@ -206,6 +215,7 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
                 return;
             }
             let Some(c) = touching(w, x, y, is_carbon) else { return };
+            w.mark(i);
             let rate = 0.01 * ((t - 1100.0) / 300.0).min(2.0);
             if w.rng.chance((rate * dh).min(1.0)) {
                 // Taking the oxygen away costs heat.
@@ -218,7 +228,11 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
         }
         // ---- Thermite: aluminium takes the oxygen from rust, white hot ----
         THERMITE => {
-            if t < 1470.0 || !w.rng.chance(0.35) {
+            if t < 1470.0 {
+                return;
+            }
+            w.mark(i);
+            if !w.rng.chance(0.35) {
                 return;
             }
             let out = if w.rng.chance(0.45) { MOLTEN_IRON } else { ALUMINA };
@@ -226,6 +240,7 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
             for (dx, dy) in N4 {
                 if let Some(j) = w.nb(x, y, dx, dy) {
                     if w.mat[j] == THERMITE {
+                        w.mark(j);
                         w.t[j] = w.t[j].max(1500.0);
                     } else if w.mat[j] == EMPTY && w.rng.chance(0.3) {
                         w.set(j, FIRE, 2500.0);
@@ -238,18 +253,26 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
             let lit = w.fuel[i] < 1.0;
             if !lit {
                 if t > 500.0 || touching(w, x, y, |n| n == FIRE).is_some() {
+                    w.mark(i);
                     w.fuel[i] = 0.999;
                 }
                 return;
             }
+            w.mark(i);
             w.fuel[i] -= 0.08;
             w.t[i] = w.t[i].max(1100.0);
             for (dx, dy) in N4 {
                 let Some(j) = w.nb(x, y, dx, dy) else { continue };
                 match w.mat[j] {
-                    FUSE if w.fuel[i] < 0.5 && w.fuel[j] >= 1.0 => w.fuel[j] = 0.999,
+                    FUSE if w.fuel[i] < 0.5 && w.fuel[j] >= 1.0 => {
+                        w.mark(j);
+                        w.fuel[j] = 0.999
+                    }
                     EMPTY if w.rng.chance(0.08) => w.set(j, FIRE, 1300.0),
-                    n if mat::blast(n).is_some() || n == THERMITE => w.t[j] = w.t[j].max(1500.0),
+                    n if mat::blast(n).is_some() || n == THERMITE => {
+                        w.mark(j);
+                        w.t[j] = w.t[j].max(1500.0)
+                    }
                     _ => {}
                 }
             }
@@ -261,6 +284,9 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
         OXYGEN => {
             let want = (1.0 - w.o2[i]).max(0.0);
             let take = want.min(w.fuel[i] * 4.0);
+            if take > 0.0 {
+                w.mark(i);
+            }
             w.o2[i] += take;
             w.fuel[i] -= take / 4.0;
             if w.fuel[i] <= 0.01 {
@@ -292,6 +318,7 @@ fn deflagrate(w: &mut World, i: usize, x: usize, y: usize, b: Blast) {
     w.soot[i] = (w.soot[i] + 0.15).min(1.0);
     for (dx, dy) in [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)] {
         let Some(j) = w.nb(x, y, dx, dy) else { continue };
+        w.mark(j);
         if w.mat[j] == GUNPOWDER {
             w.t[j] = w.t[j].max(700.0);
         } else if w.mat[j] != EMPTY && mat::get(w.mat[j]).device.is_none() {
@@ -332,6 +359,7 @@ pub fn explode(w: &mut World, c: usize, b: Blast) {
     cells.sort_by(|a, b| b.0.total_cmp(&a.0));
     let gas = w.gas_active();
     for (d, j, ux, uy) in cells {
+        w.mark(j);
         let f = 1.0 - d / r;
         let m = w.mat[j];
         let x = mat::get(m);

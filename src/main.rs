@@ -729,6 +729,15 @@ async fn main() {
             sel.start = None;
         }
 
+        // Input (it may have changed the world anywhere: the whole of it
+        // woken, the sleeping parts too).
+        let input = [MouseButton::Left, MouseButton::Right, MouseButton::Middle].iter().any(|&b| is_mouse_button_down(b) || is_mouse_button_released(b))
+            || !get_keys_down().is_empty()
+            || !get_keys_released().is_empty();
+        if input {
+            w.wake_all();
+        }
+        let input = input || mouse_wheel() != (0.0, 0.0);
         // ---- Step ----
         if !app.paused || app.step_once {
             let t0 = Instant::now();
@@ -760,10 +769,6 @@ async fn main() {
 
         // ---- Draw ----
         clear_background(Color::from_rgba(8, 8, 11, 255));
-        let input = [MouseButton::Left, MouseButton::Right, MouseButton::Middle].iter().any(|&b| is_mouse_button_down(b) || is_mouse_button_released(b))
-            || !get_keys_down().is_empty()
-            || !get_keys_released().is_empty()
-            || mouse_wheel() != (0.0, 0.0);
         if input || canvas.view != Some(app.view) {
             repaint = 2;
         }
