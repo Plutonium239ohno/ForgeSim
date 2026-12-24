@@ -5,7 +5,7 @@ use crate::devices::is_device;
 use crate::mat::*;
 use crate::world::World;
 
-pub const SCENES: [(&str, &str); 11] = [
+pub const SCENES: [(&str, &str); 12] = [
     ("Empty", "a clean world with a stone floor"),
     ("Coal hearth", "burning coal under a chimney, an iron bar over it: the draught pulls air in low"),
     ("Smelting pot", "copper in a crucible sunk in charcoal, air drawn in by the fire alone"),
@@ -17,6 +17,7 @@ pub const SCENES: [(&str, &str); 11] = [
     ("Engine", "a two-stroke alcohol engine: a fan blows fuel and air in through the ports, a contact the flywheel's cam passes fires the spark plug (wired: W shows it), the piston turns the flywheel"),
     ("Signals", "sensors and virtual wires (W shows them): a switch opens a valve under a tank (click it with W), a clock runs a heater, a heat sensor keeps another heater near its set point, a contact feels a piston sliding down a slope"),
     ("Jet engine", "a turbojet on a stand: three fan stages squeeze the air into a combustor, methane fed in on its axis burns on a glow plug, the hot gas runs a turbine and leaves through the nozzle; gauges read the combustor's pressure, the jet's speed and its heat"),
+    ("Forge inside", "a blown forge full of charcoal; inside the coal (layer 1: press L) a crucible of copper and tin melts into bronze"),
 ];
 
 /// Cells per centimetre.
@@ -204,6 +205,30 @@ pub fn load(w: &mut World, k: usize) {
             }
         }
         10 => jet(w, &l),
+        11 => {
+            // The blown forge, its pot all charcoal (lit at the bottom),
+            // the tuyere's fan blowing in.
+            l.rect(w, -14.0, 0.0, -10.0, 26.0, BRICK, amb);
+            l.rect(w, 10.0, 0.0, 14.0, 26.0, BRICK, amb);
+            l.rect(w, 10.0, 6.0, 14.0, 8.5, EMPTY, amb);
+            l.rect(w, 14.0, 4.0, 36.0, 6.0, BRICK, amb);
+            l.rect(w, 14.0, 8.5, 36.0, 10.5, BRICK, amb);
+            l.rect(w, -10.0, 0.0, 10.0, 22.0, CHARCOAL, amb);
+            l.rect(w, -10.0, 0.0, 10.0, 14.0, CHARCOAL, 1300.0);
+            l.rect_aux(w, 28.0, 6.0, 29.0, 8.5, FAN, amb, 2);
+            // Inside the coal, on layer 1: a fireclay crucible, tin
+            // between two layers of copper.
+            w.swap_slice(1);
+            l.rect(w, -4.5, 7.0, 4.5, 8.0, BRICK, amb);
+            l.rect(w, -4.5, 7.0, -3.5, 20.0, BRICK, amb);
+            l.rect(w, 3.5, 7.0, 4.5, 20.0, BRICK, amb);
+            l.rect(w, -3.5, 8.0, 3.5, 10.0, COPPER, amb);
+            l.rect(w, -3.5, 10.0, 3.5, 11.0, TIN, amb);
+            l.rect(w, -3.5, 11.0, 3.5, 13.0, COPPER, amb);
+            w.swap_slice(1);
+            w.layers[0].count();
+            w.layers[0].wake_all();
+        }
         _ => {}
     }
     // Gas in open space starts at the ambient temperature.
