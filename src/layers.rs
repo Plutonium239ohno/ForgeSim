@@ -59,7 +59,9 @@ pub fn couple(w: &mut World, live: &[u8], dt: f32) {
                 let mut c: [(usize, f32, f32, f32, bool); 5] = [(0, 0.0, 0.0, 0.0, false); 5];
                 let mut n = 0;
                 let m0 = wr.mat[i];
-                if m0 != EMPTY {
+                // (A pump at the place takes no part: it takes no heat.)
+                if mat::insulated(m0) {
+                } else if m0 != EMPTY {
                     let t = unsafe { *wt.0.add(i) };
                     c[n] = (0, t, wr.cap_of(m0, wr.aux[i]), wr.cond_of(m0, wr.aux[i], t), false);
                     n += 1;
@@ -70,7 +72,7 @@ pub fn couple(w: &mut World, live: &[u8], dt: f32) {
                 for (q, &k) in live.iter().enumerate() {
                     let l = &wr.layers[k as usize - 1];
                     let m = l.mat[i];
-                    if m == EMPTY {
+                    if m == EMPTY || mat::insulated(m) {
                         continue;
                     }
                     let t = unsafe { *lt[q].0.add(i) };
@@ -122,6 +124,25 @@ pub fn couple(w: &mut World, live: &[u8], dt: f32) {
             }
         }
     });
+}
+
+/// Turbines on layers: the power the air gave them (worked out with the
+/// world's, at their places).
+pub fn turbines(w: &mut World, live: &[u8]) {
+    for &k in live {
+        let l = &mut w.layers[k as usize - 1];
+        let spans = l.act.spans.clone();
+        for y in 0..w.h {
+            for &(x0, x1) in &spans[y / TILE] {
+                for i in y * w.w + x0..y * w.w + x1 {
+                    if l.mat[i] == mat::TURBINE && w.mat[i] != mat::TURBINE {
+                        // (Kept there too: the air smooths it step to step.)
+                        l.power[i] = w.power[i];
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Vapour on a layer, where the world is open at its place, joins the

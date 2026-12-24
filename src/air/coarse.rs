@@ -188,7 +188,7 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
                         }
                         if f & F_FAN != 0 {
                             fans = true;
-                            let (dx, dy) = DIRS[(w.aux[i] & 3) as usize];
+                            let (dx, dy) = DIRS[((f >> FAN_SHIFT) & 3) as usize];
                             fanv[0] += dx as f32;
                             fanv[1] += dy as f32;
                         }

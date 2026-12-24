@@ -1765,6 +1765,7 @@ impl World {
         if let Some(p) = air {
             crate::air::finish(self, p);
         }
+        crate::layers::turbines(self, &live);
         crate::devices::hold(self);
         self.each_layer(&live, crate::devices::hold);
         for &k in &live {

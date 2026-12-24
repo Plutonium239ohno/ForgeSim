@@ -117,3 +117,31 @@ fn fire_on_a_layer_breathes_the_worlds_air() {
     assert!(o2(&w) < before * 0.98, "the charcoal on layer 1 took the world's oxygen: {} → {}", before, o2(&w));
 }
 
+
+#[test]
+fn pumps_take_and_give_no_heat() {
+    let mut w = world(60, 40);
+    // A heater, then a wall of pumps, then stone: nothing reaches the stone.
+    put(&mut w, 0, 10, 10, 20, 30, HEATER, 1500, Some(1500.0));
+    put(&mut w, 0, 20, 10, 23, 30, PUMP, 3, None);
+    put(&mut w, 0, 23, 10, 30, 30, STONE, 0, None);
+    // And a pump on layer 1 behind the heater: it stays cold too.
+    put(&mut w, 1, 12, 15, 18, 20, PUMP, 0, None);
+    let amb = w.settings.ambient;
+    run(&mut w, 300);
+    let tp = w.t[w.idx(21, 20)];
+    let ts = w.t[w.idx(24, 20)];
+    let tl = w.layers[0].t[w.idx(15, 17)];
+    assert!((tp - amb).abs() < 1.0, "pump: {tp}");
+    assert!((tl - amb).abs() < 1.0, "pump on layer 1: {tl}");
+    assert!(ts - amb < 30.0, "stone past the pumps (warmed only round them, through the air): {ts}");
+}
+
+#[test]
+fn a_fan_on_a_layer_blows_the_worlds_air() {
+    let mut w = world(80, 40);
+    put(&mut w, 1, 30, 15, 33, 25, FAN, 0, None);
+    run(&mut w, 60);
+    let u: f32 = (36..46).flat_map(|x| (16..24).map(move |y| (x, y))).map(|(x, y)| w.u[w.idx(x, y)]).sum::<f32>() / 80.0;
+    assert!(u > 1.0, "the air past it moves right: {u}");
+}

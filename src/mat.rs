@@ -1063,6 +1063,12 @@ pub fn gas_open(m: Mat) -> bool {
     x.gas_open || matches!(x.kind, Kind::Empty | Kind::Gas | Kind::Powder)
 }
 
+/// Takes and gives no heat at all (pumps: what they carry keeps its own).
+#[inline]
+pub fn insulated(m: Mat) -> bool {
+    m == PUMP
+}
+
 pub fn is_alloy(m: Mat) -> bool {
     m == ALLOY || m == MOLTEN_ALLOY
 }

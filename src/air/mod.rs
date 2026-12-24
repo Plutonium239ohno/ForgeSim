@@ -131,6 +131,8 @@ const F_FAN: u8 = 8;
 const F_TURBINE: u8 = 16;
 /// In a sealed space beside a moving body (its pressure is the space's).
 const F_SEALED: u8 = 32;
+/// A fan's way (DIRS), in the top two bits, with F_FAN.
+const FAN_SHIFT: u8 = 6;
 
 /// The neighbours of the cells in row y (+x, −x, +y, −y): None across an
 /// edge that doesn't wrap.
@@ -334,6 +336,8 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
     // the cylinder it drives.)
     let walls: Vec<(&[mat::Mat], &[u16])> = w.layers.iter().filter(|l| l.used > 0).map(|l| (&l.mat[..], &l.body[..])).collect();
     let walled = |i: usize| walls.iter().any(|(m, b)| !lite[m[i] as usize].open && b[i] == 0);
+    // And their fans and turbines work the air as the world's do.
+    let parts: Vec<(&[mat::Mat], &[u16], &[u16])> = w.layers.iter().filter(|l| l.used > 0).map(|l| (&l.mat[..], &l.aux[..], &l.body[..])).collect();
     let wr: &World = w;
     let rows: Vec<(Vec<bool>, Vec<usize>)> = m
         .par_chunks_mut(width * TILE)
@@ -387,10 +391,21 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
                                 _ => {}
                             }
                             if mt == FAN && wr.aux[i] & crate::signals::OFF == 0 {
-                                c |= F_FAN;
+                                c |= F_FAN | ((wr.aux[i] & 3) as u8) << FAN_SHIFT;
                             }
                             if mt == TURBINE {
                                 c |= F_TURBINE;
+                            }
+                            for &(lm, la, lb) in &parts {
+                                if lb[i] != 0 {
+                                    continue;
+                                }
+                                if lm[i] == FAN && la[i] & crate::signals::OFF == 0 && c & F_FAN == 0 {
+                                    c |= F_FAN | ((la[i] & 3) as u8) << FAN_SHIFT;
+                                }
+                                if lm[i] == TURBINE {
+                                    c |= F_TURBINE;
+                                }
                             }
                             if wr.sealed[i] {
                                 c |= F_SEALED;

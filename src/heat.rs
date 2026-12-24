@@ -95,7 +95,7 @@ pub fn conduct(w: &mut World, dt: f32) {
                     kr[x] = 0.0;
                 } else {
                     cr[x] = wr.cap(i);
-                    kr[x] = wr.cond(i);
+                    kr[x] = if mat::insulated(wr.mat[i]) { 0.0 } else { wr.cond(i) };
                 }
             }
         });
@@ -147,12 +147,12 @@ pub fn conduct(w: &mut World, dt: f32) {
                             }
                         }
                         (false, true) => {
-                            if gas_on {
+                            if gas_on && !mat::insulated(mi) {
                                 e -= flow(h_conv(speed(wr, j)) * FACE, dt, ti, wr.gt[j], ci, cap[j]);
                             }
                         }
                         (true, false) => {
-                            if gas_on {
+                            if gas_on && !mat::insulated(wr.mat[j]) {
                                 g -= flow(h_conv(speed(wr, i)) * FACE, dt, ti, wr.t[j], cgi, cap[j]);
                             }
                         }
@@ -249,7 +249,7 @@ pub fn radiate(w: &mut World, dt: f32) {
             for x in x0..x1 {
                 let i = y * w.w + x;
                 let mi = w.mat[i];
-                if mi == EMPTY || w.t[i] < HOT || mat::get(mi).kind == Kind::Gas {
+                if mi == EMPTY || w.t[i] < HOT || mat::get(mi).kind == Kind::Gas || mat::insulated(mi) {
                     continue;
                 }
                 w.mark(i);
@@ -304,6 +304,8 @@ pub fn radiate(w: &mut World, dt: f32) {
                     }
                 }
                 match hit {
+                    // (A pump stops it and takes none: no heat either way.)
+                    Some(j) if mat::insulated(w.mat[j]) => {}
                     Some(j) => {
                         let ej = w.eps(j);
                         let tj = w.t[j];

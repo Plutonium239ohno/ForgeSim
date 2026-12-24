@@ -133,7 +133,7 @@ fn dev_settings() -> Settings {
 }
 
 /// The tools and views dev automation may start with: FORGE_OPEN=world|
-/// scenes|saves|keys, FORGE_LAYER=<k>, FORGE_MODE=wire|slide,
+/// scenes|saves|keys, FORGE_LAYER=<k>, FORGE_HOVER=x,y (a tooltip), FORGE_MODE=wire|slide,
 /// FORGE_GROUP=<k>, FORGE_MAT=<id>, FORGE_AXLES, FORGE_VIEW=heat|oxygen|
 /// flow|pressure.
 fn dev_app(app: &mut App, w: &mut World) {
@@ -555,8 +555,16 @@ async fn main() {
             // R over a fan, pump or one-way valve turns it (Shift: back).
             if in_world && !ctrl && is_key_pressed(KeyCode::R) {
                 let i = w.idx(cell_u.0, cell_u.1);
-                if let Some(d) = forge_sim::devices::turn(&mut w, i, shift) {
-                    app.say(format!("{}: {}", mat::get(w.mat[i]).name, ["→", "↓", "←", "↑"][d as usize]));
+                let e = w.edit;
+                if e > 0 {
+                    w.swap_slice(e);
+                }
+                let d = forge_sim::devices::turn(&mut w, i, shift);
+                if e > 0 {
+                    w.swap_slice(e);
+                }
+                if let Some(d) = d {
+                    app.say(format!("{}: {}", mat::get(w.mat_on(e, i)).name, ["→", "↓", "←", "↑"][d as usize]));
                 }
             }
             let here = in_world.then(|| wire_end(&w, cell_u));
@@ -647,8 +655,13 @@ async fn main() {
             let m = w.mat_on(w.edit, i);
             let msg = app.sample(m);
             // A device's setting comes with it.
-            if w.edit == 0 {
-                take_setting(&mut app, &w, i);
+            let e = w.edit;
+            if e > 0 {
+                w.swap_slice(e);
+            }
+            take_setting(&mut app, &w, i);
+            if e > 0 {
+                w.swap_slice(e);
             }
             app.say(msg);
         } else if measuring && in_world && !app.menu {
@@ -771,8 +784,16 @@ async fn main() {
             app.step_once = false;
         }
         if frame % 10 == 1 {
+            // (Those of the layer being edited.)
+            let e = w.edit;
+            if e > 0 {
+                w.swap_slice(e);
+            }
             labels = readouts(&w, &app);
             marks = arrows(&w);
+            if e > 0 {
+                w.swap_slice(e);
+            }
         }
 
         // ---- Draw ----
@@ -1077,11 +1098,18 @@ async fn main() {
         }
         let act = ui::draw(&mut gui, &mut w, &mut app, fps);
         // Hover: what's under the mouse.
-        if in_world && !left && !right {
+        // (FORGE_HOVER=x,y: the tooltip for that cell, as if the mouse
+        // were there: for screenshots.)
+        let forced = std::env::var("FORGE_HOVER").ok().and_then(|s| {
+            let (a, b) = s.split_once(',')?;
+            Some(vec2(a.trim().parse().ok()?, b.trim().parse().ok()?))
+        });
+        if (in_world && !left && !right) || forced.is_some() {
+            let cell = forced.unwrap_or(cell);
             let (x, y) = (cell.x as usize, cell.y as usize);
             if x < w.w && y < w.h {
                 let i = w.idx(x, y);
-                gui.draw_tooltip(&hover(&w, &app, i));
+                gui.draw_tooltip(&hover(&mut w, &app, i));
             }
         } else if let Some(t) = gui.tooltip.take() {
             gui.draw_tooltip(&t);
@@ -1112,6 +1140,16 @@ async fn main() {
                 }
                 w.gt[i] = amb;
                 w.latent[i] = 0.0;
+            }
+            for l in w.layers.iter_mut() {
+                for i in 0..l.mat.len() {
+                    if !forge_sim::devices::is_device(l.mat[i]) {
+                        l.t[i] = amb;
+                    }
+                    l.latent[i] = 0.0;
+                }
+                l.wake_all();
+                l.rev = l.rev.wrapping_add(1);
             }
         }
         if act.reset_pressure {
