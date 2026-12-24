@@ -15,24 +15,23 @@ pub(super) fn sync(w: &mut World) {
         let mut any_dead = false;
         for &(i, k) in &b.stamped {
             let (i, k) = (i as usize, k as usize);
-            if b.layer > 0 {
-                // A parts layer: only erasing changes it.
-                if w.layers[b.layer as usize - 1].body[i] != b.id {
-                    dead[k] = true;
-                    any_dead = true;
-                }
-                continue;
-            }
-            if w.body[i] != b.id {
+            // (Its layer's cells: the world's, or a layer's.)
+            let (body, mats, ts, latents, fuels, auxs) = if b.layer > 0 {
+                let l = &mut w.layers[b.layer as usize - 1];
+                (&mut l.body, &l.mat, &l.t, &l.latent, &l.fuel, &l.aux)
+            } else {
+                (&mut w.body, &w.mat, &w.t, &w.latent, &w.fuel, &w.aux)
+            };
+            if body[i] != b.id {
                 // Painted over or erased.
                 dead[k] = true;
                 any_dead = true;
                 continue;
             }
-            let m = w.mat[i];
+            let m = mats[i];
             if m != b.cells[k].mat && mat::get(m).kind != Kind::Solid {
                 // Melted, burnt, shattered: it stays in the world, free.
-                w.body[i] = 0;
+                body[i] = 0;
                 dead[k] = true;
                 any_dead = true;
                 continue;
@@ -41,13 +40,13 @@ pub(super) fn sync(w: &mut World) {
             if !seen[k] {
                 seen[k] = true;
                 c.mat = m;
-                c.t = w.t[i];
-                c.latent = w.latent[i];
-                c.fuel = w.fuel[i];
-                c.aux = w.aux[i];
+                c.t = ts[i];
+                c.latent = latents[i];
+                c.fuel = fuels[i];
+                c.aux = auxs[i];
             } else {
                 // Stamped twice (turned): average the temperature.
-                c.t = 0.5 * (c.t + w.t[i]);
+                c.t = 0.5 * (c.t + ts[i]);
             }
         }
         if any_dead {
@@ -110,6 +109,9 @@ pub(super) fn restamp(w: &mut World, from: &[(V2, f32)]) {
                     l.body[i] = 0;
                     l.mat[i] = EMPTY;
                     l.aux[i] = 0;
+                    l.latent[i] = 0.0;
+                    l.fuel[i] = 1.0;
+                    l.act.mark(i);
                 }
             }
             continue;
@@ -141,19 +143,40 @@ pub(super) fn restamp(w: &mut World, from: &[(V2, f32)]) {
             swept_contacts(w, b, from.get(bi).copied());
             let tick = next_tick(w);
             let cand = cover(w, b, tick);
+            let (ww, wh) = (w.w, w.h);
             let l = &mut w.layers[b.layer as usize - 1];
             for (i, k) in cand {
                 if l.mat[i] != EMPTY {
                     if l.mat[i] == mat::CONTACT && l.body[i] == 0 {
                         w.contact_hits.push(crate::signals::hit(b.layer, i));
                     }
-                    continue;
+                    // Liquid, powder or vapour: pushed aside to the nearest
+                    // room on its layer (or gone, with none).
+                    let kind = mat::get(l.mat[i]).kind;
+                    if l.body[i] != 0 || kind == Kind::Solid {
+                        continue;
+                    }
+                    let near = layer_room(l, ww, wh, i);
+                    match near {
+                        Some(j) => {
+                            l.mat.swap(i, j);
+                            l.t.swap(i, j);
+                            l.aux.swap(i, j);
+                            l.latent.swap(i, j);
+                            l.fuel.swap(i, j);
+                            l.act.mark(j);
+                        }
+                        None => l.clear_cell(i),
+                    }
                 }
                 let c = &b.cells[k];
                 l.mat[i] = c.mat;
                 l.aux[i] = c.aux;
                 l.t[i] = c.t;
+                l.latent[i] = c.latent;
+                l.fuel[i] = c.fuel;
                 l.body[i] = b.id;
+                l.act.mark(i);
                 b.stamped.push((i as u32, k as u32));
             }
             continue;
@@ -574,6 +597,29 @@ pub(super) fn free_near(w: &World, i: usize, tick: u32) -> Option<usize> {
                     continue;
                 };
                 if w.mat[j] == EMPTY && w.body[j] == 0 && w.claim[j] != tick {
+                    return Some(j);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The nearest empty cell to i on a layer (within a few cells).
+fn layer_room(l: &crate::world::Layer, w: usize, h: usize, i: usize) -> Option<usize> {
+    let (x, y) = ((i % w) as i32, (i / w) as i32);
+    for r in 1..=4i32 {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() != r && dy.abs() != r {
+                    continue;
+                }
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                    continue;
+                }
+                let j = ny as usize * w + nx as usize;
+                if l.mat[j] == EMPTY && l.body[j] == 0 {
                     return Some(j);
                 }
             }

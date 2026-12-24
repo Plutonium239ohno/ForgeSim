@@ -28,7 +28,7 @@ const STILL: f32 = 1e-5;
 /// conductance g, kept stable. Exactly antisymmetric in (a, b), so cells
 /// working it out from either side agree to the bit.
 #[inline]
-fn flow(g: f32, dt: f32, ta: f32, tb: f32, ca: f32, cb: f32) -> f32 {
+pub(crate) fn flow(g: f32, dt: f32, ta: f32, tb: f32, ca: f32, cb: f32) -> f32 {
     let q = g * dt * (ta - tb);
     let even = (ta - tb) * (ca * cb / (ca + cb));
     if even > 0.0 { q.min(LIMIT * even) } else { q.max(LIMIT * even) }
@@ -37,7 +37,7 @@ fn flow(g: f32, dt: f32, ta: f32, tb: f32, ca: f32, cb: f32) -> f32 {
 /// Convective heat transfer coefficient between a surface and the gas
 /// (W/m²K): still gas ~10, faster flow more (speed in cells/s).
 #[inline]
-fn h_conv(speed: f32) -> f32 {
+pub(crate) fn h_conv(speed: f32) -> f32 {
     12.0 + 0.3 * speed
 }
 
@@ -60,6 +60,7 @@ fn holds_gas(m: mat::Mat) -> bool {
 
 pub fn conduct(w: &mut World, dt: f32) {
     let gas_on = w.gas_active();
+    let w_slice = w.slice;
     let cg = w.gas_capacity();
     let kg = w.settings.atmosphere.gas().k;
     let (width, h, n) = (w.w, w.h, w.mat.len());
@@ -138,7 +139,9 @@ pub fn conduct(w: &mut World, dt: f32) {
                             e -= flow(gk, dt, ti, wr.t[j], ci, cap[j]);
                         }
                         (true, true) => {
-                            if gas_on {
+                            // (On a layer, the gas is the world's: its
+                            // own conduction is done there, once.)
+                            if gas_on && w_slice == 0 {
                                 // Gas to gas: conduction plus small-scale mixing.
                                 g -= flow(kg * DX * 4.0, dt, ti, wr.gt[j], cgi, cap[j]);
                             }

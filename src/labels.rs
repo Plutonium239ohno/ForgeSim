@@ -97,6 +97,7 @@ pub(super) fn fmt_setting(app: &App, s: forge_sim::devices::Setting) -> String {
         Setting::Atm(p) => format!("{p:.2} atm"),
         Setting::Speed(v) => format!("{v:.0} cm/s"),
         Setting::Period(s) => format!("every {s:.2} s"),
+        Setting::Layer(l) => format!("out on {}", crate::ui::LAYER_NAMES[l.min(3) as usize].to_lowercase()),
     }
 }
 
@@ -115,6 +116,7 @@ pub(super) fn take_setting(app: &mut App, w: &World, i: usize) {
         (_, Some(Setting::Atm(p))) => app.press_set = p,
         (_, Some(Setting::Speed(v))) => app.flow_set = v,
         (_, Some(Setting::Period(s))) => app.clock_s = s,
+        (_, Some(Setting::Layer(l))) => app.port_to = l as f32,
         _ => {}
     }
 }

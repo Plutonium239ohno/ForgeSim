@@ -112,9 +112,12 @@ pub fn hold(w: &mut World) {
 pub fn step(w: &mut World, _dt: f32, _dh: f32) {
     let n = w.mat.len();
     let frame = w.frame;
-    crate::signals::step(w);
-    sparks(w);
-    crate::signals::valves(w);
+    // (Signals, sparks and valves: once, for every layer.)
+    if w.slice == 0 {
+        crate::signals::step(w);
+        sparks(w);
+        crate::signals::valves(w);
+    }
     let _ = n;
     // (A device at work keeps its tile awake.)
     let cells = w.awake_where(|i| is_device(w.mat[i]));
@@ -161,7 +164,7 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                             // air about it, an engine's fuel feed laid a
                             // pool of air at −50 °C along the floor.)
                             let amb = w.settings.ambient;
-                            if mat::get(s).kind == Kind::Gas && g0 >= 0.0 {
+                            if mat::get(s).kind == Kind::Gas && g0 >= 0.0 && w.slice == 0 {
                                 let add = amb / t.max(1.0);
                                 let g = g0 + add;
                                 let tm = if w.settings.gas_heat { (g0 * t0 + add * crate::air::GAMMA * t) / g } else { t };
@@ -178,45 +181,68 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
             CHECK_VALVE | CHECK_OPEN => check_valve(w, i, x, y),
             PUMP => {
                 // Takes what's behind it and puts it out past the end of the
-                // pump line in front (a line of pumps is a pipe).
-                let (dx, dy) = DIRS[(w.aux[i] & 3) as usize];
+                // pump line in front (a line of pumps is a pipe). Where a
+                // pump line crosses one drawn on another layer, it carries
+                // on along that one; one that runs into a port goes through.
+                let (mut dx, mut dy) = DIRS[(w.aux[i] & 3) as usize];
                 let Some(src) = w.nb(x, y, -dx, -dy) else { continue };
                 let k = mat::get(w.mat[src]).kind;
-                if !matches!(k, Kind::Liquid | Kind::Powder | Kind::Gas) || is_device(w.mat[src]) {
+                if !matches!(k, Kind::Liquid | Kind::Powder | Kind::Gas) || is_device(w.mat[src]) || w.body[src] != 0 {
                     continue;
                 }
+                let here = w.slice;
+                let nl = w.layers.len() as u8;
+                let mut layer = here;
                 let (mut ax, mut ay) = (x, y);
                 let mut dst = None;
                 for _ in 0..512 {
                     let Some(j) = w.nb(ax, ay, dx, dy) else { break };
-                    if w.mat[j] == PUMP {
+                    let mj = w.mat_in(layer, j);
+                    if mj == PUMP {
                         ax = j % w.w;
                         ay = j / w.w;
+                        // A crossing: on along the other layer's line.
+                        if let Some(o) = (0..=nl).find(|&o| o != layer && w.mat_in(o, j) == PUMP && w.body_in(o, j) == 0) {
+                            layer = o;
+                            (dx, dy) = DIRS[(w.aux_in(o, j) & 3) as usize];
+                        }
                         continue;
+                    }
+                    if mj == PORT && w.aux_in(layer, j) & crate::signals::OFF == 0 {
+                        // Through, to the same place on the port's layer.
+                        let to = (w.aux_in(layer, j) & 3) as u8;
+                        if to != layer && to <= nl && w.mat_in(to, j) == EMPTY && w.body_in(to, j) == 0 {
+                            dst = Some((to, j));
+                        }
+                        break;
                     }
                     // Past the end, it pushes along the same stuff already
                     // pumped out (pressure), to the first free cell.
                     // (Gas too: a pump packs gas into a closed pipe.)
-                    if w.mat[j] == w.mat[src] && matches!(k, Kind::Liquid | Kind::Gas) {
+                    if mj == w.mat[src] && matches!(k, Kind::Liquid | Kind::Gas) {
                         ax = j % w.w;
                         ay = j / w.w;
                         continue;
                     }
-                    let kj = mat::get(w.mat[j]).kind;
-                    if kj == Kind::Empty || (kj == Kind::Gas && k != Kind::Gas) {
-                        dst = Some(j);
+                    let kj = mat::get(mj).kind;
+                    if w.body_in(layer, j) == 0 && (kj == Kind::Empty || (kj == Kind::Gas && k != Kind::Gas && layer == here)) {
+                        dst = Some((layer, j));
                     }
                     break;
                 }
-                if let Some(j) = dst {
-                    if k == Kind::Gas || w.mat[j] != EMPTY {
-                        // (A gas carries its own amount with it, and a
-                        // vapour pushed aside its own.)
-                        w.swap_cells(src, j);
-                    } else {
-                        w.carry(src, j);
+                match dst {
+                    Some((l, j)) if l != here => w.send(src, l, j),
+                    Some((_, j)) => {
+                        if k == Kind::Gas || w.mat[j] != EMPTY {
+                            // (A gas carries its own amount with it, and a
+                            // vapour pushed aside its own.)
+                            w.swap_cells(src, j);
+                        } else {
+                            w.carry(src, j);
+                        }
+                        w.moved[j] = frame;
                     }
-                    w.moved[j] = frame;
+                    None => {}
                 }
             }
             _ => {}
@@ -235,11 +261,13 @@ pub enum Setting {
     Speed(f32),
     /// A period (s).
     Period(f32),
+    /// A layer (0: the world).
+    Layer(u8),
 }
 
 /// Devices with a setting that can be changed where they are.
 pub fn adjustable(m: Mat) -> bool {
-    matches!(m, HEATER | COOLER | DETECTOR | AIR_THERMOMETER | PRESSURE_SENSOR | FLOW_SENSOR | CLOCK | HOT_FILTER | COLD_FILTER)
+    matches!(m, HEATER | COOLER | DETECTOR | AIR_THERMOMETER | PRESSURE_SENSOR | FLOW_SENSOR | CLOCK | HOT_FILTER | COLD_FILTER | PORT)
 }
 
 /// Devices that point a way (aux & 3) and can be turned where they are.
@@ -258,6 +286,7 @@ pub fn setting(w: &World, i: usize) -> Option<Setting> {
         PRESSURE_SENSOR => Setting::Atm(v / 100.0),
         FLOW_SENSOR => Setting::Speed(v),
         CLOCK => Setting::Period(v / 60.0),
+        PORT => Setting::Layer((w.aux[i] & 3) as u8),
         _ => return None,
     })
 }
@@ -282,11 +311,13 @@ pub fn adjust(w: &mut World, i: usize, up: bool, fine: bool) -> Option<Setting> 
         HEATER => (300.0, 6000.0),
         COOLER => (4.0, 290.0),
         CLOCK => (6.0, 30000.0),
+        PORT => (0.0, 3.0),
         PRESSURE_SENSOR | FLOW_SENSOR => (1.0, 30000.0),
         _ => (4.0, 6000.0),
     };
     let step = match m {
         PRESSURE_SENSOR | FLOW_SENSOR | CLOCK => (v * if fine { 0.01 } else { 0.1 }).max(1.0),
+        PORT => 1.0,
         _ => {
             if fine {
                 1.0

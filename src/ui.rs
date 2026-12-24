@@ -98,6 +98,8 @@ pub struct App {
     pub flow_set: f32,
     /// A clock's period (s).
     pub clock_s: f32,
+    /// The layer a painted port sends to (0: the world).
+    pub port_to: f32,
     pub cooler_t: f32,
     /// Fan / pump direction (0 right, 1 down, 2 left, 3 up).
     pub dir: u8,
@@ -156,6 +158,7 @@ impl App {
             press_set: 1.5,
             flow_set: 20.0,
             clock_s: 1.0,
+            port_to: 1.0,
             cooler_t: 253.15,
             dir: 0,
             heat_rate: 600.0,
@@ -215,6 +218,7 @@ impl App {
             mat::FLOW_SENSOR => self.flow_set.round().clamp(1.0, 32000.0) as u16,
             // In steps (60 a second).
             mat::CLOCK => (self.clock_s * 60.0).round().clamp(2.0, 30000.0) as u16,
+            mat::PORT => self.port_to.round().clamp(0.0, 3.0) as u16,
             _ => 0,
         }
     }
@@ -271,7 +275,7 @@ impl App {
 }
 
 /// What each layer is called.
-pub const LAYER_NAMES: [&str; 4] = ["World layer", "Parts layer 1", "Parts layer 2", "Parts layer 3"];
+pub const LAYER_NAMES: [&str; 4] = ["World layer", "Layer 1", "Layer 2", "Layer 3"];
 
 /// The icon column.
 pub fn area() -> Rect {
@@ -950,7 +954,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
         if c.click(lr) {
             w.edit = k as u8;
         }
-        c.tip(lr, &[LAYER_NAMES[k], if k == 0 { "everything: air, heat, liquids…" } else { "solids only; touches nothing on other layers" }, "L, Shift+L"]);
+        c.tip(lr, &[LAYER_NAMES[k], if k == 0 { "what you see from outside" } else { "inside the world: same air, heat passes where layers overlap" }, "L, Shift+L"]);
     }
 
     // The menu, at the bottom.
@@ -1033,6 +1037,9 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
             }
             mat::CLOCK => {
                 c.slider("Every", &mut app.clock_s, 0.1, 20.0, true, |v| format!("{v:.2} s"));
+            }
+            mat::PORT => {
+                c.slider("Out on", &mut app.port_to, 0.0, 3.0, false, |v| LAYER_NAMES[v.round().clamp(0.0, 3.0) as usize].to_string());
             }
             mat::COOLER => {
                 c.slider("Holds", &mut app.cooler_t, 4.0, 290.0, false, ft);

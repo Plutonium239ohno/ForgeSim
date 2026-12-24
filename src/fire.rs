@@ -120,7 +120,13 @@ fn fire_cell(w: &mut World, i: usize, cx: usize, cy: usize, dh: f32) {
 /// took round the engine and lit the air with.)
 fn leave_gas(w: &mut World, i: usize, t: f32, cg: f32) {
     let m = w.mat[i];
-    if mat::get(m).kind == Kind::Gas || w.gd[i] < 0.0 {
+    if w.slice != 0 {
+        // (On a layer: its heat shared with the world's air there, if any.)
+        if w.gd[i] >= 0.0 {
+            let (c, cgas) = (w.cap(i), cg * w.gd[i].max(0.05));
+            w.gt[i] = (c * t + cgas * w.gt[i]) / (c + cgas).max(1e-12);
+        }
+    } else if mat::get(m).kind == Kind::Gas || w.gd[i] < 0.0 {
         w.gt[i] = t;
     } else {
         let (c, cgas) = (w.cap(i), cg * w.gd[i].max(0.05));

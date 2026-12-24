@@ -27,13 +27,15 @@ fn brush_shapes_and_radii() {
 }
 
 #[test]
-fn copy_and_paste_on_a_parts_layer() {
+fn copy_and_paste_on_a_layer() {
     let mut w = World::new(60, 60, Settings::default(), 1);
+    // Liquids go on layers too (on layer 1 here, out of the way).
+    w.edit = 1;
+    w.paint_rect((30.0, 30.0), (35.0, 35.0), &Brush::of(WATER));
+    assert_eq!(w.layers[0].mat.iter().filter(|&&m| m == WATER).count(), 36);
+    assert_eq!(count(&w, WATER), 0, "nothing in the world");
     w.edit = 2;
     w.paint_rect((10.0, 10.0), (19.0, 14.0), &Brush::of(COPPER));
-    // Liquids don't go on a parts layer.
-    w.paint_rect((30.0, 30.0), (35.0, 35.0), &Brush::of(WATER));
-    assert_eq!(w.layers[1].mat.iter().filter(|&&m| m == WATER).count(), 0);
     let r = clip::hug(&w, Region { x: 0, y: 0, w: 60, h: 60 }).unwrap();
     assert_eq!((r.w, r.h), (10, 5));
     let c = Clip::copy(&w, r);
@@ -46,6 +48,6 @@ fn copy_and_paste_on_a_parts_layer() {
     w.edit = 1;
     w.paint_rect((0.0, 0.0), (59.0, 0.0), &Brush::of(GLASS));
     w.fill(5, 5, &Brush::of(STONE));
-    assert_eq!(w.layers[0].mat.iter().filter(|&&m| m == STONE).count(), 60 * 59);
+    assert_eq!(w.layers[0].mat.iter().filter(|&&m| m == STONE).count(), 60 * 59 - 36, "round the water");
     assert_eq!(count(&w, STONE), 0);
 }

@@ -117,6 +117,14 @@ fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
             c.map(|v| (v * f).min(1.0))
         }
         Device::Contact | Device::Switch | Device::Clock => sensor_look(x, y, d, c),
+        Device::Port => {
+            // Holes through: a bright dot in every third cell, the more of
+            // them lit the deeper the layer it goes to.
+            let to = (w.aux[i] & 3) as i32;
+            let hole = x.rem_euclid(3) == 1 && y.rem_euclid(3) == 1;
+            let f = if hole { if (x / 3 + y / 3).rem_euclid(4) <= to { 1.5 } else { 0.45 } } else { 0.85 };
+            c.map(|v| (v * f).min(1.0))
+        }
         Device::Valve => {
             // Bars; an open valve shows only a faint frame of them.
             let bar = (x + y).rem_euclid(3) == 0;
@@ -162,8 +170,8 @@ fn sensor_look(x: i32, y: i32, d: Device, c: [f32; 3]) -> [f32; 3] {
     c.map(|v| v * f)
 }
 
-/// Colour of a solid cell (material m, extra aux) at temperature t, as
-/// drawn on a parts layer or a moving object.
+/// Colour of a cell (material m, extra aux) at temperature t, as drawn on
+/// a layer or a moving object.
 fn solid_rgb(w: &World, m: mat::Mat, aux: u16, t: f32, shade: u8, view: View) -> [f32; 3] {
     let (k, eps) = match m {
         mat::ALLOY | mat::MOLTEN_ALLOY => {
@@ -224,7 +232,7 @@ pub struct Canvas {
     pub texture: Texture2D,
     /// The view last painted.
     pub view: Option<View>,
-    /// The parts layers' fixed cells, and when each was last drawn.
+    /// The layers' cells, and when each was last drawn.
     layers: Vec<(Option<Tex>, u32, View)>,
     /// Each moving object, drawn whole at its exact place and angle.
     sprites: std::collections::HashMap<u16, Option<Tex>>,
@@ -238,20 +246,36 @@ impl Canvas {
         Canvas { image, texture, view: None, layers: Vec::new(), sprites: Default::default() }
     }
 
-    /// The parts layers and moving objects, made ready to draw.
+    /// The layers and moving objects, made ready to draw. Seen from the
+    /// world layer, a layer shows only where the world is open in front of
+    /// it (gas or nothing): what's inside the world is hidden till its own
+    /// layer is picked.
     fn paint_parts(&mut self, w: &World, view: View) {
         self.layers.resize_with(w.layers.len(), || (None, 0, View::Normal));
+        let behind = w.edit == 0;
+        let key = |l: &forge_sim::world::Layer| if behind && l.used > 0 { l.rev ^ w.frame.rotate_left(16) ^ 1 } else { l.rev };
         for (l, (tex, rev, v)) in w.layers.iter().zip(self.layers.iter_mut()) {
-            if tex.is_some() && *rev == l.rev && *v == view {
+            if tex.is_some() && *rev == key(l) && *v == view {
                 continue;
             }
-            *rev = l.rev;
+            *rev = key(l);
             *v = view;
             let t = Tex::fit(tex, w.w, w.h);
             let px = t.image.get_image_data_mut();
-            for (i, out) in px.iter_mut().enumerate() {
-                *out = if l.mat[i] != EMPTY && l.body[i] == 0 { rgba(solid_rgb(w, l.mat[i], l.aux[i], l.t[i], w.shade[i], view)) } else { [0, 0, 0, 0] };
-            }
+            use rayon::prelude::*;
+            px.par_chunks_mut(w.w.max(1)).enumerate().for_each(|(y, row)| {
+                for (x, out) in row.iter_mut().enumerate() {
+                    let i = y * w.w + x;
+                    let m = l.mat[i];
+                    let hidden = behind && !matches!(mat::get(w.mat[i]).kind, mat::Kind::Empty | mat::Kind::Gas);
+                    *out = if m != EMPTY && l.body[i] == 0 && !hidden {
+                        let c = solid_rgb(w, m, l.aux[i], l.t[i], l.shade[i], view);
+                        rgba(if behind { c.map(|v| v * 0.75) } else { c })
+                    } else {
+                        [0, 0, 0, 0]
+                    };
+                }
+            });
             t.texture.update(&t.image);
         }
         self.sprites.retain(|id, _| w.bodies.get(*id).is_some());
@@ -268,9 +292,9 @@ impl Canvas {
         }
     }
 
-    /// Draw everything: the world, then the parts layers over it, each
-    /// with its moving objects. Layers other than the one being edited are
-    /// dimmed while a parts layer is edited.
+    /// Draw everything: the world, then the layers over it (seen from the
+    /// world, only where it's open), each with its moving objects. While a
+    /// layer is picked, the world and the other layers are dimmed.
     pub fn draw(&self, w: &World, dest: Rect, edit: u8) {
         let dim = |l: u8| if edit == 0 || l == edit { WHITE } else { Color::new(1.0, 1.0, 1.0, 0.35) };
         let px = dest.w / w.w as f32;

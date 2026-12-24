@@ -341,12 +341,20 @@ async fn main() {
                 0.0 => "Motor: stopped (holds still)".to_string(),
                 _ => format!("Motor: {:.0} rpm {}", (m * 60.0 / std::f32::consts::TAU).abs(), if m > 0.0 { "clockwise" } else { "anticlockwise" }),
             });
-        } else if wheel != 0.0 && in_world && !app.menu && app.mode == Mode::Wire && !ctrl && forge_sim::devices::adjustable(w.mat[w.idx(cell_u.0, cell_u.1)]) {
+        } else if wheel != 0.0 && in_world && !app.menu && app.mode == Mode::Wire && !ctrl && forge_sim::devices::adjustable(w.mat_on(w.edit, w.idx(cell_u.0, cell_u.1))) {
             // Wires: scrolling over a device changes its setting (Shift:
-            // finely), the whole of it at once.
+            // finely), the whole of it at once (on the layer being edited).
             let i = w.idx(cell_u.0, cell_u.1);
-            if let Some(s) = forge_sim::devices::adjust(&mut w, i, wheel > 0.0, shift) {
-                app.say(format!("{}: {}", mat::get(w.mat[i]).name, fmt_setting(&app, s)));
+            let e = w.edit;
+            if e > 0 {
+                w.swap_slice(e);
+            }
+            let s = forge_sim::devices::adjust(&mut w, i, wheel > 0.0, shift);
+            if e > 0 {
+                w.swap_slice(e);
+            }
+            if let Some(s) = s {
+                app.say(format!("{}: {}", mat::get(w.mat_on(e, i)).name, fmt_setting(&app, s)));
             }
         } else if wheel != 0.0 && in_world && !app.menu && (ctrl || shift || alt) {
             // The brush: Ctrl: its size; Shift: across only, Alt: up and
@@ -1281,7 +1289,7 @@ async fn main() {
                 w.edit = if shift { (w.edit + n - 1) % n } else { (w.edit + 1) % n };
                 app.say(match w.edit {
                     0 => "World layer".to_string(),
-                    k => format!("Parts layer {k}: solids only, touching nothing on other layers (axles join across)"),
+                    k => format!("Layer {k}: inside the world, sharing its air; heat passes where layers overlap (pumps and ports carry across)"),
                 });
             }
             if is_key_pressed(KeyCode::F3) {

@@ -20,6 +20,7 @@ pub mod save;
 pub mod signals;
 pub mod clip;
 pub mod bodies;
+pub mod layers;
 
 /// The worker threads: one per core, not per hardware thread (two threads
 /// sharing a core only fight over its caches and memory here: 4% slower on

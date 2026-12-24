@@ -321,8 +321,19 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
         for (k, a) in w.act.awake.iter().enumerate() {
             c[k] |= *a || w.air_awake.get(k).copied().unwrap_or(false);
         }
+        // (And where a layer's walls may have changed.)
+        for l in w.layers.iter().filter(|l| l.used > 0) {
+            for (k, ch) in l.act.changed_now().into_iter().enumerate() {
+                c[k] |= ch || l.act.awake[k];
+            }
+        }
         w.act.grown(&c, wrap)
     };
+    // The layers' fixed walls shut the air at their cells too (one air for
+    // all). (Not their moving parts: a connecting rod on a layer runs over
+    // the cylinder it drives.)
+    let walls: Vec<(&[mat::Mat], &[u16])> = w.layers.iter().filter(|l| l.used > 0).map(|l| (&l.mat[..], &l.body[..])).collect();
+    let walled = |i: usize| walls.iter().any(|(m, b)| !lite[m[i] as usize].open && b[i] == 0);
     let wr: &World = w;
     let rows: Vec<(Vec<bool>, Vec<usize>)> = m
         .par_chunks_mut(width * TILE)
@@ -352,7 +363,9 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
                         let y = ty * TILE + r;
                         let mt = wr.mat[i];
                         let lt = lite[mt as usize];
-                        let o = lt.open;
+                        // (Shut by a layer's wall only, the gas there
+                        // keeps what it has, shut in.)
+                        let o = lt.open && !walled(i);
                         let tx = x / TILE;
                         if mc[k] != o || first {
                             act[tx] |= mc[k] != o;
@@ -360,7 +373,7 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
                                 if gc[k] < 0.0 || first {
                                     opened.push(i);
                                 }
-                            } else {
+                            } else if !lt.open {
                                 gc[k] = -1.0;
                             }
                         }
@@ -390,7 +403,7 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
                         let mut bits = 0u8;
                         for (d, j) in nbs(x, y * width, width, up, dn, wrap).into_iter().enumerate() {
                             match j {
-                                Some(j) if lite[wr.mat[j] as usize].open => bits |= OPEN_BIT << d,
+                                Some(j) if lite[wr.mat[j] as usize].open && !walled(j) => bits |= OPEN_BIT << d,
                                 Some(_) => {}
                                 None if void => bits |= OUT_BIT << d,
                                 None => {}

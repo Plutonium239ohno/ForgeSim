@@ -122,6 +122,8 @@ pub enum Device {
     Filter,
     /// Lets gas and matter through one way only.
     Check,
+    /// Passes what goes into it to another layer.
+    Port,
     /// Reads the gas passing through it (pressure, flow, temperature).
     Gauge,
     /// On while matter touches it.
@@ -349,6 +351,9 @@ pub const AMMONIA: Mat = ROCK_VAPOUR + 10;
 pub const LIQUID_AMMONIA: Mat = ROCK_VAPOUR + 11;
 pub const SALT: Mat = ROCK_VAPOUR + 12;
 pub const MOLTEN_SALT: Mat = ROCK_VAPOUR + 13;
+/// What goes into it comes out at the same place on another layer (aux,
+/// its low bits: which, 0 the world).
+pub const PORT: Mat = ROCK_VAPOUR + 14;
 
 /// CO₂'s triple point: below this pressure (atm) there's no liquid.
 pub const CO2_TRIPLE_P: f32 = 5.11;
@@ -935,9 +940,9 @@ fn build() -> Vec<Material> {
         k: 50.0,
         ..dev("Spark plug", [236, 226, 150], Device::Spark, 50.0, false, "sparks when a moving object touches it, or when a sensor linked to it comes on (wire tool, W)")
     });
-    v.push(Material { group: Group::Sensors, ..dev("Contact", [120, 220, 170], Device::Contact, 50.0, false, "on while a moving object touches or passes over it (they pass over it): link it to a device with the wire tool (W). Goes on parts layers too") });
-    v.push(Material { group: Group::Sensors, ..dev("Switch", [220, 120, 120], Device::Switch, 50.0, false, "click it with the wire tool (W) to turn it on and off; link it to devices to control them. Goes on parts layers too") });
-    v.push(Material { group: Group::Sensors, ..dev("Clock", [160, 140, 230], Device::Clock, 50.0, false, "on for half of every period, set when painted: link it to devices to run them by turns. Goes on parts layers too") });
+    v.push(Material { group: Group::Sensors, ..dev("Contact", [120, 220, 170], Device::Contact, 50.0, false, "on while a moving object touches or passes over it (they pass over it): link it to a device with the wire tool (W)") });
+    v.push(Material { group: Group::Sensors, ..dev("Switch", [220, 120, 120], Device::Switch, 50.0, false, "click it with the wire tool (W) to turn it on and off; link it to devices to control them") });
+    v.push(Material { group: Group::Sensors, ..dev("Clock", [160, 140, 230], Device::Clock, 50.0, false, "on for half of every period, set when painted: link it to devices to run them by turns") });
     v.push(dev("Valve", [150, 120, 90], Device::Valve, 30.0, false, "a wall that opens while a sensor linked to it is on (wire tool, W): gas, liquids and powders pass"));
     v.push(Material {
         group: Group::Hidden,
@@ -1000,6 +1005,8 @@ fn build() -> Vec<Material> {
     v.push(cold("Liquid ammonia", [225, 232, 245], 682.0, 682.0, 4700.0, 0.5, tr(239.8, AMMONIA, 1371e3), 0.017, "boils at −33 °C in the open, soaking up a lot of heat; under ~9 atm it stays liquid at room temperature"));
     v.push(Material { name: "Salt", kind: K::Powder, group: G::Solids, color: [236, 232, 226], rho: 1900.0, weight: 1300.0, cp: 1400.0, k: 0.6, eps: 0.9, up: tr(496.0, MOLTEN_SALT, 161e3), desc: "solar salt (sodium and potassium nitrates): melts at 223 °C into a liquid that stores heat", ..BASE });
     v.push(Material { name: "Molten salt", kind: K::Liquid, group: G::Liquids, color: [230, 190, 140], rho: 1900.0, weight: 1800.0, cp: 1500.0, k: 0.5, eps: 0.8, down: tr(496.0, SALT, 161e3), flow: Flow::Fluid(0.8), desc: "liquid from 223 °C to well past 500 °C: stores and carries heat (solar plants)", ..BASE });
+    v.push(dev("Port", [120, 110, 190], Device::Port, 30.0, false, "what falls, flows or is pumped into it comes out at the same place on another layer (set when painted; scroll over it with the wire tool, W, to change which)"));
+    assert_eq!(v.len() - 1, PORT as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);

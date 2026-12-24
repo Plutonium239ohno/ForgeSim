@@ -213,6 +213,12 @@ fn no_sleep() -> bool {
 }
 
 impl Activity {
+    /// Mark cell i's tile changed.
+    #[inline]
+    pub fn mark(&self, i: usize) {
+        self.changed[self.tile(i)].store(true, Relaxed);
+    }
+
     /// Cell i's tile. (Exact while i × width < 2^42.)
     #[inline]
     pub fn tile(&self, i: usize) -> usize {
@@ -349,6 +355,12 @@ pub struct World {
     pub layers: Vec<Layer>,
     /// The layer painting goes to (0: the world).
     pub edit: u8,
+    /// The layer whose cells are in the world's place while its physics
+    /// runs (0: the world's own; see `swap_slice`).
+    pub slice: u8,
+    /// Cells on their way to another layer (through a port or a pump line
+    /// that crosses over), set down there after the devices' turn.
+    pub(crate) transfers: Vec<Transfer>,
     /// Gas pressure (atm) and amount of gas (cells' worth at ambient
     /// temperature and one atmosphere: −1 in a cell with no gas) in each
     /// cell. The gas travels with the cell's contents; sealed spaces next
@@ -393,6 +405,18 @@ pub struct World {
     lp_cells: Vec<usize>,
     /// Energy that left the world (J): radiation out, gas out of open edges.
     pub energy_out: f64,
+}
+
+/// A cell on its way to another layer.
+#[derive(Clone, Copy, Debug)]
+pub struct Transfer {
+    pub to: u8,
+    pub dst: u32,
+    pub mat: Mat,
+    pub t: f32,
+    pub aux: u16,
+    pub latent: f32,
+    pub fuel: f32,
 }
 
 /// A brush's shape (Tab changes it, as in TPT).
@@ -478,28 +502,76 @@ impl Brush {
 /// How many layers: the world (0), then parts layers.
 pub const LAYERS: usize = 4;
 
-/// A parts layer: solids only, fixed or moving, with no heat, air or
-/// fluids. Nothing on one layer touches anything on another; axles join
-/// moving objects across layers.
-#[derive(Clone)]
+/// A layer inside the world: what's behind (or within) what the world
+/// layer shows at the same place. Each has the world's materials and
+/// physics (falling, flowing, burning, melting, alloys), shares its one
+/// air (oxygen, smoke, the gas's heat; walls on any layer block the air
+/// at their cells), and trades heat with the other layers where they
+/// overlap. Things on different layers don't block each other; axles join
+/// moving objects across layers, pumps and ports carry stuff between them.
 pub struct Layer {
     pub mat: Vec<Mat>,
     pub aux: Vec<u16>,
     pub t: Vec<f32>,
     /// Which body each cell belongs to (0: none).
     pub body: Vec<u16>,
-    /// Bumped whenever its fixed cells change (for drawing).
+    pub latent: Vec<f32>,
+    pub fuel: Vec<f32>,
+    pub shade: Vec<u8>,
+    pub moved: Vec<u32>,
+    pub power: Vec<f32>,
+    pub lp: Vec<f32>,
+    pub act: Activity,
+    /// Bumped whenever its cells change (for drawing).
     pub rev: u32,
+    /// Cells in it (none: left out of the step).
+    pub used: usize,
+}
+
+impl Clone for Layer {
+    fn clone(&self) -> Layer {
+        let mut l = Layer::new(self.act.w, self.mat.len() / self.act.w.max(1), 0.0);
+        l.mat.clone_from(&self.mat);
+        l.aux.clone_from(&self.aux);
+        l.t.clone_from(&self.t);
+        l.body.clone_from(&self.body);
+        l.latent.clone_from(&self.latent);
+        l.fuel.clone_from(&self.fuel);
+        l.shade.clone_from(&self.shade);
+        l.power.clone_from(&self.power);
+        l.lp.clone_from(&self.lp);
+        l.used = self.used;
+        l
+    }
 }
 
 impl Layer {
-    pub fn new(n: usize, ambient: f32) -> Layer {
-        Layer { mat: vec![EMPTY; n], aux: vec![0; n], t: vec![ambient; n], body: vec![0; n], rev: 1 }
+    pub fn new(w: usize, h: usize, ambient: f32) -> Layer {
+        let n = w * h;
+        let mut r = Rng::new(0x5eed ^ n as u64);
+        Layer {
+            mat: vec![EMPTY; n],
+            aux: vec![0; n],
+            t: vec![ambient; n],
+            body: vec![0; n],
+            latent: vec![0.0; n],
+            fuel: vec![1.0; n],
+            shade: (0..n).map(|_| (r.next_u64() & 0xff) as u8).collect(),
+            moved: vec![0; n],
+            power: vec![0.0; n],
+            lp: vec![1.0; n],
+            act: Activity::new(w, h),
+            rev: 1,
+            used: 0,
+        }
     }
     pub fn clear_cell(&mut self, i: usize) {
         self.mat[i] = EMPTY;
         self.aux[i] = 0;
         self.body[i] = 0;
+        self.latent[i] = 0.0;
+        self.fuel[i] = 1.0;
+        self.act.mark(i);
         self.rev = self.rev.wrapping_add(1);
     }
     /// Its non-empty cells: (cell, material, aux, temperature, body).
@@ -511,13 +583,31 @@ impl Layer {
         self.aux.fill(0);
         self.t.fill(ambient);
         self.body.fill(0);
+        self.latent.fill(0.0);
+        self.fuel.fill(1.0);
+        self.power.fill(0.0);
+        self.lp.fill(1.0);
         for &(i, m, a, t, b) in cells {
             let i = i as usize;
             if i < self.mat.len() {
                 (self.mat[i], self.aux[i], self.t[i], self.body[i]) = (m, a, t, b);
             }
         }
+        self.count();
+        self.wake_all();
+    }
+    /// Count its cells again.
+    pub fn count(&mut self) {
+        self.used = self.mat.iter().filter(|&&m| m != EMPTY).count();
         self.rev = self.rev.wrapping_add(1);
+    }
+    pub fn wake_all(&mut self) {
+        let a = &mut self.act;
+        a.all = true;
+        a.every = true;
+        a.still.fill(false);
+        a.awake.fill(true);
+        a.spans = std::sync::Arc::new(vec![vec![(0, a.w)]; a.th]);
     }
 }
 
@@ -530,11 +620,6 @@ fn co2_boils(p: f32) -> f32 {
 /// Where dry ice turns to gas at p atm (−78 °C in the open).
 fn co2_sublimes(p: f32) -> f32 {
     mat::boils_at(194.7, 571e3, 0.044, p).min(mat::CO2_TRIPLE_T)
-}
-
-/// Can this go on a parts layer? Solids (not devices).
-pub fn part_ok(m: Mat) -> bool {
-    m != EMPTY && mat::get(m).kind == Kind::Solid && (mat::get(m).device.is_none() || crate::signals::on_parts(m))
 }
 
 /// A saved state, for undo.
@@ -593,6 +678,74 @@ impl World {
         self.act.still.fill(false);
         self.act.awake.fill(true);
         self.act.spans = std::sync::Arc::new(vec![vec![(0, self.w)]; self.act.th]);
+    }
+
+    /// Put layer k's cells in the world's place (or back again), so the
+    /// world's physics runs on them. The air (gas amounts, pressure, its
+    /// heat, oxygen, smoke, flow) stays: every layer shares it. While a
+    /// layer is in, moving its cells leaves the air where it is.
+    pub fn swap_slice(&mut self, k: u8) {
+        debug_assert!(k > 0 && (self.slice == 0 || self.slice == k));
+        let l = &mut self.layers[k as usize - 1];
+        std::mem::swap(&mut self.mat, &mut l.mat);
+        std::mem::swap(&mut self.t, &mut l.t);
+        std::mem::swap(&mut self.latent, &mut l.latent);
+        std::mem::swap(&mut self.fuel, &mut l.fuel);
+        std::mem::swap(&mut self.aux, &mut l.aux);
+        std::mem::swap(&mut self.shade, &mut l.shade);
+        std::mem::swap(&mut self.moved, &mut l.moved);
+        std::mem::swap(&mut self.power, &mut l.power);
+        std::mem::swap(&mut self.body, &mut l.body);
+        std::mem::swap(&mut self.lp, &mut l.lp);
+        std::mem::swap(&mut self.act, &mut l.act);
+        self.slice = if self.slice == 0 { k } else { 0 };
+    }
+
+    /// Which body has cell i of layer `layer`, wherever its cells are now.
+    pub fn body_in(&self, layer: u8, i: usize) -> u16 {
+        if layer == self.slice {
+            self.body[i]
+        } else if layer == 0 {
+            self.layers[self.slice as usize - 1].body[i]
+        } else {
+            self.layers[layer as usize - 1].body[i]
+        }
+    }
+
+    /// Extra of cell i of layer `layer`, wherever its cells are now.
+    pub fn aux_in(&self, layer: u8, i: usize) -> u16 {
+        if layer == self.slice {
+            self.aux[i]
+        } else if layer == 0 {
+            self.layers[self.slice as usize - 1].aux[i]
+        } else {
+            self.layers[layer as usize - 1].aux[i]
+        }
+    }
+
+    /// Send what's in cell src (of the layer in the world's place) to cell
+    /// dst of layer `to`: it leaves now, and lands after the devices' turn
+    /// (`layers::ports`).
+    pub fn send(&mut self, src: usize, to: u8, dst: usize) {
+        self.transfers.push(Transfer { to, dst: dst as u32, mat: self.mat[src], t: self.t[src], aux: self.aux[src], latent: self.latent[src], fuel: self.fuel[src] });
+        self.clear_cell(src);
+        self.moved[src] = self.frame;
+        if self.slice == 0 {
+            // The space it leaves: empty (the gas around flows in).
+            self.gd[src] = 0.0;
+            self.pr[src] = 0.0;
+        }
+    }
+
+    /// Material at cell i of layer `layer`, wherever its cells are now.
+    pub fn mat_in(&self, layer: u8, i: usize) -> Mat {
+        if layer == self.slice {
+            self.mat[i]
+        } else if layer == 0 {
+            self.layers[self.slice as usize - 1].mat[i]
+        } else {
+            self.layers[layer as usize - 1].mat[i]
+        }
     }
 
     /// Run f on each cell in an awake tile, row by row (as `0..n` did).
@@ -690,7 +843,9 @@ impl World {
             act: Activity::new(w, h),
             body: vec![0; n],
             bodies: Default::default(),
-            layers: (1..LAYERS).map(|_| Layer::new(n, settings.ambient)).collect(),
+            layers: (1..LAYERS).map(|_| Layer::new(w, h, settings.ambient)).collect(),
+            slice: 0,
+            transfers: Vec::new(),
             edit: 0,
             pr: vec![1.0; n],
             gd: vec![1.0; n],
@@ -747,6 +902,8 @@ impl World {
                     lo.aux[b] = li.aux[a];
                     lo.t[b] = li.t[a];
                     lo.body[b] = li.body[a];
+                    lo.latent[b] = li.latent[a];
+                    lo.fuel[b] = li.fuel[a];
                 }
             }
         }
@@ -887,9 +1044,14 @@ impl World {
     /// Heat capacity of the material in a cell (J/K).
     #[inline]
     pub fn cap(&self, i: usize) -> f32 {
-        let m = self.mat[i];
+        self.cap_of(self.mat[i], self.aux[i])
+    }
+
+    /// Heat capacity of a cell of m (J/K).
+    #[inline]
+    pub fn cap_of(&self, m: Mat, aux: u16) -> f32 {
         if mat::is_alloy(m) {
-            let a = self.alloys.get(self.aux[i]);
+            let a = self.alloys.get(aux);
             a.rho * VOL * a.cp
         } else {
             mat::capacity(m)
@@ -907,14 +1069,18 @@ impl World {
     /// bed passes heat on far better than a cold one.
     #[inline]
     pub fn cond(&self, i: usize) -> f32 {
-        let m = self.mat[i];
+        self.cond_of(self.mat[i], self.aux[i], self.t[i])
+    }
+
+    /// Thermal conductivity of m at temperature t (W/m K).
+    #[inline]
+    pub fn cond_of(&self, m: Mat, aux: u16, t: f32) -> f32 {
         if mat::is_alloy(m) {
-            let a = self.alloys.get(self.aux[i]);
+            let a = self.alloys.get(aux);
             if m == mat::MOLTEN_ALLOY { a.k * 0.5 } else { a.k }
         } else {
             let x = mat::get(m);
             if x.kind == Kind::Powder {
-                let t = self.t[i];
                 x.k + 4.0 * 5.67e-8 * x.eps * mat::DX * t * t * t
             } else {
                 x.k
@@ -1133,6 +1299,10 @@ impl World {
         self.fuel.swap(a, b);
         self.aux.swap(a, b);
         self.shade.swap(a, b);
+        if self.slice != 0 {
+            // (A layer's cells move through the air; it stays.)
+            return;
+        }
         self.gt.swap(a, b);
         self.o2.swap(a, b);
         self.soot.swap(a, b);
@@ -1144,6 +1314,9 @@ impl World {
     /// theirs by amount), as something comes to fill i.
     pub fn displace_gas(&mut self, i: usize) {
         self.mark(i);
+        if self.slice != 0 {
+            return;
+        }
         let g = self.gd[i];
         if g <= 0.0 {
             return;
@@ -1197,6 +1370,9 @@ impl World {
         self.fuel.swap(a, b);
         self.aux.swap(a, b);
         self.shade.swap(a, b);
+        if self.slice != 0 {
+            return;
+        }
         // b is shut now (no gas of its own); a is open, and given gas
         // from about it by the air step.
         if !mat::gas_open(self.mat[b]) {
@@ -1239,7 +1415,13 @@ impl World {
         self.latent[i] = 0.0;
         self.fuel[i] = 1.0;
         self.aux[i] = aux;
-        if m == EMPTY {
+        if self.slice != 0 {
+            // (A layer: the air's the world's.)
+            if m != EMPTY && !mat::gas_open(m) {
+                self.u[i] = 0.0;
+                self.v[i] = 0.0;
+            }
+        } else if m == EMPTY {
             self.gt[i] = if self.gas_active() { temp } else { self.settings.ambient };
         } else if !mat::gas_open(m) {
             self.u[i] = 0.0;
@@ -1261,19 +1443,16 @@ impl World {
     pub fn paint_cell(&mut self, i: usize, b: &Brush) {
         self.mark(i);
         self.sensors_at = None;
-        if self.edit > 0 {
-            let amb = self.settings.ambient;
-            let l = &mut self.layers[self.edit as usize - 1];
-            if b.mat == EMPTY {
-                if l.mat[i] != EMPTY {
-                    l.clear_cell(i);
-                }
-            } else if part_ok(b.mat) && (l.mat[i] == EMPTY || (b.replace && l.body[i] == 0)) && !(l.mat[i] == b.mat && l.aux[i] == b.aux) {
-                l.mat[i] = b.mat;
-                l.aux[i] = b.aux;
-                l.t[i] = b.temp.unwrap_or(amb);
-                l.rev = l.rev.wrapping_add(1);
+        if self.edit > 0 && self.slice == 0 {
+            // A layer: painted as the world is, its cells in the world's
+            // place (not over a moving object).
+            let k = self.edit;
+            self.swap_slice(k);
+            if self.body[i] == 0 {
+                self.paint_cell(i, b);
             }
+            self.swap_slice(k);
+            self.layers[k as usize - 1].rev = self.layers[k as usize - 1].rev.wrapping_add(1);
             return;
         }
         let m = b.mat;
@@ -1443,6 +1622,9 @@ impl World {
     /// vessel raises the pressure; condensing there lowers it again.
     pub fn vapour_condensed(&mut self, i: usize) {
         self.mark(i);
+        if self.slice != 0 {
+            return;
+        }
         let p = self.pr[i].max(0.0);
         self.gd[i] = -1.0;
         let (x, y) = (i % self.w, i / self.w);
@@ -1548,28 +1730,59 @@ impl World {
     /// changes by `dt × heat_speed`.
     pub fn step(&mut self, dt: f32) {
         self.frame = self.frame.wrapping_add(1).max(1);
+        // The layers with anything on them (the rest are left out).
+        for l in self.layers.iter_mut() {
+            l.used = l.mat.iter().any(|&m| m != EMPTY) as usize;
+        }
+        let live: Vec<u8> = (1..=self.layers.len() as u8).filter(|&k| self.layers[k as usize - 1].used > 0).collect();
         self.roll();
+        self.each_layer(&live, |w| w.roll());
         crate::signals::begin(self);
         crate::motion::step(self);
+        self.each_layer(&live, crate::motion::step);
         crate::bodies::step(self, dt);
         let dh = dt * self.settings.heat_speed;
         crate::devices::step(self, dt, dh);
+        self.each_layer(&live, |w| crate::devices::step(w, dt, dh));
+        crate::layers::ports(self);
         // The air's work sent off to the GPU; heat, fire, chemistry and
         // phases meanwhile (on the gas as it was gathered: what they change
         // of it is kept by the hand-back), then the air handed back.
         let air = crate::air::begin(self, dt);
-        crate::heat::conduct(self, dh);
-        if self.settings.radiation {
-            crate::heat::radiate(self, dh);
-        }
-        crate::fire::step(self, dh);
-        crate::chem::step(self, dh);
-        crate::heat::phases(self);
+        let thermal = |w: &mut World| {
+            crate::heat::conduct(w, dh);
+            if w.settings.radiation {
+                crate::heat::radiate(w, dh);
+            }
+            crate::fire::step(w, dh);
+            crate::chem::step(w, dh);
+            crate::heat::phases(w);
+        };
+        thermal(self);
+        self.each_layer(&live, thermal);
+        crate::layers::couple(self, &live, dh);
+        crate::layers::vent(self, &live);
         if let Some(p) = air {
             crate::air::finish(self, p);
         }
         crate::devices::hold(self);
+        self.each_layer(&live, crate::devices::hold);
+        for &k in &live {
+            let l = &mut self.layers[k as usize - 1];
+            if l.act.awake.iter().any(|&a| a) {
+                l.rev = l.rev.wrapping_add(1);
+            }
+        }
         self.time += dh as f64;
+    }
+
+    /// Run f on each of these layers, its cells in the world's place.
+    pub fn each_layer(&mut self, live: &[u8], mut f: impl FnMut(&mut World)) {
+        for &k in live {
+            self.swap_slice(k);
+            f(self);
+            self.swap_slice(k);
+        }
     }
 }
 

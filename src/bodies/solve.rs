@@ -570,8 +570,11 @@ pub(super) fn obstacle(
         return match b {
             _ if b == me => None,
             0 if crate::signals::passed_over(l.mat[i]) => None,
-            0 if l.mat[i] != EMPTY => Some((0, false)),
-            0 => None,
+            0 => match mat::get(l.mat[i]).kind {
+                Kind::Solid => Some((0, false)),
+                Kind::Powder => Some((0, true)),
+                _ => None,
+            },
             _ if joined(me, b) => None,
             _ => Some((b, false)),
         };
