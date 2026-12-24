@@ -88,13 +88,13 @@ fn heat_map_fit(t: f32) -> [f32; 3] {
 
 /// Devices get a pattern: fans and pumps show their direction in
 /// stripes, turbines a hatch, spawners a hint of what they make.
-fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
+fn device_look(w: &World, i: usize, m: mat::Mat, aux: u16, d: Device, c: [f32; 3]) -> [f32; 3] {
     let (x, y) = ((i % w.w) as i32, (i / w.w) as i32);
     // Switched off by a signal: dimmed.
-    let c = if forge_sim::signals::is_switched(w.mat[i]) && !matches!(d, Device::Spark | Device::Valve) && w.aux[i] & forge_sim::signals::OFF != 0 { c.map(|v| v * 0.5) } else { c };
+    let c = if forge_sim::signals::is_switched(m) && !matches!(d, Device::Spark | Device::Valve) && aux & forge_sim::signals::OFF != 0 { c.map(|v| v * 0.5) } else { c };
     match d {
         Device::Fan | Device::Pump => {
-            let (dx, dy) = forge_sim::devices::DIRS[(w.aux[i] & 3) as usize];
+            let (dx, dy) = forge_sim::devices::DIRS[(aux & 3) as usize];
             // Chevrons that point the way it pushes.
             let along = x * dx + y * dy;
             let across = (x * dy - y * dx).abs();
@@ -106,41 +106,49 @@ fn device_look(w: &World, i: usize, d: Device, c: [f32; 3]) -> [f32; 3] {
             let f = if (x + y).rem_euclid(3) == 0 { 0.65 } else { 1.0 };
             c.map(|v| v * f)
         }
-        Device::Spawner if w.aux[i] != 0 && (x + y).rem_euclid(2) == 0 => {
-            let k = mat::get(w.aux[i] as u8).color;
+        Device::Spawner if aux != 0 && (x + y).rem_euclid(2) == 0 => {
+            let k = mat::get(aux as u8).color;
             [0.5 * c[0] + 0.5 * k[0] as f32 / 255.0, 0.5 * c[1] + 0.5 * k[1] as f32 / 255.0, 0.5 * c[2] + 0.5 * k[2] as f32 / 255.0]
         }
         Device::Spark => {
             // A dashed wire; bright for a moment when it fires.
-            let lit = w.aux[i] & 0xff > 0;
+            let lit = aux & 0xff > 0;
             let f = if lit { 1.5 } else if (x + y).rem_euclid(3) == 0 { 0.6 } else { 0.9 };
             c.map(|v| (v * f).min(1.0))
         }
         Device::Contact | Device::Switch | Device::Clock => sensor_look(x, y, d, c),
+        Device::Port => {
+            // Holes through: a bright dot in every third cell, the more of
+            // them lit the deeper the layer it goes to.
+            let to = (aux & 3) as i32;
+            let hole = x.rem_euclid(3) == 1 && y.rem_euclid(3) == 1;
+            let f = if hole { if (x / 3 + y / 3).rem_euclid(4) <= to { 1.5 } else { 0.45 } } else { 0.85 };
+            c.map(|v| (v * f).min(1.0))
+        }
         Device::Valve => {
             // Bars; an open valve shows only a faint frame of them.
             let bar = (x + y).rem_euclid(3) == 0;
-            if w.mat[i] == mat::VALVE_OPEN { c.map(|v| v * if bar { 0.8 } else { 0.35 }) } else { c.map(|v| v * if bar { 0.6 } else { 1.0 }) }
+            if m == mat::VALVE_OPEN { c.map(|v| v * if bar { 0.8 } else { 0.35 }) } else { c.map(|v| v * if bar { 0.6 } else { 1.0 }) }
         }
         Device::Filter => {
             // A mesh, fine for the gas filters, coarse for the rest.
-            let n = if mat::gas_open(w.mat[i]) { 2 } else { 3 };
+            let n = if mat::gas_open(m) { 2 } else { 3 };
             let f = if x.rem_euclid(n) == 0 || y.rem_euclid(n) == 0 { 0.62 } else { 1.0 };
             c.map(|v| v * f)
         }
         Device::Check => {
             // Arrowheads the way it lets things through; faint while open.
-            let (dx, dy) = forge_sim::devices::DIRS[(w.aux[i] & 3) as usize];
+            let (dx, dy) = forge_sim::devices::DIRS[(aux & 3) as usize];
             let along = x * dx + y * dy;
             let across = (x * dy - y * dx).abs();
             let k = (along + across).rem_euclid(4);
             let f = if k == 0 { 0.55 } else { 1.0 };
-            let o = if w.mat[i] == mat::CHECK_OPEN { 0.6 } else { 1.0 };
+            let o = if m == mat::CHECK_OPEN { 0.6 } else { 1.0 };
             c.map(|v| v * f * o)
         }
         Device::Gauge | Device::Presence => {
             // Bright while on; gauges a fine grille (the air passes).
-            let on = forge_sim::signals::lit(w.mat[i], w.aux[i]);
+            let on = forge_sim::signals::lit(m, aux);
             let grille = d == Device::Gauge && (x + 2 * y).rem_euclid(3) == 0;
             let f = if grille { 0.7 } else { 1.0 } * if on { 1.25 } else { 0.7 };
             c.map(|v| (v * f + if on { 0.12 } else { 0.0 }).min(1.0))
@@ -162,8 +170,8 @@ fn sensor_look(x: i32, y: i32, d: Device, c: [f32; 3]) -> [f32; 3] {
     c.map(|v| v * f)
 }
 
-/// Colour of a solid cell (material m, extra aux) at temperature t, as
-/// drawn on a parts layer or a moving object.
+/// Colour of a cell (material m, extra aux) at temperature t, as drawn on
+/// a layer or a moving object.
 fn solid_rgb(w: &World, m: mat::Mat, aux: u16, t: f32, shade: u8, view: View) -> [f32; 3] {
     let (k, eps) = match m {
         mat::ALLOY | mat::MOLTEN_ALLOY => {
@@ -224,7 +232,7 @@ pub struct Canvas {
     pub texture: Texture2D,
     /// The view last painted.
     pub view: Option<View>,
-    /// The parts layers' fixed cells, and when each was last drawn.
+    /// The layers' cells, and when each was last drawn.
     layers: Vec<(Option<Tex>, u32, View)>,
     /// Each moving object, drawn whole at its exact place and angle.
     sprites: std::collections::HashMap<u16, Option<Tex>>,
@@ -238,20 +246,42 @@ impl Canvas {
         Canvas { image, texture, view: None, layers: Vec::new(), sprites: Default::default() }
     }
 
-    /// The parts layers and moving objects, made ready to draw.
+    /// The layers and moving objects, made ready to draw. Seen from the
+    /// world layer, a layer shows only where the world is open in front of
+    /// it (gas or nothing): what's inside the world is hidden till its own
+    /// layer is picked.
     fn paint_parts(&mut self, w: &World, view: View) {
         self.layers.resize_with(w.layers.len(), || (None, 0, View::Normal));
+        let behind = w.edit == 0;
+        let key = |l: &forge_sim::world::Layer| if behind && l.used > 0 { l.rev ^ w.frame.rotate_left(16) ^ 1 } else { l.rev };
         for (l, (tex, rev, v)) in w.layers.iter().zip(self.layers.iter_mut()) {
-            if tex.is_some() && *rev == l.rev && *v == view {
+            if tex.is_some() && *rev == key(l) && *v == view {
                 continue;
             }
-            *rev = l.rev;
+            *rev = key(l);
             *v = view;
             let t = Tex::fit(tex, w.w, w.h);
             let px = t.image.get_image_data_mut();
-            for (i, out) in px.iter_mut().enumerate() {
-                *out = if l.mat[i] != EMPTY && l.body[i] == 0 { rgba(solid_rgb(w, l.mat[i], l.aux[i], l.t[i], w.shade[i], view)) } else { [0, 0, 0, 0] };
-            }
+            use rayon::prelude::*;
+            px.par_chunks_mut(w.w.max(1)).enumerate().for_each(|(y, row)| {
+                for (x, out) in row.iter_mut().enumerate() {
+                    let i = y * w.w + x;
+                    let m = l.mat[i];
+                    let hidden = behind && !matches!(mat::get(w.mat[i]).kind, mat::Kind::Empty | mat::Kind::Gas);
+                    *out = if m != EMPTY && l.body[i] == 0 && !hidden {
+                        let mut c = solid_rgb(w, m, l.aux[i], l.t[i], l.shade[i], view);
+                        // (Devices with their patterns, as on the world.)
+                        if view == View::Normal
+                            && let Some(d) = mat::get(m).device
+                        {
+                            c = device_look(w, i, m, l.aux[i], d, c);
+                        }
+                        rgba(if behind { c.map(|v| v * 0.75) } else { c })
+                    } else {
+                        [0, 0, 0, 0]
+                    };
+                }
+            });
             t.texture.update(&t.image);
         }
         self.sprites.retain(|id, _| w.bodies.get(*id).is_some());
@@ -268,9 +298,9 @@ impl Canvas {
         }
     }
 
-    /// Draw everything: the world, then the parts layers over it, each
-    /// with its moving objects. Layers other than the one being edited are
-    /// dimmed while a parts layer is edited.
+    /// Draw everything: the world, then the layers over it (seen from the
+    /// world, only where it's open), each with its moving objects. While a
+    /// layer is picked, the world and the other layers are dimmed.
     pub fn draw(&self, w: &World, dest: Rect, edit: u8) {
         let dim = |l: u8| if edit == 0 || l == edit { WHITE } else { Color::new(1.0, 1.0, 1.0, 0.35) };
         let px = dest.w / w.w as f32;
@@ -371,7 +401,7 @@ impl Canvas {
                         let v = 0.9 + 0.2 * (w.shade[i] as f32 / 255.0);
                         let mut c = color.map(|k| (k as f32 / 255.0 * v).min(1.0));
                         if let Some(d) = x.device {
-                            c = device_look(w, i, d, c);
+                            c = device_look(w, i, w.mat[i], w.aux[i], d, c);
                         }
                         if m == mat::FIRE {
                             // A flame: bright, flickering.

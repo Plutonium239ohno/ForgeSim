@@ -2,22 +2,37 @@
 
 use super::*;
 
-/// What's in a cell, for the hover tooltip.
-pub(super) fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
-    let mut v = Vec::new();
-    if w.edit > 0 {
-        // A parts layer: what's on it here.
-        let l = &w.layers[w.edit as usize - 1];
-        let m = l.mat[i];
-        if m == EMPTY {
-            return v;
+/// What's in a cell, for the hover tooltip: on the layer being edited
+/// (all of it, as for the world), and in a line each what's at the same
+/// place on the other layers (seen from the world: what's inside).
+pub(super) fn hover(w: &mut World, app: &App, i: usize) -> Vec<String> {
+    let e = w.edit;
+    let mut v = on_layer(w, e, |w| describe(w, app, i, e));
+    for k in 0..=w.layers.len() as u8 {
+        if k == e || w.mat_on(k, i) == EMPTY {
+            continue;
         }
-        v.push(mat::get(m).name.to_string());
-        if let Some(b) = w.bodies.get(l.body[i]) {
-            v.push(format!("moving object · {:.1} kg · {:.0} rpm", b.mass, b.rpm()));
-        }
-        return v;
+        let what = on_layer(w, k, |w| format!("{}  {}", w.name(i), app.fmt_t(w.t[i])));
+        v.push(format!("{}: {what}", ui::LAYER_NAMES[k as usize]));
     }
+    v
+}
+
+/// f run with layer k's cells in the world's place.
+fn on_layer<T>(w: &mut World, k: u8, f: impl FnOnce(&mut World) -> T) -> T {
+    if k > 0 {
+        w.swap_slice(k);
+    }
+    let r = f(w);
+    if k > 0 {
+        w.swap_slice(k);
+    }
+    r
+}
+
+/// What's in cell i (of layer `layer`, its cells in the world's place).
+fn describe(w: &World, app: &App, i: usize, layer: u8) -> Vec<String> {
+    let mut v = Vec::new();
     let m = w.mat[i];
     let gas_line = || {
         if w.settings.atmosphere.is_vacuum() {
@@ -88,11 +103,12 @@ pub(super) fn hover(w: &World, app: &App, i: usize) -> Vec<String> {
     if signals::is_switched(m) && w.aux[i] & signals::OFF != 0 && !matches!(m, mat::SPARK | mat::VALVE | mat::VALVE_OPEN) {
         v.push("switched off".into());
     }
-    let wired = w.links.iter().filter(|l| l.from.cell as usize == i || l.to.cell as usize == i).count();
+    let here = |e: signals::End| e.layer == layer && e.cell as usize == i;
+    let wired = w.links.iter().filter(|l| here(l.from) || here(l.to)).count();
     if wired > 0 {
         v.push(format!("{wired} wire{}", if wired == 1 { "" } else { "s" }));
     }
-    if let Some(b) = w.bodies.get(w.body_on(w.edit, i)) {
+    if let Some(b) = w.bodies.get(w.body[i]) {
         let mut l = String::from(if b.upright { "piston" } else { "moving object" });
         l += &format!(" · {:.2} kg", b.mass);
         let rpm = b.rpm();

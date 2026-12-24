@@ -433,7 +433,7 @@ fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Opti
 /// Things a moving grain, drop or vapour may pass through (some of them,
 /// some of the time: see `pass`).
 fn gate(m: mat::Mat) -> bool {
-    matches!(m, mat::DRAIN | mat::FAN | mat::TURBINE | mat::VALVE_OPEN | mat::CHECK_VALVE | mat::CHECK_OPEN) || mat::is_filter(m)
+    matches!(m, mat::DRAIN | mat::PORT | mat::FAN | mat::TURBINE | mat::VALVE_OPEN | mat::CHECK_VALVE | mat::CHECK_OPEN) || mat::is_filter(m)
 }
 
 /// How far past a fan what it throws can fly, per fan cell it crossed.
@@ -457,13 +457,25 @@ pub fn pass(w: &mut World, i: usize, j: usize, dx: i32, dy: i32) -> Option<Optio
         mat::DRAIN if !off => {
             w.clear_cell(i);
             // The space it leaves: empty (the gas around flows in).
-            w.gd[i] = 0.0;
-            w.pr[i] = 0.0;
-            w.soot[i] = 0.0;
+            if w.slice == 0 {
+                w.gd[i] = 0.0;
+                w.pr[i] = 0.0;
+                w.soot[i] = 0.0;
+            }
             w.drained += 1;
             Some(None)
         }
         mat::DRAIN => None,
+        mat::PORT if !off => {
+            // Through to the same place on another layer, if there's room.
+            let to = (w.aux[j] & 3) as u8;
+            if to == w.slice || to as usize > w.layers.len() || w.mat_in(to, j) != mat::EMPTY || w.body_in(to, j) != 0 {
+                return None;
+            }
+            w.send(i, to, j);
+            Some(None)
+        }
+        mat::PORT => None,
         mat::FAN if !off => {
             let (fx, fy) = crate::devices::DIRS[(w.aux[j] & 3) as usize];
             let (mut x, mut y) = (j % w.w, j / w.w);

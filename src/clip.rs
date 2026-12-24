@@ -84,11 +84,12 @@ impl Clip {
                 }
                 let (i, k) = (w.idx(wx, wy), y * r.w + x);
                 if w.edit > 0 {
-                    // A parts layer.
                     let l = &w.layers[w.edit as usize - 1];
                     c.mat[k] = l.mat[i];
                     c.t[k] = l.t[i];
                     c.aux[k] = l.aux[i];
+                    c.fuel[k] = l.fuel[i];
+                    c.latent[k] = l.latent[i];
                     continue;
                 }
                 c.mat[k] = w.mat[i];
@@ -166,11 +167,11 @@ impl Clip {
                 }
                 let i = w.idx(wx as usize, wy as usize);
                 if w.edit > 0 {
-                    // A parts layer takes solids only, and not over a
-                    // moving object.
+                    // A layer: not over a moving object.
                     let l = &mut w.layers[w.edit as usize - 1];
-                    if crate::world::part_ok(m) && l.body[i] == 0 {
-                        (l.mat[i], l.t[i], l.aux[i]) = (m, self.t[k], self.aux[k]);
+                    if l.body[i] == 0 {
+                        (l.mat[i], l.t[i], l.aux[i], l.fuel[i], l.latent[i]) = (m, self.t[k], self.aux[k], self.fuel[k], self.latent[k]);
+                        l.act.mark(i);
                         l.rev = l.rev.wrapping_add(1);
                     }
                     continue;

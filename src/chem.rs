@@ -383,7 +383,9 @@ pub fn explode(w: &mut World, c: usize, b: Blast) {
             }
             continue;
         }
-        w.t[j] += 500.0 * f * f;
+        if !mat::insulated(m) {
+            w.t[j] += 500.0 * f * f;
+        }
         // Brittle solids shatter near the blast.
         let mut kind = x.kind;
         if kind == Kind::Solid

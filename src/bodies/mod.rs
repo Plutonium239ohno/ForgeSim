@@ -434,7 +434,7 @@ pub fn make(w: &mut World, cells: &[usize]) -> Option<u16> {
             (w.mat[i], w.t[i], w.latent[i], w.fuel[i], w.aux[i])
         } else {
             let l = &w.layers[layer as usize - 1];
-            (l.mat[i], l.t[i], 0.0, 1.0, l.aux[i])
+            (l.mat[i], l.t[i], l.latent[i], l.fuel[i], l.aux[i])
         };
         b.cells.push(BCell {
             ix: (i % w.w - x0) as i32,
