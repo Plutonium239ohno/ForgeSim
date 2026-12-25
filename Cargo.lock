@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "forge-sim"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "macroquad",
