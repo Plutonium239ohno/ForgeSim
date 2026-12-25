@@ -51,3 +51,25 @@ fn copy_and_paste_on_a_layer() {
     assert_eq!(w.layers[0].mat.iter().filter(|&&m| m == STONE).count(), 60 * 59 - 36, "round the water");
     assert_eq!(count(&w, STONE), 0);
 }
+
+#[test]
+fn a_saves_start_reads_back_and_names_are_made_safe() {
+    use forge_sim::save;
+    use forge_sim::world::{Settings, World};
+    let mut w = World::new(40, 30, Settings::default(), 1);
+    let i = w.idx(5, 7);
+    w.mat[i] = forge_sim::mat::SAND;
+    w.t[i] = 1234.0;
+    w.time = 61.5;
+    let p = std::env::temp_dir().join(format!("forge-peek-{}.forge", std::process::id()));
+    save::save(&w, &p).unwrap();
+    assert!(!p.with_extension("part").exists(), "the file written aside is moved over");
+    let k = save::peek(&p).unwrap();
+    std::fs::remove_file(&p).ok();
+    assert_eq!((k.w, k.h), (40, 30));
+    assert_eq!(k.time, 61.5);
+    assert_eq!(k.mat[i], forge_sim::mat::SAND);
+    assert_eq!(k.t[i], 1234.0);
+    assert_eq!(save::clean("  ../my/forge\n "), "-my-forge-");
+    assert_eq!(save::clean(".hidden"), "hidden");
+}

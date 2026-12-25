@@ -166,7 +166,7 @@ atmosphere, ambient temperature; everything back to the ambient
 temperature, or the gas everywhere back to normal pressure and still),
 scenes, saves, drawing and display options, the key list, and Quit.
 
-Saves go to `~/.local/share/forge-sim/saves` (Windows: `%APPDATA%\forge-sim\saves`).
+The saves have a window of their own (**Ctrl+O**, or Saves in the menu): a name to save under, and every save with a picture of it, its atmosphere and size, and how long ago it was made; Load (or a double click) loads one, Delete twice deletes it. **Ctrl+S** saves at once under the name in that window (with none, the date and time). Saves go to `~/.local/share/forge-sim/saves` (Windows: `%APPDATA%\forge-sim\saves`).
 
 </details>
 
@@ -180,7 +180,7 @@ Saves go to `~/.local/share/forge-sim/saves` (Windows: `%APPDATA%\forge-sim\save
 | Shift+drag | line (snaps near 45°; Alt: always) | R | turn the selection / paste |
 | Ctrl+drag | box (Alt: square) | Shift+R, Ctrl+Shift+R | mirror it |
 | Ctrl+Shift+click | flood fill | S | select |
-| Middle / Alt+click | pick up a material | Ctrl+S | save |
+| Middle / Alt+click | pick up a material | Ctrl+S, Ctrl+O | save, the saves |
 | Tab | circle, square, triangle brush | Delete | clear (or delete the selection) |
 | Scroll, middle-drag | zoom, move the view | Home | whole world in view |
 | Ctrl+scroll, [ ] | brush size (Alt+[ ]: by one) | G E A | gravity, edges, atmosphere |

@@ -57,6 +57,52 @@ pub fn new_path() -> PathBuf {
     dir().join(format!("{y:04}-{m:02}-{d:02} {:02}.{:02}.{:02}.forge", rem / 3600, rem / 60 % 60, rem % 60))
 }
 
+/// A name made safe for a file's (no slashes, nothing hidden).
+pub fn clean(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '-' } else { c }).collect();
+    s.trim().trim_start_matches('.').trim().chars().take(60).collect()
+}
+
+/// Where a save of this name goes.
+pub fn path_for(name: &str) -> PathBuf {
+    dir().join(format!("{}.forge", clean(name)))
+}
+
+/// What a save's list entry shows, read without loading it: its size,
+/// atmosphere and age, and its cells' materials and temperatures.
+pub struct Peek {
+    pub w: usize,
+    pub h: usize,
+    pub atmosphere: Atmosphere,
+    /// Simulated time (s).
+    pub time: f64,
+    pub mat: Vec<u8>,
+    pub t: Vec<f32>,
+}
+
+/// Read just the start of a save (the header, materials, temperatures).
+pub fn peek(path: &Path) -> io::Result<Peek> {
+    let mut f = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut head = [0u8; 35];
+    f.read_exact(&mut head)?;
+    if &head[..6] != MAGIC {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save"));
+    }
+    let u = |k: usize| u32::from_le_bytes(head[k..k + 4].try_into().unwrap()) as usize;
+    let (w, h) = (u(6), u(10));
+    if w == 0 || h == 0 || w * h > 50_000_000 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad size"));
+    }
+    let atmosphere = Atmosphere::ALL[(head[16] as usize).min(Atmosphere::ALL.len() - 1)];
+    let time = f64::from_le_bytes(head[27..35].try_into().unwrap());
+    let mut mat = vec![0u8; w * h];
+    f.read_exact(&mut mat)?;
+    let mut raw = vec![0u8; w * h * 4];
+    f.read_exact(&mut raw)?;
+    let t = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+    Ok(Peek { w, h, atmosphere, time, mat, t })
+}
+
 /// The name to show for a save.
 pub fn name(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -137,7 +183,11 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     o.extend_from_slice(SET);
     o.extend_from_slice(&s.pressure.to_le_bytes());
     o.extend_from_slice(&s.sound.to_le_bytes());
-    std::fs::write(path, o)
+    // (Written aside, then moved over: a crash never leaves half a save,
+    // and a save replaced is whole till the new one is.)
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, o)?;
+    std::fs::rename(&tmp, path)
 }
 
 struct Rd<'a>(&'a [u8]);

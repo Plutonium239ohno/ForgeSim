@@ -1,6 +1,7 @@
 //! Forge Sim: a falling-sand sandbox with real heat.
 
 mod render;
+mod savelist;
 mod ui;
 mod inspect;
 mod labels;
@@ -1180,7 +1181,7 @@ async fn main() {
                 Ok(()) => app.say(format!("Deleted {}", save::name(&p))),
                 Err(e) => app.say(format!("Couldn't delete: {e}")),
             }
-            app.saves = save::list();
+            app.saves.refresh();
         }
         if act.quit {
             break;
@@ -1250,6 +1251,9 @@ async fn main() {
         }
         if ctrl && is_key_pressed(KeyCode::S) {
             save_world(&w, &mut app);
+        }
+        if ctrl && is_key_pressed(KeyCode::O) {
+            app.open_menu(Some(Tab::Saves));
         }
         // Z alone: the zoom window, on letting go, and only if Ctrl played no
         // part (so a sloppy Ctrl+Z, Z down a moment before Ctrl or still
@@ -1423,13 +1427,19 @@ async fn main() {
     }
 }
 
+/// Save under the name in the saves window (none: the date and time).
 fn save_world(w: &World, app: &mut App) {
-    let p = save::new_path();
+    let name = save::clean(&app.save_name);
+    let p = if name.is_empty() { save::new_path() } else { save::path_for(&name) };
     match save::save(w, &p) {
-        Ok(()) => app.say(format!("Saved as {}", save::name(&p))),
+        Ok(()) => {
+            app.say(format!("Saved as {}", save::name(&p)));
+            app.save_name = save::name(&p);
+            app.loaded = Some(p);
+        }
         Err(e) => app.say(format!("Couldn't save: {e}")),
     }
-    app.saves = save::list();
+    app.saves.refresh();
 }
 
 /// Load a save, fitted to the window (bottom-left kept); undoable.
@@ -1440,6 +1450,8 @@ fn load_world(w: &mut World, history: &mut History, app: &mut App, p: &std::path
             history.save(w);
             *w = fitted;
             app.say(format!("Loaded {}", save::name(p)));
+            app.save_name = save::name(p);
+            app.loaded = Some(p.to_path_buf());
         }
         Err(e) => app.say(format!("Couldn't load: {e}")),
     }

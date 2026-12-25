@@ -52,7 +52,7 @@ fn blackbody_fit(t: f32) -> [f32; 3] {
 }
 
 /// How strongly something at t glows (0 below ~500 °C, 1 when white hot).
-fn glow(t: f32) -> f32 {
+pub(crate) fn glow(t: f32) -> f32 {
     if t <= 760.0 {
         return 0.0;
     }

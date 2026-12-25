@@ -113,9 +113,15 @@ pub struct App {
     /// The settings menu (Esc).
     pub menu: bool,
     pub tab: Tab,
-    pub saves: Vec<PathBuf>,
+    pub saves: crate::savelist::SaveList,
     /// A save waiting for its delete to be confirmed.
     confirm: Option<PathBuf>,
+    /// The name the next save goes under (empty: the date and time).
+    pub save_name: String,
+    /// Typing in the name box.
+    typing: bool,
+    /// The save last loaded or saved (lit in the list).
+    pub loaded: Option<PathBuf>,
     pub message: Option<(String, f64)>,
     pub step_ms: f32,
     scroll: f32,
@@ -170,8 +176,11 @@ impl App {
             show_fps: false,
             menu: false,
             tab: Tab::World,
-            saves: Vec::new(),
+            saves: Default::default(),
             confirm: None,
+            save_name: String::new(),
+            typing: false,
+            loaded: None,
             message: None,
             step_ms: 0.0,
             scroll: 0.0,
@@ -228,9 +237,13 @@ impl App {
         self.open = None;
         if let Some(t) = tab {
             self.tab = t;
+        } else if self.tab == Tab::Saves {
+            // (Esc opens the menu, not the saves window again.)
+            self.tab = Tab::World;
         }
-        self.saves = forge_sim::save::list();
+        self.saves.refresh();
         self.confirm = None;
+        self.typing = false;
         self.scroll = 0.0;
     }
 
@@ -1116,7 +1129,7 @@ const KEYS: [(&str, &str); 35] = [
     ("Shift+M", "a piston (J, Slide: set its line)"),
     ("J", "mechanics (Tab: move, axle, motor, slide)"),
     ("W", "wires: link sensors to devices; scroll over one: its setting, R: turn it"),
-    ("Ctrl+S", "save"),
+    ("Ctrl+S, Ctrl+O", "save; the saves window"),
     ("Delete", "clear (or delete the selection)"),
     ("G E A", "gravity, edges, atmosphere"),
     ("V, U", "view; °C or K"),
@@ -1126,6 +1139,10 @@ const KEYS: [(&str, &str); 35] = [
 ];
 
 fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
+    if app.tab == Tab::Saves {
+        saves_window(c, app, act);
+        return;
+    }
     let (sw, sh) = (screen_width(), screen_height());
     draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.45));
     // (Wider for the key list.)
@@ -1156,7 +1173,7 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             app.tab = t;
             app.scroll = 0.0;
             if t == Tab::Saves {
-                app.saves = forge_sim::save::list();
+                app.saves.refresh();
             }
         }
         y += 27.0;
@@ -1274,59 +1291,8 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
                 rrect(list.x + list.w + 4.0, by, 3.0, bar, 1.5, col::HOVER);
             }
         }
-        Tab::Saves => {
-            if c.chip(Rect::new(c.x, c.y, 150.0, 24.0), "Save this world", false) {
-                act.save = true;
-            }
-            c.text("Ctrl+S", c.x + 160.0, c.y + 5.0, FS_S + 1.0, col::FAINT);
-            c.y += 34.0;
-            if app.saves.is_empty() {
-                c.text("No saves yet.", c.x, c.y, FS_S + 1.0, col::FAINT);
-            }
-            let wheel = mouse_wheel().1;
-            let list = Rect::new(c.x, c.y, c.w, page.y + page.h - c.y);
-            let rows = app.saves.len() as f32 * 27.0;
-            if c.hover(list) && wheel != 0.0 {
-                app.scroll = (app.scroll - wheel.signum() * 54.0).clamp(0.0, (rows - list.h).max(0.0));
-            }
-            c.clip = list;
-            let saves = app.saves.clone();
-            for (k, p) in saves.iter().enumerate() {
-                let r = Rect::new(c.x, list.y + k as f32 * 27.0 - app.scroll, c.w, 24.0);
-                if r.y + r.h < list.y || r.y > list.y + list.h {
-                    continue;
-                }
-                let lr = Rect::new(r.x, r.y, r.w - 70.0, r.h);
-                let hov = c.hover(lr);
-                rrect(r.x, r.y, r.w, r.h, 3.0, if hov { col::HOVER } else { col::WIDGET });
-                c.text(&forge_sim::save::name(p), r.x + 8.0, r.y + 5.0, FS_S + 1.0, col::TEXT);
-                c.tip(lr, &["Load"]);
-                if c.click(lr) {
-                    act.load = Some(p.clone());
-                    app.menu = false;
-                }
-                let confirming = app.confirm.as_ref() == Some(p);
-                let dr = Rect::new(r.x + r.w - 66.0, r.y + 2.0, 62.0, r.h - 4.0);
-                let dh = c.hover(dr);
-                rrect(dr.x, dr.y, dr.w, dr.h, 3.0, if confirming { col::BAD } else if dh { col::PRESS } else { col::WIDGET });
-                let label = if confirming { "Sure?" } else { "Delete" };
-                let lw = c.tw(label, FS_S);
-                c.text(label, dr.x + (dr.w - lw) * 0.5, dr.y + 4.0, FS_S, if confirming { WHITE } else { col::DIM });
-                if c.click(dr) {
-                    if confirming {
-                        act.delete = Some(p.clone());
-                        app.confirm = None;
-                    } else {
-                        app.confirm = Some(p.clone());
-                    }
-                }
-            }
-            c.clip = page;
-            c.y = page.y + page.h - 14.0;
-            let d = forge_sim::save::dir();
-            let (s, _) = c.gui.fit(&d.to_string_lossy(), c.w, FS_S - 1.0);
-            c.text(&s, c.x, c.y, FS_S - 1.0, col::FAINT);
-        }
+        // (Its own window: saves_window.)
+        Tab::Saves => {}
         Tab::Drawing => {
             let mut d = app.brush * 2.0 * mat::DX * 100.0;
             if c.slider("Brush size", &mut d, 0.5, 40.0, true, |v| format!("{:.1} cm", v)) {
@@ -1386,4 +1352,185 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
         }
     }
     c.clip = Rect::new(0.0, 0.0, sw, sh);
+}
+
+const SAVES_BG: Color = Color::new(0.05, 0.05, 0.07, 1.0);
+
+/// A save's row in the saves window (px).
+const SAVE_ROW: f32 = 84.0;
+
+/// The saves, in a window of their own (as Nozzle Lab's): a name to save
+/// under, and each save with a picture, what it is and when; a click on
+/// Load (or a double click) loads it, Delete twice deletes it.
+fn saves_window(c: &mut Ctx, app: &mut App, act: &mut Actions) {
+    use crate::savelist::{THUMB, age};
+    use forge_sim::save;
+    app.saves.poll();
+    let (sw, sh) = (screen_width(), screen_height());
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.55));
+    let (ww, wh) = (600.0f32.min(sw - 40.0), 620.0f32.min(sh - 40.0));
+    let r = Rect::new(((sw - ww) * 0.5).round(), ((sh - wh) * 0.5).round(), ww, wh);
+    rrect(r.x, r.y, r.w, r.h, 8.0, col::PANEL);
+    rrect_lines(r.x, r.y, r.w, r.h, 8.0, 1.0, col::EDGE);
+    c.text("Saves", r.x + 18.0, r.y + 14.0, FS + 5.0, col::TEXT);
+    let close = Rect::new(r.x + r.w - 40.0, r.y + 10.0, 28.0, 26.0);
+    if c.chip(close, "×", false) || (c.pressed && !r.contains(c.mouse)) {
+        app.menu = false;
+        app.typing = false;
+        return;
+    }
+    c.tip(close, &["Close  Esc"]);
+
+    // The name box, and Save (Replace, if a save has that name).
+    let name = save::clean(&app.save_name);
+    let there = !name.is_empty() && app.saves.entries.iter().any(|e| e.name == name);
+    let bw = 90.0;
+    let nb = Rect::new(r.x + 18.0, r.y + 48.0, r.w - 36.0 - bw - 6.0, 26.0);
+    let sb = Rect::new(nb.x + nb.w + 6.0, nb.y, bw, 26.0);
+    let over_box = c.hover(nb);
+    rrect(nb.x, nb.y, nb.w, nb.h, 3.0, if app.typing { SAVES_BG } else if over_box { col::HOVER } else { col::WIDGET });
+    if app.typing {
+        rrect_lines(nb.x, nb.y, nb.w, nb.h, 3.0, 1.5, col::ACCENT);
+    }
+    if app.save_name.is_empty() && !app.typing {
+        c.text("Name (none: the date and time)", nb.x + 8.0, nb.y + 6.5, FS, col::FAINT);
+    } else {
+        // (The end of it, if it's too long to show.)
+        let mut shown: &str = &app.save_name;
+        while c.tw(shown, FS) > nb.w - 18.0 && !shown.is_empty() {
+            let mut cs = shown.chars();
+            cs.next();
+            shown = cs.as_str();
+        }
+        let tw = c.tw(shown, FS);
+        c.text(shown, nb.x + 8.0, nb.y + 6.5, FS, col::TEXT);
+        if app.typing && get_time().fract() < 0.6 {
+            draw_line(nb.x + 9.0 + tw, nb.y + 5.0, nb.x + 9.0 + tw, nb.y + nb.h - 5.0, 1.5, col::TEXT);
+        }
+    }
+    c.tip(nb, &["Click to name it; Enter saves"]);
+    let mut save_now = c.chip(sb, if there { "Replace" } else { "Save" }, false);
+    c.tip(sb, &[if there { "Save over the one of this name" } else { "Save this world" }, "Ctrl+S"]);
+    if c.pressed && over_box && !app.typing {
+        app.typing = true;
+        while get_char_pressed().is_some() {}
+    } else if c.pressed && !over_box && !c.hover(sb) {
+        app.typing = false;
+    }
+    if app.typing {
+        while let Some(ch) = get_char_pressed() {
+            if !ch.is_control() && app.save_name.chars().count() < 60 {
+                app.save_name.push(ch);
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            app.save_name.pop();
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+            save_now = true;
+        }
+    }
+    if save_now {
+        act.save = true;
+        app.typing = false;
+    }
+    c.text("Ctrl+S saves under this name at once; Ctrl+O opens this window.", r.x + 18.0, nb.y + nb.h + 9.0, FS_S, col::FAINT);
+    let ly = nb.y + nb.h + 26.0;
+
+    // The list, scrolled, drawn inside its box only.
+    let list = Rect::new(r.x + 10.0, ly + 6.0, r.w - 20.0, r.y + r.h - ly - 16.0);
+    rrect(list.x, list.y, list.w, list.h, 4.0, SAVES_BG);
+    if app.saves.is_empty() {
+        c.text("Nothing saved yet.", list.x + 14.0, list.y + 16.0, FS, col::DIM);
+    }
+    let inside = c.hover(list);
+    let wheel = mouse_wheel().1;
+    if inside && wheel != 0.0 {
+        app.scroll -= wheel.signum() * SAVE_ROW;
+    }
+    let most = (app.saves.entries.len() as f32 * SAVE_ROW - list.h).max(0.0);
+    app.scroll = app.scroll.clamp(0.0, most);
+    let dpi = screen_dpi_scale();
+    scissor(Some(((list.x * dpi) as i32, (list.y * dpi) as i32, (list.w * dpi) as i32, (list.h * dpi) as i32)));
+    let keep = c.clip;
+    c.clip = list;
+    let double = c.pressed && inside && double_click(c.mouse);
+    let mut sure = if c.pressed { None } else { app.confirm.clone() };
+    let (mut load, mut delete) = (None, None);
+    for e in app.saves.entries.iter() {
+        let k = app.saves.entries.iter().position(|x| x.path == e.path).unwrap_or(0);
+        let y = list.y + k as f32 * SAVE_ROW - app.scroll;
+        if y + SAVE_ROW < list.y || y > list.y + list.h {
+            continue;
+        }
+        let row = Rect::new(list.x, y, list.w, SAVE_ROW);
+        let over = c.hover(row);
+        let current = app.loaded.as_ref() == Some(&e.path);
+        if over || current {
+            draw_rectangle(row.x, row.y, row.w, row.h, if current { Color::new(0.12, 0.2, 0.32, 1.0) } else { col::WIDGET });
+        }
+        let tr = Rect::new(row.x + 8.0, y + (SAVE_ROW - THUMB.y) * 0.5, THUMB.x, THUMB.y);
+        match &e.thumb {
+            Some(t) => draw_texture_ex(t, tr.x, tr.y, WHITE, DrawTextureParams { dest_size: Some(THUMB), ..Default::default() }),
+            None => draw_rectangle(tr.x, tr.y, tr.w, tr.h, col::PANEL),
+        }
+        draw_rectangle_lines(tr.x, tr.y, tr.w, tr.h, 1.0, col::EDGE);
+        let tx = tr.x + tr.w + 14.0;
+        let (bw, bh) = (66.0, 24.0);
+        let del = Rect::new(row.x + row.w - bw - 10.0, y + (SAVE_ROW - bh) * 0.5, bw, bh);
+        let ld = Rect::new(del.x - bw - 6.0, del.y, bw, bh);
+        let room = ld.x - tx - 8.0;
+        let (n, _) = c.gui.fit(&e.name, room, FS + 1.0);
+        c.text(&n, tx, y + 18.0, FS + 1.0, col::TEXT);
+        let (i, _) = c.gui.fit(&e.info, room, FS_S);
+        c.text(&i, tx, y + 38.0, FS_S, col::DIM);
+        c.text(&age(e.when), tx, y + 54.0, FS_S, col::FAINT);
+        let asked = app.confirm.as_ref() == Some(&e.path);
+        let hit_load = c.chip(ld, "Load", false);
+        c.tip(ld, &["Load it (Ctrl+Z brings back this world)"]);
+        rrect(del.x, del.y, del.w, del.h, 3.0, if asked { col::BAD } else { c.fill_for(del, false) });
+        let label = if asked { "Sure?" } else { "Delete" };
+        let lw = c.tw(label, FS_S + 1.0);
+        c.text(label, del.x + (del.w - lw) * 0.5, del.y + 5.0, FS_S + 1.0, if asked { WHITE } else { col::TEXT });
+        c.tip(del, &["Delete this save (click twice)"]);
+        let hit_del = c.click(del);
+        if hit_del {
+            if asked { delete = Some(e.path.clone()) } else { sure = Some(e.path.clone()) }
+        } else if hit_load || (over && double && !c.hover(del) && !c.hover(ld)) {
+            load = Some(e.path.clone());
+        }
+    }
+    scissor(None);
+    c.clip = keep;
+    if most > 0.0 {
+        let bar = list.h * list.h / (most + list.h);
+        draw_rectangle(list.x + list.w - 4.0, list.y + (list.h - bar) * app.scroll / most, 3.0, bar, col::HOVER);
+    }
+    app.confirm = sure;
+    if delete.is_some() {
+        act.delete = delete;
+    }
+    if let Some(p) = load {
+        act.load = Some(p);
+        app.menu = false;
+        app.typing = false;
+    }
+}
+
+/// Drawing kept to a screen rectangle (pixels), or not.
+fn scissor(r: Option<(i32, i32, i32, i32)>) {
+    let mut gl = unsafe { get_internal_gl() };
+    gl.flush();
+    gl.quad_gl.scissor(r);
+}
+
+/// A second press soon after the first, about where it was.
+fn double_click(at: Vec2) -> bool {
+    use std::sync::Mutex;
+    static LAST: Mutex<(f64, Vec2)> = Mutex::new((-1.0, Vec2::ZERO));
+    let now = get_time();
+    let mut l = LAST.lock().unwrap();
+    let double = now - l.0 < 0.35 && at.distance(l.1) < 6.0;
+    *l = if double { (-1.0, at) } else { (now, at) };
+    double
 }
