@@ -747,7 +747,7 @@ fn options_h(app: &App, g: Group) -> f32 {
             _ => 0.0,
         },
         Group::Devices | Group::Sensors => match app.material {
-            mat::HEATER | mat::COOLER | mat::DETECTOR | mat::CLOCK | mat::AIR_THERMOMETER | mat::PRESSURE_SENSOR | mat::FLOW_SENSOR => 38.0,
+            mat::HEATER | mat::COOLER | mat::DETECTOR | mat::CLOCK | mat::AIR_THERMOMETER | mat::PRESSURE_SENSOR | mat::FLOW_SENSOR | mat::PORT => 38.0,
             mat::FAN | mat::PUMP => 34.0,
             mat::SPAWNER => 22.0,
             _ => 0.0,
