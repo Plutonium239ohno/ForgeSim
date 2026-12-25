@@ -14,10 +14,12 @@ const GAS: &[u8; 4] = b"GAS1";
 /// Marks the settings added since (ambient pressure, speed of sound).
 const SET: &[u8; 4] = b"SET1";
 
-/// Where saves go: $XDG_DATA_HOME/forge-sim/saves (or ~/.local/share/...).
+/// Where saves go: $XDG_DATA_HOME/forge-sim/saves (or ~/.local/share/...;
+/// on Windows %APPDATA%\forge-sim\saves).
 pub fn dir() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let appdata = if cfg!(windows) { std::env::var_os("APPDATA").filter(|v| !v.is_empty()) } else { None };
+    let base = appdata.or_else(|| std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty())).map(PathBuf::from).unwrap_or_else(|| {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         home.join(".local/share")
     });
     base.join("forge-sim/saves")

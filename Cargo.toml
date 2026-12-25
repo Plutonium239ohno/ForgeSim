@@ -1,8 +1,9 @@
 [package]
 name = "forge-sim"
 description = "Falling-sand sandbox with real heat: conduction, convection, radiation, combustion that needs oxygen, melting and boiling."
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
+license = "MIT"
 
 [lib]
 name = "forge_sim"

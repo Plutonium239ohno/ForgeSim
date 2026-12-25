@@ -1,9 +1,203 @@
 # Forge Sim
 
-A falling-sand sandbox with real heat. Every cell is 5 mm of material at
-its own temperature, or the gas of the world's atmosphere.
+**A falling-sand sandbox with real heat.** Light a coal fire and watch it
+breathe through its bed. Blow it with a fan and melt copper. Boil crude oil
+into gasoline, pour lava on ice, set off thermite, or build a two-stroke
+engine and a turbojet out of cells, then watch the heat, gas and pressure
+move through them.
 
-## What it simulates
+![A turbojet in the heat view: the hot exhaust leaves the nozzle and rises as a plume](docs/jet-engine-heat.png)
+
+Every cell is 5 mm of one of dozens of materials at its own temperature, or the
+gas of the world's atmosphere. Heat flows at each material's real
+conductivity and heat capacity. Fire needs oxygen and burns to its flame
+temperature. The air is a compressible gas with its own pressure. Solids
+can be made into moving, rigid objects joined by axles, pushed by hot gas.
+
+## Download
+
+Get the latest build from
+[**Releases**](https://github.com/Plutonium239ohno/ForgeSim/releases/latest):
+unpack it and run `ForgeSim` (`ForgeSim.exe` on Windows).
+
+- **Windows**: if SmartScreen warns about an unknown app, click "More
+  info", then "Run anyway".
+- **macOS**: no download yet; [build it from source](#building-from-source).
+
+It needs a GPU with Vulkan, Metal or DX12. It starts fullscreen (F11 toggles
+it), and **Esc** opens the menu with the scenes, saves and settings.
+
+## What it does
+
+| | |
+|---|---|
+| ![A blown forge: a fan drives air through the tuyere into burning charcoal round a crucible](docs/blown-forge.png) | ![The same forge in the heat view: the fire is hottest where the air comes in](docs/blown-forge-heat.png) |
+| **A blown forge.** A fan drives air through the tuyere into burning charcoal round a crucible of copper. | **The heat view** of the same forge: the fire burns hottest where the air comes in, and its heat rises in a plume. |
+
+**Heat and fire**
+- Conduction between cells at real conductivities, radiation across open
+  space and vacuum, and radiation across the gaps in powders, so a glowing
+  coal bed passes its heat on.
+- Burning that needs oxygen, up to the flame temperature (about 1770 °C in
+  air, far hotter in pure oxygen), leaving its real share of ash.
+- Melting, boiling, freezing and condensing, with latent heat.
+
+**Gas and pressure**
+- Air, oxygen, nitrogen, argon, CO₂ or vacuum. Hot gas rises, chimneys draw,
+  and air seeps through powders, so a fire breathes through its bed.
+- A compressible gas: heat a closed vessel and its pressure climbs. A blast
+  pushes outward; gas warms as it's squeezed and cools as it expands.
+- Fans, pumps, valves and turbines; a refrigerant that boils at −26 °C and
+  makes a working fridge.
+
+**Materials and chemistry**
+- Molten metals mix into alloys (bronze, brass, solder, electrum...) that
+  melt lower and conduct worse than their metals.
+- Crude oil boils off as gasoline, kerosene and diesel and leaves tar.
+  Heavy oil cracks into lighter oil, coke and hydrogen.
+- Iron rusts in water and scales in hot air; rust on hot charcoal gives the
+  iron back (a bloomery). Thermite burns white hot without air.
+- Gunpowder, TNT and nitroglycerin: detonations shatter brittle solids and
+  throw loose things.
+
+| | |
+|---|---|
+| ![A two-stroke engine: cylinder, ports, piston and a flywheel in its crankcase](docs/two-stroke-engine.png) | ![Lava poured onto ice in the heat view: a column of steam rises](docs/lava-on-ice-heat.png) |
+| **A two-stroke alcohol engine**, built from cells: a fan blows fuel and air in through the ports, the flywheel's cam fires the spark plug, and the piston turns the flywheel. | **Lava on ice**, in the heat view: the ice melts, the water boils, and the steam rises. |
+
+**Machines and signals**
+- Select solids and press M: they become one rigid object that falls,
+  slides, tips, floats and rests on things. Shift+M makes a piston.
+- Axles pin objects to the world or to each other; motors drive them.
+  Parts layers let a connecting rod sweep over a flywheel without touching
+  it.
+- Hot gas pushes on objects: a sealed space holds its own pressure, so a
+  burning charge drives a piston.
+- Sensors (contacts, switches, clocks, heat sensors) switch devices through
+  virtual wires. A heat sensor and a heater make a thermostat.
+
+## Scenes
+
+Eleven built-in scenes (Esc → Scenes), besides an empty world, show what it can do:
+
+| Scene | |
+|---|---|
+| Coal hearth | burning coal under a chimney: the draught pulls air in low |
+| Smelting pot | copper in a crucible sunk in charcoal, air drawn in by the fire alone |
+| Blown forge | the same pot with a fan blowing through the tuyere |
+| Bronze | copper and tin in a heated crucible, mixing as they melt |
+| Still | crude oil boiled; its vapour condenses in a cooled pipe |
+| Ice and lava | lava poured over ice, water and stone |
+| Charring | wood heated in a sealed box: without air it chars, not burns |
+| Engine | a two-stroke alcohol engine |
+| Signals | switches, clocks, heat sensors and contacts, wired up |
+| Jet engine | a turbojet: fan stages, a methane combustor, a turbine and a nozzle |
+| Forge inside | a crucible on a parts layer inside a blown charcoal forge |
+
+## Playing
+
+Drawing works as in The Powder Toy. The left button draws the picked
+material and the right button erases. Shift-drag draws a line, Ctrl-drag a
+box, Ctrl+Shift+click fills. Tab changes the brush's shape, and Ctrl+scroll
+or [ ] its size. The scroll wheel zooms, a middle-drag pans, and V cycles
+the views: plain, heat, oxygen, flow and pressure.
+
+<details>
+<summary><b>Everything about using it</b></summary>
+
+Drawing works as in The Powder Toy. Left mouse draws the picked material,
+right mouse erases (or draws the material you right-clicked in a list).
+Shift+drag draws a line, Ctrl+drag a box, Ctrl+Shift+click flood fills,
+and a line close to a multiple of 45° snaps to it (a nearly square box to a square); hold Alt to snap always.
+Everything you place snaps to the middle of the cell under the mouse:
+the brush, axles and motors, pistons' lines and wires (only dragging an
+object takes hold of it at the exact point).
+Middle click or Alt+click picks up the material under the mouse. Tab
+switches the brush between circle, square and triangle (it sits on the cell under the mouse, and its outline follows the cells it covers); Ctrl+scroll or [ ]
+resizes it (Shift+scroll: width only, Alt+scroll: height only). Ctrl+C or
+Ctrl+X with nothing selected lets you drag a box to copy or cut; Ctrl+V
+pastes (click to place, R turns, Shift+R and Ctrl+Shift+R mirror,
+right-click cancels). S picks a region to move, turn, delete or make move.
+
+The column on the right holds erase, heat, cool and mechanics, the
+material categories (click one or press 1–7), and the layer tabs.
+
+**Layers**: L (or the tabs) switches the layer you draw on. The world
+layer has everything: air, heat, liquids. Parts layers 1–3 hold solids
+only, fixed or moving, and nothing on one layer touches anything on
+another, so a connecting rod on a parts layer can sweep over a flywheel,
+a crankcase and a piston and only meet them at its axles. Axles join
+moving objects across layers. Layers other than the one you're on are
+dimmed while you edit a parts layer.
+
+**Mechanics** (J) has four modes (Tab switches). **Move**: drag a solid to
+pick it up and carry it (a fixed piece of one material starts moving),
+scroll or R to turn it while held, right-click to fix it in place again;
+works paused too. **Axle**: click to put an axle through what's there
+(pinned to the world, or joining two objects, on any layers), click one
+to take it out. **Motor**: the same, or click an axle to make it a motor;
+scroll over a motor to set its speed. **Slide**: drag across an object the
+way it should slide, and it becomes a piston on that line (the drag snaps
+to 5°, and to 45° when close, or always with Alt). Click a piston to let
+it turn freely again. M makes the piece under the mouse, or a selection,
+move (Shift+M: a piston).
+
+**Wires** (W, or the wire button) shows the virtual wires: lit while their
+signal is on, with a ring when flipped. Drag from a sensor to a device (or
+the other way) to link them. Click a wire to flip it, right-click a wire
+to cut it (or right-click a sensor or device to cut all of its wires),
+and click a switch to turn it on or off. A wire joins whole stretches: all
+the connected cells of the sensor, and of the device. Copying or moving a
+selection takes its wires along (a copy wired to something outside it is
+wired to the same thing). The Signals scene
+shows each kind.
+
+The scroll wheel zooms the view in and out about the cursor, down to the
+whole world and up to 40 px a cell; a middle-drag moves it, and Home shows
+the whole world again. D measures: drag a line for its length (cells, and
+mm or cm), angle and Δx/Δy, Ctrl+drag a box for its size and area (Shift:
+15° steps; right-click clears). It starts fullscreen (F11 toggles it).
+Moving objects are drawn between steps, so they move smoothly whatever
+the frame rate.
+
+Z opens a zoom window (click to lock it, then draw inside it). Everything
+else is in the menu on **Esc**: world settings (gravity, edges,
+atmosphere, ambient temperature; everything back to the ambient
+temperature, or the gas everywhere back to normal pressure and still),
+scenes, saves, drawing and display options, the key list, and Quit.
+
+Saves go to `~/.local/share/forge-sim/saves` (Windows: `%APPDATA%\forge-sim\saves`).
+
+</details>
+
+<details>
+<summary><b>Keys</b></summary>
+
+| Key | | Key | |
+|---|---|---|---|
+| Esc | menu | Ctrl+Z / Ctrl+Y | undo / redo |
+| 1–7 | material categories | Ctrl+C X V | copy, cut, paste |
+| Shift+drag | line (snaps near 45°; Alt: always) | R | turn the selection / paste |
+| Ctrl+drag | box (Alt: square) | Shift+R, Ctrl+Shift+R | mirror it |
+| Ctrl+Shift+click | flood fill | S | select |
+| Middle / Alt+click | pick up a material | Ctrl+S | save |
+| Tab | circle, square, triangle brush | Delete | clear (or delete the selection) |
+| Scroll, middle-drag | zoom, move the view | Home | whole world in view |
+| Ctrl+scroll, [ ] | brush size (Alt+[ ]: by one) | G E A | gravity, edges, atmosphere |
+| Shift / Alt+scroll | brush width / height | V | view: plain, heat, O₂, flow, pressure |
+| D | measure (Ctrl: a box) | F11 | fullscreen |
+| L, Shift+L | next / previous layer | U | °C or K |
+| Space / F | pause / one step | O | paint over things |
+| - = | slower / faster | F3 | frame rate |
+| X H C | erase, heat, cool | Ctrl+Q | quit |
+| M, Shift+M | make it move (piston) / fix it | J | mechanics (Tab: mode) |
+| W | wires: link sensors to devices | | |
+| Z | zoom window | Ctrl+A | select everything |
+
+</details>
+
+<details>
+<summary><b>Everything it simulates, in detail</b></summary>
 
 - **Heat conduction** between 5 mm cells at each material's real
   conductivity and heat capacity. In powders, heat also crosses the gaps
@@ -105,99 +299,28 @@ its own temperature, or the gas of the world's atmosphere.
   keeping its amount and its heat, and the open air's push on an object
   is paid for out of that air's heat.)
 
-## Using it
+</details>
 
-Drawing works as in The Powder Toy. Left mouse draws the picked material,
-right mouse erases (or draws the material you right-clicked in a list).
-Shift+drag draws a line, Ctrl+drag a box, Ctrl+Shift+click flood fills,
-and a line close to a multiple of 45° snaps to it (a nearly square box to a square); hold Alt to snap always.
-Everything you place snaps to the middle of the cell under the mouse:
-the brush, axles and motors, pistons' lines and wires (only dragging an
-object takes hold of it at the exact point).
-Middle click or Alt+click picks up the material under the mouse. Tab
-switches the brush between circle, square and triangle (it sits on the cell under the mouse, and its outline follows the cells it covers); Ctrl+scroll or [ ]
-resizes it (Shift+scroll: width only, Alt+scroll: height only). Ctrl+C or
-Ctrl+X with nothing selected lets you drag a box to copy or cut; Ctrl+V
-pastes (click to place, R turns, Shift+R and Ctrl+Shift+R mirror,
-right-click cancels). S picks a region to move, turn, delete or make move.
+## Building from source
 
-The column on the right holds erase, heat, cool and mechanics, the
-material categories (click one or press 1–7), and the layer tabs.
+With [Rust](https://rustup.rs) installed:
 
-**Layers**: L (or the tabs) switches the layer you draw on. The world
-layer has everything: air, heat, liquids. Parts layers 1–3 hold solids
-only, fixed or moving, and nothing on one layer touches anything on
-another, so a connecting rod on a parts layer can sweep over a flywheel,
-a crankcase and a piston and only meet them at its axles. Axles join
-moving objects across layers. Layers other than the one you're on are
-dimmed while you edit a parts layer.
+```
+git clone https://github.com/Plutonium239ohno/ForgeSim
+cd ForgeSim
+cargo run --release
+```
 
-**Mechanics** (J) has four modes (Tab switches). **Move**: drag a solid to
-pick it up and carry it (a fixed piece of one material starts moving),
-scroll or R to turn it while held, right-click to fix it in place again;
-works paused too. **Axle**: click to put an axle through what's there
-(pinned to the world, or joining two objects, on any layers), click one
-to take it out. **Motor**: the same, or click an axle to make it a motor;
-scroll over a motor to set its speed. **Slide**: drag across an object the
-way it should slide, and it becomes a piston on that line (the drag snaps
-to 5°, and to 45° when close, or always with Alt). Click a piston to let
-it turn freely again. M makes the piece under the mouse, or a selection,
-move (Shift+M: a piston).
+On Linux, macroquad needs the X11, GL and ALSA development packages, e.g.
+`sudo apt install libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev`
+(Fedora: `libX11-devel libXi-devel mesa-libGL-devel alsa-lib-devel`).
+The physics is checked by `cargo test --release`.
 
-**Wires** (W, or the wire button) shows the virtual wires: lit while their
-signal is on, with a ring when flipped. Drag from a sensor to a device (or
-the other way) to link them. Click a wire to flip it, right-click a wire
-to cut it (or right-click a sensor or device to cut all of its wires),
-and click a switch to turn it on or off. A wire joins whole stretches: all
-the connected cells of the sensor, and of the device. Copying or moving a
-selection takes its wires along (a copy wired to something outside it is
-wired to the same thing). The Signals scene
-shows each kind.
+Forge Sim uses [SimCore](https://github.com/Plutonium239ohno/SimCore), the
+shared GPU and GUI code of [NuclearSim](https://github.com/Plutonium239ohno/NuclearSim).
+Its sister project [Nozzle Lab](https://github.com/Plutonium239ohno/NozzleLab)
+grew out of Forge Sim's compressible-flow experiments.
 
-The scroll wheel zooms the view in and out about the cursor, down to the
-whole world and up to 40 px a cell; a middle-drag moves it, and Home shows
-the whole world again. D measures: drag a line for its length (cells, and
-mm or cm), angle and Δx/Δy, Ctrl+drag a box for its size and area (Shift:
-15° steps; right-click clears). It starts fullscreen (F11 toggles it).
-Moving objects are drawn between steps, so they move smoothly whatever
-the frame rate.
+## License
 
-Z opens a zoom window (click to lock it, then draw inside it). Everything
-else is in the menu on **Esc**: world settings (gravity, edges,
-atmosphere, ambient temperature; everything back to the ambient
-temperature, or the gas everywhere back to normal pressure and still),
-scenes, saves, drawing and display options, the key list, and Quit.
-
-Saves go to `~/.local/share/forge-sim/saves`.
-
-## Keys
-
-| Key | | Key | |
-|---|---|---|---|
-| Esc | menu | Ctrl+Z / Ctrl+Y | undo / redo |
-| 1–7 | material categories | Ctrl+C X V | copy, cut, paste |
-| Shift+drag | line (snaps near 45°; Alt: always) | R | turn the selection / paste |
-| Ctrl+drag | box (Alt: square) | Shift+R, Ctrl+Shift+R | mirror it |
-| Ctrl+Shift+click | flood fill | S | select |
-| Middle / Alt+click | pick up a material | Ctrl+S | save |
-| Tab | circle, square, triangle brush | Delete | clear (or delete the selection) |
-| Scroll, middle-drag | zoom, move the view | Home | whole world in view |
-| Ctrl+scroll, [ ] | brush size (Alt+[ ]: by one) | G E A | gravity, edges, atmosphere |
-| Shift / Alt+scroll | brush width / height | V | view: plain, heat, O₂, flow, pressure |
-| D | measure (Ctrl: a box) | F11 | fullscreen |
-| L, Shift+L | next / previous layer | U | °C or K |
-| Space / F | pause / one step | O | paint over things |
-| - = | slower / faster | F3 | frame rate |
-| X H C | erase, heat, cool | Ctrl+Q | quit |
-| M, Shift+M | make it move (piston) / fix it | J | mechanics (Tab: mode) |
-| W | wires: link sensors to devices | | |
-| Z | zoom window | Ctrl+A | select everything |
-
-## Plan
-
-1. Grid engine with heat, gas flow, burning, phases. *(done)*
-2. Materials, alloys, oil, devices, drawing tools. *(done)*
-3. Axles and solid bodies (engines). *(done)* Bellows and closed furnaces.
-4. Chemistry and metallurgy: ore, smelting, bloomeries, carbon in iron,
-   forging and quenching.
-5. Glass and glassblowing; electricity.
+[MIT](LICENSE)
