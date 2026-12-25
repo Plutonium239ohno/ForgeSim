@@ -273,11 +273,22 @@ async fn main() {
         if !is_mouse_button_down(MouseButton::Middle) {
             pan = None;
         }
-        // Dev: FORGE_CAMZOOM=k zooms k times about the view's middle;
+        // Dev: FORGE_CAMZOOM=k zooms k times about the view's middle (FORGE_CAMAT
+        // below: about a cell);
         // FORGE_RULER=x0,y0,x1[,y1][,box] puts down a measurement (cells).
         if frame == 3 {
             if let Some(k) = env("FORGE_CAMZOOM").and_then(|s| s.parse::<f32>().ok()) {
                 cam.zoom_at(k, Cam::view().center(), dest);
+            }
+            // FORGE_CAMAT=k,x,y: k times the whole world's zoom, the cell
+            // (x, y) in the middle.
+            if let Some(v) = env("FORGE_CAMAT") {
+                let n: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if let [k, x, y] = n.as_slice() {
+                    cam.zoom = Cam::fit(dest) * k;
+                    cam.center = vec2(*x + 0.5, *y + 0.5) * CELL_PX;
+                    cam.clamp(dest);
+                }
             }
             if let Some(v) = env("FORGE_RULER") {
                 let n: Vec<f32> = v.split(',').filter_map(|s| s.parse().ok()).collect();

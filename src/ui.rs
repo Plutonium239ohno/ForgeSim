@@ -1237,8 +1237,23 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             }
         }
         Tab::Scenes => {
+            // (More than fit: the list scrolls, clipped to the page.)
+            let list = Rect::new(c.x, c.y, c.w, page.y + page.h - c.y);
+            let rows = scenes::SCENES.len() as f32 * 43.0 - 3.0;
+            // (By whole rows, so every row shown is whole: drawing isn't
+            // clipped.)
+            let most = ((rows - list.h).max(0.0) / 43.0).ceil() * 43.0;
+            let wheel = mouse_wheel().1;
+            if c.hover(list) && wheel != 0.0 {
+                app.scroll = (app.scroll - wheel.signum() * 43.0).clamp(0.0, most);
+            }
+            app.scroll = app.scroll.min(most);
+            c.clip = list;
             for (k, (name, desc)) in scenes::SCENES.iter().enumerate() {
-                let r = Rect::new(c.x, c.y, c.w, 40.0);
+                let r = Rect::new(c.x, list.y + k as f32 * 43.0 - app.scroll, c.w, 40.0);
+                if r.y < list.y - 0.5 || r.y + r.h > list.y + list.h + 0.5 {
+                    continue;
+                }
                 let hov = c.hover(r);
                 if hov {
                     rrect(r.x, r.y, r.w, r.h, 4.0, col::HOVER);
@@ -1250,7 +1265,13 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
                     act.scene = Some(k);
                     app.menu = false;
                 }
-                c.y += 43.0;
+            }
+            c.clip = page;
+            if most > 0.0 {
+                // A scroll bar at the page's edge.
+                let bar = list.h * list.h / (most + list.h);
+                let by = list.y + (list.h - bar) * app.scroll / most;
+                rrect(list.x + list.w + 4.0, by, 3.0, bar, 1.5, col::HOVER);
             }
         }
         Tab::Saves => {
