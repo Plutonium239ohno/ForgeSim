@@ -6,7 +6,7 @@ into gasoline, pour lava on ice, set off thermite, or build a two-stroke
 engine and a turbojet out of cells, then watch the heat, gas and pressure
 move through them.
 
-![A turbojet in the heat view: the hot exhaust leaves the nozzle and rises as a plume](docs/jet-engine-heat.png)
+![A solid rocket motor firing in the heat view: the white-hot chamber, and the exhaust curling into a mushroom as it starts up](docs/long-rocket-heat.png)
 
 Every cell is 5 mm of one of dozens of materials at its own temperature, or the
 gas of the world's atmosphere. Heat flows at each material's real
@@ -25,14 +25,107 @@ unpack it and run `ForgeSim` (`ForgeSim.exe` on Windows).
 - **macOS**: no download yet; [build it from source](#building-from-source).
 
 It needs a GPU with Vulkan, Metal or DX12. It starts fullscreen (F11 toggles
-it), and **Esc** opens the menu with the scenes, saves and settings.
+it), and **Esc** opens the menu with the scenes and settings (**Ctrl+O**: the saves).
 
 ## What it does
 
+### Rocket engines
+
+A chamber, a throat and a bell, drawn in cells. Light the propellant and the
+hot gas chokes at the throat and leaves the bell faster than sound.
+
 | | |
 |---|---|
-| ![A blown forge: a fan drives air through the tuyere into burning charcoal round a crucible](docs/blown-forge.png) | ![The same forge in the heat view: the fire is hottest where the air comes in](docs/blown-forge-heat.png) |
-| **A blown forge.** A fan drives air through the tuyere into burning charcoal round a crucible of copper. | **The heat view** of the same forge: the fire burns hottest where the air comes in, and its heat rises in a plume. |
+| ![A solid motor before lighting: propellant packed round a central bore](docs/long-rocket-cold.png) | ![The same motor burning: a white-hot chamber and an orange plume](docs/long-rocket.png) |
+| **A solid motor**, propellant packed round a central bore... | **...and lit.** The plume spreads into a mushroom as it pushes the still air aside. |
+| ![The motor in the flow view: colours are the direction the gas moves](docs/long-rocket-flow.png) | ![The motor in the pressure view, blotchy and striped in the plume](docs/long-rocket-pressure.png) |
+| **The flow view**: the colour is the direction the gas is going, so the jet and the two vortices it rolls up stand out. | **The pressure view.** It's wonky: the chamber pressure is about right, but the supersonic plume comes out blotchy and striped. |
+
+> **Why the pressure looks wrong.** The gas here is solved on the same
+> grid as everything else, with a simple, cheap scheme built for draughts,
+> chimneys and fans, so it can run alongside the heat, the chemistry and
+> the moving parts. Shock waves, expansion fans and a properly choked
+> throat need a real compressible-flow solver, which would cost far too
+> much to run on every cell of a sandbox. That solver became its own
+> project: **[Nozzle Lab](https://github.com/Plutonium239ohno/NozzleLab)**,
+> which does nothing but rocket nozzles, properly.
+
+| | |
+|---|---|
+| ![A small rocket engine at 0.05 atm firing, its plume breaking up](docs/rocket.png) | ![The same engine in the heat view, with a hot ring of exhaust around the jet](docs/rocket-heat.png) |
+| **A small engine in thin air** (0.05 atm, the world's ambient pressure turned down). | **The heat view**: the white-hot chamber, and the jet's front swelling into a ring. |
+| ![The heat view a moment later: the exhaust's front rolled into a vortex ring](docs/rocket-ring-1.png) | ![Later still: the vortex ring drifts off, away from the engine](docs/rocket-ring-3.png) |
+| **The start-up vortex**: the jet's front rolls up into a ring... | **...that drifts away** as the engine settles into a steady jet. |
+| ![The vortex ring in the heat view, halfway through drifting off](docs/rocket-ring-2.png) | ![The small engine in the flow view: the colour wheel of the gas's direction around the jet and its shock-like bands](docs/rocket-flow.png) |
+| **Halfway**: the ring has let go of the jet. | **The flow view** of the start-up: the gas pushed aside on every side of the jet. |
+
+### A turbojet
+
+Fan stages squeeze the air into a combustor; the fuel burns, and the hot
+gas leaves through the nozzle.
+
+| | |
+|---|---|
+| ![A turbojet: intakes with fans, a combustor and a nozzle](docs/jet.png) | ![The turbojet in the heat view: the flame inside and the hot jet leaving](docs/jet-heat.png) |
+| **The engine**: intake fans, a combustor lined with fuel jets, and the nozzle. | **The heat view**: cold intake air, the flame, and the exhaust. |
+| ![The turbojet in the pressure view: low pressure at the intakes, high in the combustor](docs/jet-pressure.png) | ![The turbojet in the oxygen view: the oxygen is used up in the flame](docs/jet-oxygen.png) |
+| **The pressure view**: the fans pull the pressure down at the intakes and pack the air into the combustor. | **The oxygen view**: bright where there's oxygen, dark where the flame has used it up. |
+
+![The turbojet zoomed out in the flow view: the air it draws in from all round and the jet it throws out](docs/jet-flow.png)
+
+**The flow view**, zoomed out: the air drawn in from all round the intakes and the jet thrown out behind.
+
+### An alloy smelter: molten magnalium
+
+Aluminium and magnesium melted together in a coke-fired furnace mix into
+magnalium. A pump draws the molten alloy off into a mould.
+
+| | | |
+|---|---|---|
+| ![The whole smelter: a tall chimney over the furnace, in the plain and heat views](docs/smelter-tall.png) | ![Molten magnalium at 751 °C, 87.5 % aluminium and 12.5 % magnesium, being pumped into a mould](docs/smelter-pour.png) | ![The smelter in the heat view: the furnace glowing, the chimney carrying the heat up](docs/smelter-heat.png) |
+| **The whole furnace**, plain and in the heat view: the tall chimney's draught pulls air in through the bed. | **Molten magnalium** pumped out into the mould. Hover over anything to see what it is, how hot, and what an alloy is made of. | **The heat view**: hottest where the air comes in at the bottom. |
+
+| | |
+|---|---|
+| ![Layer 1 shown: the crucible inside the furnace, with molten magnalium, over the coke on the world layer](docs/smelter-layer.png) | ![The chimney's gas: 855 °C and no oxygen left](docs/smelter-chimney.png) |
+| **Parts layers.** The crucible sits on its own layer (L shows it), inside the burning coke on the world layer, and the heat passes between them. | **The chimney's gas** is 855 °C, with all its oxygen burned. |
+
+### An engine
+
+A single-cylinder engine: fuel is pumped into the cylinder and lit,
+and the burning charge drives the piston and turns the flywheel.
+
+| | | |
+|---|---|---|
+| ![The engine: cylinder, piston, connecting rod, flywheel and a cooled fuel tank](docs/engine.png) | ![The charge just lit: 913 °C at 12.4 atm in the sealed cylinder](docs/engine-firing.png) | ![Later in the stroke: the charge has expanded to 601 °C and 2.0 atm](docs/engine-expanded.png) |
+| **The engine**, a cooled fuel tank feeding it. | **Firing**: the charge is 913 °C at 12.4 atm, sealed in by the piston... | **...and expanded**: the piston has gone down and the gas is down to 601 °C and 2 atm. |
+| ![The heat view while firing](docs/engine-heat.png) | ![The heat view after the power stroke](docs/engine-power-heat.png) | ![The exhaust leaving the cylinder in the heat view](docs/engine-exhaust-heat.png) |
+| **The heat view**, firing: the hot charge in a thin layer over the piston. | **The power stroke**: the hot gas fills the cylinder as the piston goes down. | **The exhaust**: as the piston goes down it opens the port, and the pressure left in the chamber blows the hot gas out. |
+
+### A still, with thermometers
+
+![A still: crude oil boiling in a heated flask, its vapour condensing in a water-cooled pipe into gasoline in a dish; air thermometers read 201 °C at the flask and 22 °C at the dish](docs/still.png)
+
+Crude oil boils in a heated flask; the vapour rises, condenses in a
+water-cooled pipe, and drips into the dish as gasoline. The labels are air
+thermometers: 201 °C at the flask, 22 °C at the dish.
+
+### Fire and chemistry
+
+| | |
+|---|---|
+| ![A stack of wood burning from the left: charred ends and a pile of glowing ash](docs/fire-wood.png) | ![Wood heated in a sealed brick box: without air it turns to charcoal](docs/charring.png) |
+| **Fire spreads** along a woodpile, leaving charred ends and a heap of glowing ash. | **Charring**: wood heated in a sealed box, with no air, turns to charcoal instead of burning. |
+| ![A heap of thermite burning white and orange on a brick](docs/thermite.png) | ![Lithium fizzing in water](docs/lithium-water.png) |
+| **Thermite**, lit by a fuse, burns at about 2500 °C with no air and leaves molten iron. | **Lithium in water** fizzes, gives off hydrogen and heat, and burns at the surface. |
+
+![The heat view: liquid nitrogen boiling off a pool of lava into a cold blanket of gas, dry ice in the left, propane burning on the right](docs/gases-heat.png)
+
+**Gases**, in the heat view: liquid nitrogen poured on lava boils off into a
+cold, heavy blanket that spills over the floor, dry ice sublimes on the left,
+and liquid propane boils and burns on the right.
+
+### Everything else
 
 **Heat and fire**
 - Conduction between cells at real conductivities, radiation across open
@@ -59,11 +152,6 @@ it), and **Esc** opens the menu with the scenes, saves and settings.
   iron back (a bloomery). Thermite burns white hot without air.
 - Gunpowder, TNT and nitroglycerin: detonations shatter brittle solids and
   throw loose things.
-
-| | |
-|---|---|
-| ![A two-stroke engine: cylinder, ports, piston and a flywheel in its crankcase](docs/two-stroke-engine.png) | ![Lava poured onto ice in the heat view: a column of steam rises](docs/lava-on-ice-heat.png) |
-| **A two-stroke alcohol engine**, built from cells: a fan blows fuel and air in through the ports, the flywheel's cam fires the spark plug, and the piston turns the flywheel. | **Lava on ice**, in the heat view: the ice melts, the water boils, and the steam rises. |
 
 **Machines and signals**
 - Select solids and press M: they become one rigid object that falls,
