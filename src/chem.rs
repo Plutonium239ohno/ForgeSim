@@ -138,19 +138,22 @@ pub fn step(w: &mut World, dh: f32) {
                     }
                 }
             }
-            // ---- Lithium + water → lithium hydroxide + hydrogen + heat ----
-            _ if mat::get(m).metal == Some(3) || unpowdered(m) == Some(LITHIUM) => {
+            // ---- Alkali metals + water → hydroxide + hydrogen + heat ----
+            // (Lithium fizzes, sodium skates and hisses, potassium bursts
+            // into flame, calcium bubbles slowly.)
+            _ if water_reaction(m).is_some() => {
+                let (rate, per_kg) = water_reaction(m).unwrap_or_default();
                 for (dx, dy) in N4 {
                     let Some(j) = w.nb(x, y, dx, dy) else { continue };
                     if w.mat[j] != WATER {
                         continue;
                     }
                     w.mark(i);
-                    if !w.rng.chance((0.05 * dh).min(1.0)) {
+                    if !w.rng.chance((rate * dh).min(1.0)) {
                         continue;
                     }
                     let used = 0.2f32.min(w.fuel[i]);
-                    let heat = 32e6 * used * w.mass(i);
+                    let heat = per_kg * used * w.mass(i);
                     let tj = w.t[j].max(373.15);
                     w.set(j, HYDROGEN, tj);
                     let ci = w.cap(i);
@@ -422,4 +425,17 @@ fn fling(w: &mut World, j: usize, ux: f32, uy: f32, n: usize) {
         py = ny;
     }
     w.moved[at] = w.frame;
+}
+
+/// How fast a metal (or its powder) reacts with water that touches it
+/// (chance per second), and the heat per kg of metal (J/kg), if it does.
+fn water_reaction(m: Mat) -> Option<(f32, f32)> {
+    let base = unpowdered(m).unwrap_or(m);
+    match mat::get(base).metal? {
+        3 => Some((0.05, 32e6)),
+        k if k == mat::OLD_METALS => Some((0.2, 8.0e6)),
+        k if k == mat::OLD_METALS + 1 => Some((0.6, 5.0e6)),
+        k if k == mat::OLD_METALS + 2 => Some((0.01, 10e6)),
+        _ => None,
+    }
 }

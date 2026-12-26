@@ -76,7 +76,7 @@ fn describe(w: &World, app: &App, i: usize, layer: u8) -> Vec<String> {
     }
     if x.burn.is_some()
         && w.fuel[i] < 1.0
-        && m != mat::LITHIUM
+        && !matches!(m, mat::LITHIUM | mat::SODIUM | mat::POTASSIUM | mat::CALCIUM)
     {
         v.push(format!("burning: {:.0} % left", w.fuel[i] * 100.0));
     }

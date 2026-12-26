@@ -19,13 +19,36 @@ fn dir_index(gx: f32, gy: f32, r: f32) -> usize {
     (k as i32).rem_euclid(8) as usize
 }
 
-/// How readily a liquid moves this step.
-fn fluidity(m: mat::Mat, t: f32) -> f32 {
+/// How readily a liquid moves this step (1: as water, or thinner), from
+/// its viscosity at its temperature.
+fn fluidity(w: &World, i: usize) -> f32 {
+    let (m, t) = (w.mat[i], w.t[i]);
     match mat::get(m).flow {
         Flow::Fluid(f) => f,
         // Glass: ~0 at its softening point (1000 K), runny by ~1800 K.
         Flow::Glass => (((t - 1000.0) / 800.0).clamp(0.0, 1.0)).powi(3) * 0.6 + 0.002,
+        Flow::Visc { mu, tref, b } => from_viscosity(mu * (b * (1.0 / t.max(1.0) - 1.0 / tref)).clamp(-30.0, 30.0).exp()),
+        Flow::Metal => {
+            let (melt, mu) = if m == mat::MOLTEN_ALLOY {
+                let a = w.alloys.get(w.aux[i]);
+                (a.melt, a.visc)
+            } else {
+                let x = &mat::METALS[mat::get(m).metal.unwrap_or(0)];
+                (x.melt, x.visc)
+            };
+            // Just above its melting point a metal is a sludge (crystals
+            // already forming in it); it thins out over the 15 % of its
+            // melting point above that, to its own (water-like) viscosity.
+            let s = ((t - melt) / (0.15 * melt)).clamp(0.0, 1.0);
+            from_viscosity(mu) * (0.02 + 0.98 * s * s * (3.0 - 2.0 * s))
+        }
     }
+}
+
+/// Viscosity (mPa·s) to how readily it moves: water (1 mPa·s) and
+/// thinner 1, crude oil (10) ~0.45, honey (10 000) ~0.04, tar ~0.02.
+fn from_viscosity(mu: f32) -> f32 {
+    mu.max(1e-3).powf(-0.35).clamp(0.004, 1.0)
 }
 
 fn swap(w: &mut World, a: usize, b: usize) {
@@ -130,7 +153,10 @@ pub fn step(w: &mut World) {
                 }
                 // A liquid falls freely; how runny it is only decides how
                 // readily it spreads once it lands.
-                let runny = x.kind != Kind::Liquid || w.rng.chance(fluidity(m, w.t[i]));
+                let runny = x.kind != Kind::Liquid || {
+                    let f = fluidity(w, i);
+                    w.rng.chance(f)
+                };
                 let wm = w.weight(i);
                 fall(w, i, cx, cy, dir_index(gx, gy, r), x.kind, wm, runny)
             }
@@ -234,7 +260,7 @@ fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm:
     }
     // Sideways: towards somewhere lower within reach, or out from under
     // the weight of liquid above. A drop resting on a level surface stays.
-    let f = fluidity(w.mat[i], w.t[i]);
+    let f = fluidity(w, i);
     let reach = (f * REACH as f32).round().clamp(1.0, REACH as f32) as usize;
     let speed = (1.0 + f * 3.0).round() as usize;
     let (ux, uy) = DIRS[(d + 4) % 8];
@@ -296,66 +322,101 @@ fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm:
             return Some(at);
         }
     }
-    // Under pressure and boxed in: liquid may be pushed through the pool to
-    // a lower open spot (a leak, the other arm of a U-tube).
-    if pressed && w.settings.gravity == Gravity::Vertical && w.rng.chance(0.15 * f) {
-        push_through(w, i, cx, cy);
+    // A surface with nowhere to run: if the liquid under it reaches an open
+    // spot lower down (the other arm of a U-tube, a lower tank through a
+    // pipe), the pressure pushes it up there: water finds its level.
+    if open_above && w.settings.gravity == Gravity::Vertical && w.rng.chance(0.5 * f) {
+        return find_level(w, i, cx, cy);
     }
     None
 }
 
+/// Cells one search may look through, and all searches in a step.
+const LEVEL_LOOK: usize = 3000;
+const LEVEL_STEP: usize = 40_000;
+
+struct Level {
+    /// The search each cell was last seen in.
+    seen: Vec<u32>,
+    search: u32,
+    queue: Vec<u32>,
+    frame: u64,
+    used: usize,
+    /// Searches that failed this step (their number, and the row they
+    /// started from): from the same pool, no lower start can do better.
+    failed: Vec<(u32, usize)>,
+}
+
+thread_local! {
+    static LEVEL: std::cell::RefCell<Level> = const { std::cell::RefCell::new(Level { seen: Vec::new(), search: 0, queue: Vec::new(), frame: u64::MAX, used: 0, failed: Vec::new() }) };
+}
+
+/// The surface cell i goes to the nearest open spot at least two rows
+/// lower that the same liquid touches, found by a breadth-first search
+/// through it (cut short in a big pool: a level one has no such spot).
+fn find_level(w: &mut World, i: usize, cx: usize, cy: usize) -> Option<usize> {
+    let _ = cx;
+    let m = w.mat[i];
+    let n = w.mat.len();
+    let found = LEVEL.with_borrow_mut(|l| {
+        if l.frame != w.frame as u64 {
+            l.frame = w.frame as u64;
+            l.used = 0;
+            l.failed.clear();
+        }
+        if l.used >= LEVEL_STEP {
+            return None;
+        }
+        if l.seen.len() != n {
+            l.seen = vec![0; n];
+            l.search = 0;
+            l.failed.clear();
+        }
+        if l.failed.iter().any(|&(f, row)| l.seen[i] == f && cy >= row) {
+            return None;
+        }
+        l.search = l.search.wrapping_add(1);
+        if l.search == 0 {
+            l.seen.fill(0);
+            l.search = 1;
+            l.failed.clear();
+        }
+        let s = l.search;
+        l.queue.clear();
+        l.queue.push(i as u32);
+        l.seen[i] = s;
+        let mut head = 0;
+        while head < l.queue.len() && head < LEVEL_LOOK {
+            let c = l.queue[head] as usize;
+            head += 1;
+            let (x, y) = (c % w.w, c / w.w);
+            for (dx, dy) in [(0, 1), (1, 0), (-1, 0), (0, -1)] {
+                let Some(j) = w.nb(x, y, dx, dy) else { continue };
+                if l.seen[j] == s {
+                    continue;
+                }
+                l.seen[j] = s;
+                let mj = w.mat[j];
+                if mj == m {
+                    l.queue.push(j as u32);
+                } else if mj == mat::EMPTY && j / w.w >= cy + 2 {
+                    l.used += head;
+                    return Some(j);
+                }
+            }
+        }
+        l.used += head;
+        l.failed.push((s, cy));
+        None
+    })?;
+    swap(w, i, found);
+    w.mark(i);
+    w.mark(found);
+    Some(found)
+}
+
 /// How far along a surface a liquid looks for somewhere lower.
 const REACH: usize = 48;
-
-/// Move the top of the liquid column above cell i to an empty cell, lower
-/// than that top, found by a short random walk through the same liquid.
-fn push_through(w: &mut World, i: usize, cx: usize, cy: usize) {
-    let m = w.mat[i];
-    // The top of the column.
-    let mut top = i;
-    let mut ty = cy;
-    for _ in 0..96 {
-        match w.nb(cx, ty, 0, -1) {
-            Some(j) if w.mat[j] == m => {
-                top = j;
-                ty -= 1;
-            }
-            _ => break,
-        }
-    }
-    if top == i || w.moved[top] == w.frame {
-        return;
-    }
-    let (mut ax, mut ay) = (cx, cy);
-    for _ in 0..40 {
-        // Any empty neighbour lower than the top (by 2, so it settles)?
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            if let Some(e) = w.nb(ax, ay, dx, dy)
-                && w.mat[e] == mat::EMPTY
-                && e / w.w >= ty + 2
-            {
-                swap(w, top, e);
-                w.moved[e] = w.frame;
-                return;
-            }
-        }
-        // Walk on through the liquid: sideways or down, rarely up.
-        let r = w.rng.below(8);
-        let (dx, dy) = match r {
-            0..=2 => (1, 0),
-            3..=5 => (-1, 0),
-            6 => (0, 1),
-            _ => (0, -1),
-        };
-        match w.nb(ax, ay, dx, dy) {
-            Some(j) if w.mat[j] == m => {
-                ax = j % w.w;
-                ay = j / w.w;
-            }
-            _ => {}
-        }
-    }
-}
 
 fn set_way(w: &mut World, i: usize, right: bool) {
     w.shade[i] = (w.shade[i] & !1) | right as u8;
@@ -571,3 +632,4 @@ fn learn(w: &mut World, j: usize, m: mat::Mat) {
         }
     }
 }
+

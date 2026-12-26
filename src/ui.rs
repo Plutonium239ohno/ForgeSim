@@ -756,12 +756,21 @@ fn options_h(app: &App, g: Group) -> f32 {
     }
 }
 
+/// How many columns a category's list takes: two if one won't fit the
+/// window's height.
+fn fly_cols(app: &App, g: Group) -> usize {
+    let n = mat::in_group(g).len() as f32;
+    if 26.0 + n * ROW + 6.0 + options_h(app, g) > screen_height() - 10.0 { 2 } else { 1 }
+}
+
 fn fly_rect(app: &App, gk: usize) -> Rect {
     let g = mat::GROUPS[gk].0;
-    let n = mat::in_group(g).len() as f32;
-    let h = 26.0 + n * ROW + 6.0 + options_h(app, g);
+    let cols = fly_cols(app, g);
+    let rows = mat::in_group(g).len().div_ceil(cols) as f32;
+    let h = 26.0 + rows * ROW + 6.0 + options_h(app, g);
+    let w = FLY_W * cols as f32;
     let y = group_y(gk).min(screen_height() - h - 6.0).max(4.0);
-    Rect::new(screen_width() - PANEL_W - FLY_W - 4.0, y, FLY_W, h)
+    Rect::new(screen_width() - PANEL_W - w - 4.0, y, w, h)
 }
 
 // ---------------------------------------------------------------- frame
@@ -985,11 +994,13 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
     rrect(r.x, r.y, r.w, r.h, 6.0, col::PANEL);
     rrect_lines(r.x, r.y, r.w, r.h, 6.0, 1.0, col::EDGE);
     c.text(name, r.x + 10.0, r.y + 6.0, FS_S, col::FAINT);
-    let mut y = r.y + 24.0;
     let mats = mat::in_group(g);
+    let cols = fly_cols(app, g);
+    let rows = mats.len().div_ceil(cols);
     let mut picked = false;
-    for &m in &mats {
-        let rr = Rect::new(r.x + 4.0, y, r.w - 8.0, ROW - 1.0);
+    for (k, &m) in mats.iter().enumerate() {
+        let (col_x, y) = (r.x + (k / rows) as f32 * FLY_W, r.y + 24.0 + (k % rows) as f32 * ROW);
+        let rr = Rect::new(col_x + 4.0, y, FLY_W - 8.0, ROW - 1.0);
         let on = app.material == m && app.mode == Mode::Paint;
         let hov = c.hover(rr);
         if on || hov {
@@ -1014,9 +1025,8 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         if hov && !c.down {
             c.tip = Some(material_tip(shown, app));
         }
-        y += ROW;
     }
-    y += 4.0;
+    let y = r.y + 24.0 + rows as f32 * ROW + 4.0;
     c.x = r.x + 10.0;
     c.w = r.w - 20.0;
     c.y = y;

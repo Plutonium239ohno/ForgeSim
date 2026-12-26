@@ -8,7 +8,9 @@ use crate::world::{P_RANGE, SOUND_RANGE, Atmosphere, Edges, Gravity, Settings, W
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 6] = b"FORGE1";
+const MAGIC: &[u8; 6] = b"FORGE2";
+/// Saves from before the second block of metals: alloys hold 14 metals.
+const MAGIC_1: &[u8; 6] = b"FORGE1";
 /// Marks the gas section (older saves end before it).
 const GAS: &[u8; 4] = b"GAS1";
 /// Marks the settings added since (ambient pressure, speed of sound).
@@ -85,7 +87,7 @@ pub fn peek(path: &Path) -> io::Result<Peek> {
     let mut f = std::io::BufReader::new(std::fs::File::open(path)?);
     let mut head = [0u8; 35];
     f.read_exact(&mut head)?;
-    if &head[..6] != MAGIC {
+    if &head[..6] != MAGIC && &head[..6] != MAGIC_1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save"));
     }
     let u = |k: usize| u32::from_le_bytes(head[k..k + 4].try_into().unwrap()) as usize;
@@ -138,6 +140,8 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         put(&mut o, &x.to_le_bytes())?;
     }
     put(&mut o, &(w.alloys.list.len() as u32).to_le_bytes())?;
+    // (How many metals each make-up has.)
+    o.push(NMETALS as u8);
     for a in &w.alloys.list {
         put(&mut o, &a.comp)?;
     }
@@ -214,9 +218,11 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?.read_to_end(&mut bytes)?;
     let mut r = Rd(&bytes);
-    if r.take(6)? != MAGIC {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save"));
-    }
+    let old = match r.take(6)? {
+        m if m == MAGIC => false,
+        m if m == MAGIC_1 => true,
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save")),
+    };
     let (ww, hh) = (r.u32()? as usize, r.u32()? as usize);
     if ww == 0 || hh == 0 || ww * hh > 50_000_000 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "bad size"));
@@ -262,8 +268,13 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
         *x = u16::from_le_bytes(c.try_into().unwrap());
     }
     let na = r.u32()? as usize;
+    let nm = if old { crate::mat::OLD_METALS } else { r.take(1)?[0] as usize };
     for _ in 0..na {
-        let c: Comp = r.take(NMETALS)?.try_into().unwrap();
+        // (Metals this build doesn't know are dropped.)
+        let mut c: Comp = [0; NMETALS];
+        for (k, &x) in r.take(nm)?.iter().enumerate().take(NMETALS) {
+            c[k] = x;
+        }
         w.alloys.id(c);
     }
     if !r.0.is_empty() {

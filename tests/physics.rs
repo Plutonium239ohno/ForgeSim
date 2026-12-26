@@ -734,3 +734,45 @@ fn gas_changed_while_the_air_works_is_kept() {
         });
     }
 }
+
+/// A U-tube of `m` filled in one arm: (left arm's top row, right arm's)
+/// after `secs`.
+fn u_tube(m: forge_sim::mat::Mat, t: f32, secs: usize) -> (usize, usize) {
+    use forge_sim::mat::*;
+    use forge_sim::world::{Settings, World};
+    let mut w = World::new(120, 160, Settings::default(), 3);
+    let set = |w: &mut World, x: usize, y: usize, mm: Mat| {
+        let i = w.idx(x, y);
+        w.set(i, mm, t);
+    };
+    // Arms 6 wide inside (x 10..16 and 60..66), joined along the bottom.
+    for y in 20..150 {
+        for x in 7..10 { set(&mut w, x, y, GLASS); }
+        for x in 66..69 { set(&mut w, x, y, GLASS); }
+    }
+    for y in 20..140 {
+        for x in 16..19 { set(&mut w, x, y, GLASS); }
+        for x in 57..60 { set(&mut w, x, y, GLASS); }
+    }
+    for x in 16..60 { set(&mut w, x, 139, GLASS); }
+    for x in 7..69 { set(&mut w, x, 150, GLASS); }
+    for y in 40..150 { for x in 10..16 { set(&mut w, x, y, m); } }
+    for y in 140..150 { for x in 16..60 { set(&mut w, x, y, m); } }
+    for _ in 0..secs * 60 {
+        w.step(1.0 / 60.0);
+    }
+    let top = |w: &World, x0: usize| (0..160).find(|&y| (x0..x0 + 6).any(|x| w.mat[w.idx(x, y)] == m)).unwrap_or(160);
+    (top(&w, 10), top(&w, 60))
+}
+
+#[test]
+fn water_in_a_u_tube_finds_its_level() {
+    let (l, r) = u_tube(forge_sim::mat::WATER, 293.0, 8);
+    assert!(l.abs_diff(r) <= 2, "left arm's top at row {l}, right's at {r}");
+}
+
+#[test]
+fn honey_is_slower_to_level_than_water() {
+    let (l, r) = u_tube(forge_sim::mat::HONEY, 293.0, 8);
+    assert!(r - l > 40, "cold honey should still be far from level: rows {l} and {r}");
+}

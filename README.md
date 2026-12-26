@@ -144,8 +144,20 @@ and liquid propane boils and burns on the right.
   makes a working fridge.
 
 **Materials and chemistry**
-- Molten metals mix into alloys (bronze, brass, solder, electrum...) that
-  melt lower and conduct worse than their metals.
+- 34 metals, from sodium and gallium to tungsten and iridium, each of
+  which melts and boils. Molten metals mix into alloys that melt lower and
+  conduct worse than their metals, and about 35 of them have names:
+  bronze, brass, stainless steel, nichrome, Ti-6Al-4V, magnalium, sterling
+  silver... The low-melting ones melt where they really do: Wood's metal
+  at 70 °C, and galinstan and NaK stay liquid below freezing.
+- Liquids have a viscosity that depends on what they are and how hot:
+  acetone and gasoline are thin, motor oil and glycerol thick, honey and
+  tar gooey until warmed. A molten metal is a sludge just above its
+  melting point and runs freely when well above it.
+- Water finds its level: liquid in a U-tube ends up as high in both arms
+  (a thick liquid takes its time).
+- Lithium, sodium, potassium and calcium react with water, fizzing out
+  hydrogen and heat (potassium hardest).
 - Crude oil boils off as gasoline, kerosene and diesel and leaves tar.
   Heavy oil cracks into lighter oil, coke and hydrogen.
 - Iron rusts in water and scales in hot air; rust on hot charcoal gives the

@@ -22,6 +22,8 @@ pub struct Alloy {
     pub melt: f32,
     pub latent: f32,
     pub eps: f32,
+    /// Viscosity of the liquid just above its melting point (mPa·s).
+    pub visc: f32,
     pub color: [u8; 3],
     pub name: String,
 }
@@ -88,56 +90,79 @@ pub fn describe(c: &Comp) -> String {
     parts(c).iter().map(|&(k, p)| format!("{} {}", METALS[k].symbol, percent(p))).collect::<Vec<_>>().join(" · ")
 }
 
-/// The usual name for a mixture, if it has one.
-fn common_name(c: &Comp) -> &'static str {
-    let p = parts(c);
-    let sym = |n: usize| p.get(n).map(|&(k, _)| METALS[k].symbol).unwrap_or("");
-    let share = |n: usize| p.get(n).map(|&(_, s)| s).unwrap_or(0);
-    // Two main metals making up nearly all of it.
-    if (share(0) as u32 + share(1) as u32) * 100 >= 95 * UNITS {
-        let pair = |a: &str, b: &str| (sym(0) == a && sym(1) == b) || (sym(0) == b && sym(1) == a);
-        if pair("Cu", "Sn") && sym(0) == "Cu" {
-            return "Bronze";
-        }
-        if pair("Cu", "Zn") && sym(0) == "Cu" {
-            return "Brass";
-        }
-        if pair("Sn", "Pb") {
-            return "Solder";
-        }
-        if pair("Au", "Ag") {
-            return "Electrum";
-        }
-        if pair("Au", "Cu") && sym(0) == "Au" {
-            return "Rose gold";
-        }
-        if pair("Ag", "Cu") && sym(0) == "Ag" && share(0) as u32 * 100 >= 90 * UNITS {
-            return "Sterling silver";
-        }
-        if pair("Cu", "Ni") {
-            return "Cupronickel";
-        }
-        if pair("Al", "Mg") {
-            return "Magnalium";
-        }
-        if pair("Fe", "Ni") {
-            return "Invar";
-        }
-        if pair("Pb", "Sn") || pair("Sn", "Cu") && sym(0) == "Sn" {
-            return "Pewter";
-        }
-        if sym(1) == "Hg" || sym(0) == "Hg" {
-            return "Amalgam";
+/// Named alloys: each metal's share as a range of percent (metals not
+/// listed may make up 3 % at most), and, for the low-melting ones whose
+/// melting point the average of their metals gets far wrong, the real one
+/// (K). The first that fits names it.
+type Recipe = (&'static str, &'static [(&'static str, f32, f32)], Option<f32>);
+const RECIPES: &[Recipe] = &[
+    // Low-melting (fusible) alloys.
+    ("Galinstan", &[("Ga", 60.0, 75.0), ("In", 15.0, 27.0), ("Sn", 5.0, 16.0)], Some(254.0)),
+    ("EGaIn", &[("Ga", 70.0, 80.0), ("In", 20.0, 30.0)], Some(289.0)),
+    ("NaK", &[("K", 40.0, 90.0), ("Na", 10.0, 60.0)], Some(262.0)),
+    ("Field's metal", &[("Bi", 26.0, 38.0), ("In", 45.0, 57.0), ("Sn", 12.0, 22.0)], Some(335.0)),
+    ("Wood's metal", &[("Bi", 42.0, 58.0), ("Pb", 20.0, 32.0), ("Sn", 8.0, 18.0), ("Cd", 6.0, 14.0)], Some(343.0)),
+    ("Rose's metal", &[("Bi", 42.0, 58.0), ("Pb", 20.0, 34.0), ("Sn", 16.0, 30.0)], Some(371.0)),
+    ("Solder", &[("Sn", 40.0, 75.0), ("Pb", 25.0, 60.0)], Some(456.0)),
+    ("Babbitt", &[("Sn", 78.0, 92.0), ("Sb", 5.0, 13.0), ("Cu", 2.0, 9.0)], None),
+    ("Pewter", &[("Sn", 85.0, 99.5), ("Sb", 0.0, 8.0), ("Cu", 0.0, 4.0), ("Pb", 0.0, 15.0)], None),
+    ("Type metal", &[("Pb", 72.0, 90.0), ("Sb", 8.0, 22.0), ("Sn", 2.0, 10.0)], None),
+    ("Zamak", &[("Zn", 90.0, 97.0), ("Al", 3.0, 5.0), ("Cu", 0.0, 3.0), ("Mg", 0.0, 0.5)], None),
+    // Copper's.
+    ("Nordic gold", &[("Cu", 85.0, 92.0), ("Al", 3.0, 7.0), ("Zn", 3.0, 7.0), ("Sn", 0.5, 3.0)], None),
+    ("Gunmetal", &[("Cu", 80.0, 92.0), ("Sn", 5.0, 12.0), ("Zn", 2.0, 8.0)], None),
+    ("Bronze", &[("Cu", 60.0, 97.0), ("Sn", 3.0, 40.0)], None),
+    ("Brass", &[("Cu", 50.0, 95.0), ("Zn", 5.0, 50.0)], None),
+    ("Constantan", &[("Cu", 50.0, 60.0), ("Ni", 40.0, 50.0)], None),
+    ("Cupronickel", &[("Cu", 55.0, 95.0), ("Ni", 5.0, 45.0)], None),
+    ("Monel", &[("Ni", 60.0, 72.0), ("Cu", 28.0, 40.0)], None),
+    // Precious.
+    ("Sterling silver", &[("Ag", 90.0, 97.0), ("Cu", 3.0, 10.0)], None),
+    ("Electrum", &[("Au", 20.0, 80.0), ("Ag", 20.0, 80.0)], None),
+    ("Rose gold", &[("Au", 50.0, 85.0), ("Cu", 15.0, 50.0)], None),
+    ("White gold", &[("Au", 55.0, 92.0), ("Pd", 8.0, 45.0)], None),
+    ("White gold", &[("Au", 55.0, 92.0), ("Ni", 8.0, 45.0)], None),
+    ("Platinum-iridium", &[("Pt", 80.0, 95.0), ("Ir", 5.0, 20.0)], None),
+    // Light metals'.
+    ("Duralumin", &[("Al", 90.0, 96.5), ("Cu", 3.0, 5.0), ("Mg", 0.5, 2.0), ("Mn", 0.3, 1.5)], None),
+    ("Magnalium", &[("Al", 50.0, 97.0), ("Mg", 3.0, 50.0)], None),
+    ("Ti-6Al-4V", &[("Ti", 86.0, 92.0), ("Al", 5.0, 7.5), ("V", 3.0, 5.0)], None),
+    ("Nitinol", &[("Ni", 50.0, 60.0), ("Ti", 40.0, 50.0)], None),
+    // Iron's, nickel's, cobalt's.
+    ("Kovar", &[("Fe", 50.0, 58.0), ("Ni", 27.0, 31.0), ("Co", 15.0, 19.0)], None),
+    ("Alnico", &[("Fe", 30.0, 60.0), ("Al", 7.0, 13.0), ("Ni", 13.0, 28.0), ("Co", 5.0, 42.0), ("Cu", 0.0, 6.0)], None),
+    ("Stainless steel", &[("Fe", 60.0, 82.0), ("Cr", 10.0, 30.0), ("Ni", 0.0, 15.0)], None),
+    ("Ferrochrome", &[("Fe", 30.0, 50.0), ("Cr", 50.0, 70.0)], None),
+    ("Invar", &[("Fe", 60.0, 70.0), ("Ni", 30.0, 40.0)], None),
+    ("Inconel", &[("Ni", 50.0, 75.0), ("Cr", 14.0, 25.0), ("Fe", 5.0, 20.0)], None),
+    ("Nichrome", &[("Ni", 60.0, 85.0), ("Cr", 15.0, 40.0)], None),
+    ("Stellite", &[("Co", 45.0, 65.0), ("Cr", 25.0, 35.0), ("W", 2.0, 15.0)], None),
+    ("Tungsten heavy alloy", &[("W", 88.0, 97.0), ("Ni", 2.0, 8.0), ("Fe", 0.0, 4.0), ("Cu", 0.0, 4.0)], None),
+];
+
+/// The usual name for a mixture, if it has one, and its real melting
+/// point if the averaged one is far off.
+fn common_name(c: &Comp) -> (&'static str, Option<f32>) {
+    let pct = |sym: &str| METALS.iter().position(|m| m.symbol == sym).map_or(0.0, |k| c[k] as f32 * 100.0 / UNITS as f32);
+    for &(name, parts, melt) in RECIPES {
+        let fits = parts.iter().all(|&(s, lo, hi)| (lo..=hi).contains(&pct(s)));
+        let listed: f32 = parts.iter().map(|&(s, _, _)| pct(s)).sum();
+        if fits && listed >= 97.0 {
+            return (name, melt);
         }
     }
-    "Alloy"
+    let p = parts(c);
+    if p.iter().take(2).any(|&(k, _)| METALS[k].symbol == "Hg") {
+        return ("Amalgam", None);
+    }
+    ("Alloy", None)
 }
 
 fn make(comp: Comp) -> Alloy {
     let f: Vec<f32> = comp.iter().map(|&p| p as f32 / UNITS as f32).collect();
     let mut inv_rho = 0.0;
     let mut inv_rho_l = 0.0;
-    let (mut cp, mut k, mut melt, mut latent, mut eps) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut cp, mut k, mut melt, mut latent, mut eps, mut visc) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let mut col = [0.0f32; 3];
     let mut sq = 0.0;
     for (i, m) in METALS.iter().enumerate() {
@@ -152,6 +177,7 @@ fn make(comp: Comp) -> Alloy {
         melt += x * m.melt;
         latent += x * m.latent;
         eps += x * m.eps;
+        visc += x * m.visc;
         for c in 0..3 {
             col[c] += x * m.color[c] as f32;
         }
@@ -162,7 +188,11 @@ fn make(comp: Comp) -> Alloy {
     // than the average of their metals (towards a eutectic).
     k /= 1.0 + 12.0 * (1.0 - purity);
     melt *= 1.0 - 0.2 * (1.0 - sq);
-    let name = common_name(&comp).to_string();
+    let (name, real_melt) = common_name(&comp);
+    if let Some(t) = real_melt {
+        melt = t;
+    }
+    let name = name.to_string();
     // Bronze and brass are yellower than their copper.
     if name == "Brass" || name == "Bronze" {
         col = [col[0] * 1.05 + 10.0, col[1] * 1.1 + 12.0, col[2] * 0.8];
@@ -176,6 +206,7 @@ fn make(comp: Comp) -> Alloy {
         melt,
         latent,
         eps,
+        visc,
         color: col.map(|c| c.clamp(0.0, 255.0) as u8),
         name,
     }
@@ -228,5 +259,28 @@ mod tests {
         assert!(a.melt > 1100.0 && a.melt < 1300.0, "{}", a.melt);
         assert!(a.k < 200.0);
         assert_eq!(describe(&c), "Cu 88 % · Sn 12 %");
+    }
+
+    fn named(parts: &[(&str, f32)]) -> Alloy {
+        let mut f = [0.0; NMETALS];
+        for &(s, x) in parts {
+            f[METALS.iter().position(|m| m.symbol == s).unwrap()] = x;
+        }
+        make(quantize(&f, 0.5))
+    }
+
+    #[test]
+    fn named_alloys_and_their_melting_points() {
+        let g = named(&[("Ga", 68.5), ("In", 21.5), ("Sn", 10.0)]);
+        assert_eq!(g.name, "Galinstan");
+        assert!(g.melt < 273.0, "liquid below freezing: {}", g.melt);
+        assert_eq!(named(&[("Na", 22.0), ("K", 78.0)]).name, "NaK");
+        assert_eq!(named(&[("Bi", 50.0), ("Pb", 26.7), ("Sn", 13.3), ("Cd", 10.0)]).name, "Wood's metal");
+        assert_eq!(named(&[("Fe", 70.0), ("Cr", 19.0), ("Ni", 11.0)]).name, "Stainless steel");
+        assert_eq!(named(&[("Ni", 80.0), ("Cr", 20.0)]).name, "Nichrome");
+        assert_eq!(named(&[("Ti", 90.0), ("Al", 6.0), ("V", 4.0)]).name, "Ti-6Al-4V");
+        assert_eq!(named(&[("Al", 87.5), ("Mg", 12.5)]).name, "Magnalium");
+        assert_eq!(named(&[("Cu", 65.0), ("Zn", 35.0)]).name, "Brass");
+        assert_eq!(named(&[("Cu", 40.0), ("Fe", 30.0), ("Zn", 30.0)]).name, "Alloy");
     }
 }
