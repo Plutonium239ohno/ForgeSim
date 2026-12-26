@@ -102,6 +102,11 @@ fn device_look(w: &World, i: usize, m: mat::Mat, aux: u16, d: Device, c: [f32; 3
             let f = if k < 2 { 1.15 } else { 0.7 };
             c.map(|v| v * f)
         }
+        Device::Electrode => {
+            // Plates: stripes across.
+            let f = if y.rem_euclid(3) == 0 { 0.75 } else { 1.0 };
+            c.map(|v| v * f)
+        }
         Device::Turbine => {
             let f = if (x + y).rem_euclid(3) == 0 { 0.65 } else { 1.0 };
             c.map(|v| v * f)

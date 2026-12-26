@@ -211,6 +211,15 @@ and liquid propane boils and burns on the right.
   its salt (copper's blue, iron's rust brown), and an iron nail in copper
   sulfate comes out coppered. Acid fizzes carbon dioxide off limestone;
   strong sulfuric acid chars sugar and wood black, and gets hot diluted.
+- **Electrolysis**: an anode and a cathode (Devices) in the same liquid
+  split it (link a switch to turn them on and off): water gives hydrogen
+  and oxygen; salt water gives chlorine and hydrogen and turns to lye round
+  the cathode; a metal's salt plates its metal onto the cathode (copper out
+  of copper sulfate); molten salt gives sodium and chlorine.
+- **Gases**: hydrogen and chlorine, lit, flash through the mixture to
+  hydrogen chloride; chlorine burns sodium to salt and hot metals to their
+  salts. Hydrogen chloride dissolves in water into hydrochloric acid, and
+  meeting ammonia makes a white smoke of ammonium chloride.
 - **Lime**: limestone above ~830 °C gives off carbon dioxide and turns to
   quicklime, which slakes with water, hot enough to boil it.
 - **Solutions**: salt, sugar and copper sulfate dissolve in water, up to

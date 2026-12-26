@@ -137,6 +137,8 @@ pub enum Device {
     Gauge,
     /// On while matter touches it.
     Presence,
+    /// Electrolyses the liquid touching it (see `electro`).
+    Electrode,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -399,6 +401,14 @@ pub const LYE: Mat = ACETONE + 17;
 pub const HYDROXIDE: Mat = ACETONE + 18;
 pub const LIMESTONE: Mat = ACETONE + 19;
 pub const QUICKLIME: Mat = ACETONE + 20;
+/// Gas reactions and electrolysis (see `electro`).
+pub const CHLORINE: Mat = ACETONE + 21;
+pub const HCL_GAS: Mat = ACETONE + 22;
+/// Ammonium chloride: the white smoke where ammonia meets hydrogen
+/// chloride.
+pub const NH4CL: Mat = ACETONE + 23;
+pub const ANODE: Mat = ACETONE + 24;
+pub const CATHODE: Mat = ACETONE + 25;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -1296,6 +1306,14 @@ fn build() -> Vec<Material> {
     v.push(Material { name: "Limestone", color: [208, 202, 182], rho: 2700.0, weight: 2700.0, cp: 880.0, k: 1.3, desc: "calcium carbonate: fizzes carbon dioxide in acid; above ~830 °C it gives off carbon dioxide and turns to quicklime; melted with ore, a flux", ..BASE });
     v.push(Material { name: "Quicklime", kind: K::Powder, group: G::Solids, color: [240, 238, 228], rho: 3340.0, weight: 1100.0, cp: 750.0, k: 0.3, eps: 0.9, up: tr(2886.0, LAVA, 900e3), desc: "calcium oxide, burnt limestone: with water it slakes, getting hot enough to boil it", ..BASE });
     assert_eq!(v.len() - 1, QUICKLIME as usize);
+    // ---- Gas reactions and electrolysis (see `electro`) ----
+    v.push(Material { rho: 1560.0, k: 0.009, molar: 0.0709, ..gas("Chlorine", [200, 220, 90], 2.45, 480.0, "yellow-green and heavy: from salt water at an anode. With hydrogen, lit (a spark, a flame, heat), it flashes to hydrogen chloride; it burns sodium to salt, and hot metals to their salts") });
+    v.push(Material { rho: 1190.0, k: 0.014, molar: 0.0365, ..gas("Hydrogen chloride", [222, 230, 214], 1.27, 800.0, "fumes in air: dissolves in water into hydrochloric acid; meeting ammonia, makes a white smoke of ammonium chloride") });
+    // (A smoke: drifts with the air like a gas, slowly settling.)
+    v.push(Material { group: G::Hidden, rho: 1530.0, eps: 0.5, ..gas("Ammonium chloride smoke", [240, 240, 240], 1.6, 1500.0, "a white smoke of fine crystals, where ammonia meets hydrogen chloride; heated above ~340 °C it goes back to the two gases") });
+    v.push(Material { k: 30.0, ..dev("Anode (+)", [210, 90, 80], Device::Electrode, 30.0, false, "put it and a cathode in the same liquid (and link a switch, if you like): oxygen bubbles off it in water or lye, chlorine in salt water, hydrochloric acid or molten salt") });
+    v.push(Material { k: 30.0, ..dev("Cathode (−)", [80, 110, 210], Device::Electrode, 30.0, false, "put it and an anode in the same liquid: hydrogen bubbles off it (salt water turning to lye round it); a metal's salt plates its metal on; molten salt gives sodium") });
+    assert_eq!(v.len() - 1, CATHODE as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);

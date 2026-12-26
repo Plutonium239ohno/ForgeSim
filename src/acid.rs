@@ -33,21 +33,21 @@ fn ions(m: Mat) -> f32 {
 }
 
 /// Moles of a metal's salt in a cell's worth (a m³) of its crystals.
-const SALT_MOL: f32 = 30_000.0;
+pub const SALT_MOL: f32 = 30_000.0;
 /// Neutralisation: heat per mole of H⁺ (J).
 const NEUTRAL_HEAT: f32 = 57e3;
 
 /// A metal and acid: its place in the reactivity series (hydrogen 4),
 /// how fast strong acid takes it (a contact a second), heat a mole (J),
 /// ions a mole takes (its valence).
-struct Reactivity {
-    series: f32,
-    rate: f32,
-    heat: f32,
-    valence: f32,
+pub struct Reactivity {
+    pub series: f32,
+    pub rate: f32,
+    pub heat: f32,
+    pub valence: f32,
 }
 
-fn reactivity(k: usize) -> Reactivity {
+pub fn reactivity(k: usize) -> Reactivity {
     let (series, rate, heat, valence) = match METALS[k].symbol {
         "K" => (10.0, 20.0, 250e3, 1.0),
         "Na" => (9.0, 10.0, 240e3, 1.0),
@@ -82,7 +82,7 @@ fn reactivity(k: usize) -> Reactivity {
 }
 
 /// The metal in cell j, if it's a metal (solid, powder or molten).
-fn metal_in(w: &World, j: usize) -> Option<usize> {
+pub fn metal_in(w: &World, j: usize) -> Option<usize> {
     let x = mat::get(w.mat[j]);
     if x.kind == Kind::Gas { None } else { x.metal }
 }

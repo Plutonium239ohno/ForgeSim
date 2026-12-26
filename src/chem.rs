@@ -200,6 +200,8 @@ pub fn step(w: &mut World, dh: f32) {
                 vapour_mixes_in(w, x, y);
             }
             // ---- Dissolving, solutions evening out, crystals ----
+            ANODE | CATHODE => crate::electro::electrode(w, i, dh),
+            CHLORINE | HCL_GAS | NH4CL => crate::electro::gas(w, i, dh),
             _ if crate::acid::reacts(m) && crate::acid::react(w, i, dh) => {}
             _ if crate::solution::is_solution(m) || crate::solution::is_crystal(m) => crate::solution::step(w, i, dh),
             // ---- Alkali metals + water → hydroxide + hydrogen + heat ----

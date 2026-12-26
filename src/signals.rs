@@ -49,7 +49,7 @@ fn reads(m: Mat) -> bool {
 
 /// Devices a link can switch.
 pub fn is_switched(m: Mat) -> bool {
-    matches!(m, HEATER | COOLER | SPAWNER | DRAIN | FAN | PUMP | SPARK | VALVE | VALVE_OPEN)
+    matches!(m, HEATER | COOLER | SPAWNER | DRAIN | FAN | PUMP | SPARK | VALVE | VALVE_OPEN | ANODE | CATHODE)
 }
 
 /// Can go on a parts layer (needs no heat or air).

@@ -11,6 +11,7 @@ pub mod motion;
 pub mod liquid;
 pub mod solution;
 pub mod acid;
+pub mod electro;
 pub mod heat;
 pub mod air;
 pub mod airgpu;
