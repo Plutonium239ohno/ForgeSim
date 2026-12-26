@@ -390,6 +390,9 @@ async fn main() {
         let heat_mode = matches!(app.mode, Mode::Heat | Mode::Cool);
         // Left: the picked material (or tool); right: the right-hand one
         // (as in TPT; erasing unless one is set).
+        // (The alloy picked, stored once: its id in the world.)
+        let alloy_id = if app.material == mat::ALLOY { w.alloys.id(app.alloy.comp) } else { 0 };
+        let ambient = w.settings.ambient;
         let brush = |app: &App, right: bool| -> Brush {
             if right && app.right != EMPTY {
                 Brush { mat: app.right, aux: 0, replace: app.replace, patchy: false, temp: None }
@@ -397,11 +400,24 @@ async fn main() {
                 Brush::erase()
             } else {
                 let m = app.paint_material();
-                let aux = app.paint_aux();
-                let temp = match m {
+                let mut aux = app.paint_aux();
+                let mut temp = match m {
                     mat::HEATER | mat::COOLER => Some(aux as f32),
                     _ => None,
                 };
+                // An alloy: its make-up, and painted molten or solid as
+                // asked (a low-melting one cold enough to stay solid).
+                if matches!(m, mat::ALLOY | mat::MOLTEN_ALLOY) {
+                    aux = alloy_id;
+                    let melt = app.alloy.melt;
+                    temp = Some(if m == mat::MOLTEN_ALLOY {
+                        melt + 60.0
+                    } else if melt < ambient {
+                        (melt - 10.0).max(melt * 0.8)
+                    } else {
+                        ambient
+                    });
+                }
                 Brush { mat: m, aux, replace: app.replace, patchy: false, temp }
             }
         };
@@ -908,7 +924,7 @@ async fn main() {
             }
             // Tool preview.
             if (in_world || drag_from.is_some()) && !sel.active(&app) {
-                let k = mat::get(app.paint_material()).color;
+                let k = app.paint_color();
                 let c = match app.mode {
                     Mode::Heat => Color::new(1.0, 0.5, 0.3, 0.8),
                     Mode::Cool => Color::new(0.4, 0.7, 1.0, 0.8),
@@ -1273,7 +1289,7 @@ async fn main() {
         // Plain keys wait a moment after Ctrl is let go (Ctrl+X, C, S... let
         // go of in the wrong order shouldn't erase, cool, select).
         if !ctrl && !app.menu && get_time() - ctrl_at > 0.2 {
-            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9];
+            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9, KeyCode::Key0];
             for (k, key) in digits.iter().enumerate() {
                 if is_key_pressed(*key) {
                     app.open = if app.open == Some(k) { None } else { Some(k) };

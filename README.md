@@ -149,7 +149,9 @@ and liquid propane boils and burns on the right.
   conduct worse than their metals, and about 35 of them have names:
   bronze, brass, stainless steel, nichrome, Ti-6Al-4V, magnalium, sterling
   silver... The low-melting ones melt where they really do: Wood's metal
-  at 70 °C, and galinstan and NaK stay liquid below freezing.
+  at 70 °C, and galinstan and NaK stay liquid below freezing. They're in
+  the palette too (Alloys, solid or molten), and picking one up from the
+  world takes its exact make-up, so a mix of your own paints as well.
 - Liquids flow as a (much simplified) FLIP fluid: each liquid cell carries
   a velocity, and every step a pressure is solved that keeps the liquid
   from being squeezed. So a dam break surges across the floor, a tank

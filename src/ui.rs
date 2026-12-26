@@ -3,6 +3,7 @@
 //! the top left, and a settings menu on Esc for everything else.
 
 use crate::render::View;
+use forge_sim::alloy::{self, Alloy};
 use forge_sim::mat::{self, Group, Mat, EMPTY};
 use forge_sim::scenes;
 use forge_sim::world::{Atmosphere, Edges, Gravity, P_RANGE, Pen, SOUND_RANGE, Tip, World};
@@ -88,6 +89,8 @@ pub struct App {
     pub vapour: bool,
     /// Paint solids as their powders.
     pub powdered: bool,
+    /// The alloy to paint (picked from the list, or picked up).
+    pub alloy: Alloy,
     pub replace: bool,
     pub heater_t: f32,
     /// A heat sensor comes on above this (K).
@@ -157,6 +160,7 @@ impl App {
             molten: false,
             vapour: false,
             powdered: false,
+            alloy: alloy::preset_alloy(alloy::PRESETS.iter().position(|p| p.0 == "Bronze").unwrap_or(0)).clone(),
             replace: false,
             heater_t: 1273.15,
             sensor_t: 373.15,
@@ -202,9 +206,34 @@ impl App {
         self.shown(self.material)
     }
 
+    /// The brush's colour (an alloy's own).
+    pub fn paint_color(&self) -> [u8; 3] {
+        match self.paint_material() {
+            mat::ALLOY => self.alloy.color,
+            mat::MOLTEN_ALLOY => self.alloy.color.map(|c| (c as f32 * 0.7) as u8),
+            m => mat::get(m).color,
+        }
+    }
+
+    /// The brush's name (an alloy's own).
+    pub fn paint_name(&self) -> String {
+        match self.paint_material() {
+            mat::ALLOY => self.alloy.name.clone(),
+            mat::MOLTEN_ALLOY => format!("Molten {}", self.alloy.name.to_lowercase()),
+            m => mat::get(m).name.to_string(),
+        }
+    }
+
+    /// The palette group of what's picked.
+    pub fn group(&self) -> Group {
+        if self.material == mat::ALLOY { Group::Alloys } else { mat::get(self.material).group }
+    }
+
     /// How material `m` comes out with the Molten / Powdered switches.
     pub fn shown(&self, m: Mat) -> Mat {
-        if self.vapour && mat::get(m).group == Group::Metals {
+        if m == mat::ALLOY {
+            if self.molten { mat::MOLTEN_ALLOY } else { m }
+        } else if self.vapour && mat::get(m).group == Group::Metals {
             mat::vapour_of(m)
         } else if self.molten && mat::get(m).group == Group::Metals {
             mat::molten_of(m)
@@ -259,6 +288,14 @@ impl App {
             self.mode = Mode::Erase;
             self.select = false;
             return "Picked: erase".into();
+        }
+        // An alloy (its make-up comes with it: see take_setting).
+        if matches!(m, mat::ALLOY | mat::MOLTEN_ALLOY) {
+            self.molten = m == mat::MOLTEN_ALLOY;
+            self.powdered = false;
+            self.vapour = false;
+            self.pick(mat::ALLOY);
+            return "Picked: alloy".into();
         }
         // As listed, or the molten or powdered form of something listed.
         for k in 0..mat::count() as Mat {
@@ -465,6 +502,14 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                 let body = [vec2(cx - s, cy + s * 0.55), vec2(cx - s * 0.6, cy - s * 0.45), vec2(cx + s * 0.6, cy - s * 0.45), vec2(cx + s, cy + s * 0.55)];
                 fill_poly(&body, c);
                 fill_poly(&top, Color::new(c.r * 0.6 + bg.r * 0.4, c.g * 0.6 + bg.g * 0.4, c.b * 0.6 + bg.b * 0.4, 1.0));
+            }
+            Group::Alloys => {
+                // Two ingots, one on the other.
+                for (dy, k) in [(s * 0.45, 1.0), (-s * 0.35, 0.62)] {
+                    let y = cy + dy;
+                    let col = Color::new(c.r * k + bg.r * (1.0 - k), c.g * k + bg.g * (1.0 - k), c.b * k + bg.b * (1.0 - k), 1.0);
+                    fill_poly(&[vec2(cx - s * 0.95, y + s * 0.3), vec2(cx - s * 0.6, y - s * 0.3), vec2(cx + s * 0.6, y - s * 0.3), vec2(cx + s * 0.95, y + s * 0.3)], col);
+                }
             }
             Group::Liquids => fill_poly(&teardrop(cx, cy + s * 0.35, s * 0.62, s * 1.35, 0.0), c),
             Group::Gases => {
@@ -684,6 +729,58 @@ impl Ctx<'_> {
     }
 }
 
+/// What the brush paints, as a tooltip.
+fn brush_tip(app: &App) -> Vec<String> {
+    match app.paint_material() {
+        m @ (mat::ALLOY | mat::MOLTEN_ALLOY) => alloy_tip(&app.alloy, m == mat::MOLTEN_ALLOY, app),
+        m => material_tip(m, app),
+    }
+}
+
+fn alloy_tip(a: &Alloy, molten: bool, app: &App) -> Vec<String> {
+    let name = if molten { format!("Molten {}", a.name.to_lowercase()) } else { a.name.clone() };
+    let rho = if molten { a.weight_l } else { a.rho };
+    vec![
+        name,
+        alloy::describe(&a.comp),
+        format!("{:.0} kg/m³ · {} W/m·K · melts at {}", rho, fmt_num(a.k), app.fmt_t(a.melt)),
+    ]
+}
+
+/// The Alloys list: the named alloys, a typical make-up of each.
+fn alloy_flyout(c: &mut Ctx, app: &mut App, r: Rect) {
+    let n = alloy::PRESETS.len();
+    let rows = n.div_ceil(fly_cols(app, Group::Alloys));
+    for k in 0..n {
+        let a = alloy::preset_alloy(k);
+        let (col_x, y) = (r.x + (k / rows) as f32 * FLY_W, r.y + 24.0 + (k % rows) as f32 * ROW);
+        let rr = Rect::new(col_x + 4.0, y, FLY_W - 8.0, ROW - 1.0);
+        let on = app.material == mat::ALLOY && app.mode == Mode::Paint && app.alloy.comp == a.comp;
+        let hov = c.hover(rr);
+        if on || hov {
+            rrect(rr.x, rr.y, rr.w, rr.h, 3.0, if on { col::ON } else { col::HOVER });
+        }
+        let k3 = if app.molten { a.color.map(|c| (c as f32 * 0.7) as u8) } else { a.color };
+        rrect(rr.x + 5.0, rr.y + 4.0, 11.0, 11.0, 2.0, rgb(k3));
+        let (t, _) = c.gui.fit(&a.name, rr.w - 26.0, FS_S + 1.0);
+        c.text(&t, rr.x + 22.0, rr.y + 3.0, FS_S + 1.0, if on { WHITE } else { col::TEXT });
+        if c.click(rr) {
+            app.alloy = a.clone();
+            app.pick(mat::ALLOY);
+        }
+        if hov && !c.down {
+            c.tip = Some(alloy_tip(a, app.molten, app));
+        }
+    }
+    c.x = r.x + 10.0;
+    c.w = r.w - 20.0;
+    c.y = r.y + 24.0 + rows as f32 * ROW + 4.0;
+    if c.toggle("Molten", &mut app.molten) && app.molten {
+        app.powdered = false;
+        app.vapour = false;
+    }
+}
+
 fn material_tip(m: Mat, app: &App) -> Vec<String> {
     let x = mat::get(m);
     let mut v = vec![x.name.to_string()];
@@ -740,7 +837,7 @@ const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 5.0 * (BTN + 2.0) + 10.0;
 fn options_h(app: &App, g: Group) -> f32 {
     match g {
         Group::Metals => 70.0,
-        Group::Solids => 26.0,
+        Group::Solids | Group::Alloys => 26.0,
         Group::Filters => match app.material {
             mat::HOT_FILTER | mat::COLD_FILTER => 38.0,
             mat::CHECK_VALVE => 34.0,
@@ -758,15 +855,20 @@ fn options_h(app: &App, g: Group) -> f32 {
 
 /// How many columns a category's list takes: two if one won't fit the
 /// window's height.
+/// How many entries a category's list has.
+fn fly_len(g: Group) -> usize {
+    if g == Group::Alloys { alloy::PRESETS.len() } else { mat::in_group(g).len() }
+}
+
 fn fly_cols(app: &App, g: Group) -> usize {
-    let n = mat::in_group(g).len() as f32;
+    let n = fly_len(g) as f32;
     if 26.0 + n * ROW + 6.0 + options_h(app, g) > screen_height() - 10.0 { 2 } else { 1 }
 }
 
 fn fly_rect(app: &App, gk: usize) -> Rect {
     let g = mat::GROUPS[gk].0;
     let cols = fly_cols(app, g);
-    let rows = mat::in_group(g).len().div_ceil(cols) as f32;
+    let rows = fly_len(g).div_ceil(cols) as f32;
     let h = 26.0 + rows * ROW + 6.0 + options_h(app, g);
     let w = FLY_W * cols as f32;
     let y = group_y(gk).min(screen_height() - h - 6.0).max(4.0);
@@ -833,7 +935,7 @@ pub fn draw(gui: &mut Gui, w: &mut World, app: &mut App, fps: f32) -> Actions {
 /// One line at the top left: what you're drawing with, and how things run.
 fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
     let what = match app.mode {
-        Mode::Paint => mat::get(app.paint_material()).name.to_string(),
+        Mode::Paint => app.paint_name(),
         Mode::Erase => "Erase".into(),
         Mode::Heat => "Heat".into(),
         Mode::Cool => "Cool".into(),
@@ -886,7 +988,7 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
     let wbox = tw + sw + 14.0 + if app.paused { 56.0 } else { 0.0 };
     rrect(x, 6.0, wbox, 20.0, 4.0, Color::new(0.04, 0.045, 0.06, 0.78));
     if sw > 0.0 {
-        let k = rgb(mat::get(app.paint_material()).color);
+        let k = rgb(app.paint_color());
         rrect(x + 6.0, 11.0, 10.0, 10.0, 2.0, k);
     }
     c.text(&line, x + 7.0 + sw, 9.0, FS_S + 1.0, col::TEXT);
@@ -904,7 +1006,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
 
     // What's picked.
     let sw = Rect::new(x + 1.0, y, BTN - 2.0, 30.0);
-    let k = rgb(mat::get(app.paint_material()).color);
+    let k = rgb(app.paint_color());
     rrect(sw.x, sw.y, sw.w, sw.h, 5.0, k);
     rrect_lines(sw.x, sw.y, sw.w, sw.h, 5.0, 1.0, Color::new(1.0, 1.0, 1.0, if c.hover(sw) { 0.5 } else { 0.18 }));
     if app.mode != Mode::Paint {
@@ -921,7 +1023,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
     if c.click(sw) {
         app.mode = Mode::Paint;
     }
-    let tip = if app.mode == Mode::Paint { material_tip(app.paint_material(), app) } else { vec!["Click to paint again".into()] };
+    let tip = if app.mode == Mode::Paint { brush_tip(app) } else { vec!["Click to paint again".into()] };
     if c.hover(sw) && !c.down {
         c.tip = Some(tip);
     }
@@ -950,7 +1052,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
     // Material categories.
     for (k, (g, name)) in mat::GROUPS.iter().enumerate() {
         let r = Rect::new(x, group_y(k), BTN, BTN);
-        let has = app.mode == Mode::Paint && mat::get(app.material).group == *g;
+        let has = app.mode == Mode::Paint && app.group() == *g;
         if c.icon(r, Icon::Group(*g), app.open == Some(k)) {
             app.open = if app.open == Some(k) { None } else { Some(k) };
         }
@@ -994,6 +1096,9 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
     rrect(r.x, r.y, r.w, r.h, 6.0, col::PANEL);
     rrect_lines(r.x, r.y, r.w, r.h, 6.0, 1.0, col::EDGE);
     c.text(name, r.x + 10.0, r.y + 6.0, FS_S, col::FAINT);
+    if g == Group::Alloys {
+        return alloy_flyout(c, app, r);
+    }
     let mats = mat::in_group(g);
     let cols = fly_cols(app, g);
     let rows = mats.len().div_ceil(cols);

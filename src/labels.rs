@@ -105,6 +105,10 @@ pub(super) fn fmt_setting(app: &App, s: forge_sim::devices::Setting) -> String {
 pub(super) fn take_setting(app: &mut App, w: &World, i: usize) {
     use forge_sim::devices::{setting, Setting};
     let m = w.mat[i];
+    // An alloy: exactly its make-up (a mix of your own too).
+    if matches!(m, mat::ALLOY | mat::MOLTEN_ALLOY) {
+        app.alloy = forge_sim::alloy::make(w.alloys.get(w.aux[i]).comp);
+    }
     if forge_sim::devices::turnable(m) {
         app.dir = (w.aux[i] & 3) as u8;
     }

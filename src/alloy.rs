@@ -158,7 +158,7 @@ fn common_name(c: &Comp) -> (&'static str, Option<f32>) {
     ("Alloy", None)
 }
 
-fn make(comp: Comp) -> Alloy {
+pub fn make(comp: Comp) -> Alloy {
     let f: Vec<f32> = comp.iter().map(|&p| p as f32 / UNITS as f32).collect();
     let mut inv_rho = 0.0;
     let mut inv_rho_l = 0.0;
@@ -212,6 +212,62 @@ fn make(comp: Comp) -> Alloy {
     }
 }
 
+/// The named alloys to paint with: a typical make-up of each (percent).
+pub const PRESETS: &[(&str, &[(&str, f32)])] = &[
+    ("Galinstan", &[("Ga", 68.5), ("In", 21.5), ("Sn", 10.0)]),
+    ("EGaIn", &[("Ga", 75.5), ("In", 24.5)]),
+    ("NaK", &[("K", 78.0), ("Na", 22.0)]),
+    ("Field's metal", &[("Bi", 32.5), ("In", 51.0), ("Sn", 16.5)]),
+    ("Wood's metal", &[("Bi", 50.0), ("Pb", 26.5), ("Sn", 13.5), ("Cd", 10.0)]),
+    ("Rose's metal", &[("Bi", 50.0), ("Pb", 25.0), ("Sn", 25.0)]),
+    ("Solder", &[("Sn", 63.0), ("Pb", 37.0)]),
+    ("Babbitt", &[("Sn", 89.0), ("Sb", 7.5), ("Cu", 3.5)]),
+    ("Pewter", &[("Sn", 94.0), ("Sb", 4.0), ("Cu", 2.0)]),
+    ("Type metal", &[("Pb", 82.0), ("Sb", 14.0), ("Sn", 4.0)]),
+    ("Zamak", &[("Zn", 95.5), ("Al", 4.0), ("Mg", 0.5)]),
+    ("Nordic gold", &[("Cu", 89.0), ("Al", 5.0), ("Zn", 5.0), ("Sn", 1.0)]),
+    ("Gunmetal", &[("Cu", 88.0), ("Sn", 8.0), ("Zn", 4.0)]),
+    ("Bronze", &[("Cu", 88.0), ("Sn", 12.0)]),
+    ("Brass", &[("Cu", 70.0), ("Zn", 30.0)]),
+    ("Constantan", &[("Cu", 55.0), ("Ni", 45.0)]),
+    ("Cupronickel", &[("Cu", 75.0), ("Ni", 25.0)]),
+    ("Monel", &[("Ni", 67.0), ("Cu", 33.0)]),
+    ("Sterling silver", &[("Ag", 92.5), ("Cu", 7.5)]),
+    ("Electrum", &[("Au", 50.0), ("Ag", 50.0)]),
+    ("Rose gold", &[("Au", 75.0), ("Cu", 25.0)]),
+    ("White gold", &[("Au", 75.0), ("Pd", 25.0)]),
+    ("Platinum-iridium", &[("Pt", 90.0), ("Ir", 10.0)]),
+    ("Duralumin", &[("Al", 94.0), ("Cu", 4.0), ("Mg", 1.0), ("Mn", 1.0)]),
+    ("Magnalium", &[("Al", 70.0), ("Mg", 30.0)]),
+    ("Ti-6Al-4V", &[("Ti", 90.0), ("Al", 6.0), ("V", 4.0)]),
+    ("Nitinol", &[("Ni", 55.0), ("Ti", 45.0)]),
+    ("Kovar", &[("Fe", 54.0), ("Ni", 29.0), ("Co", 17.0)]),
+    ("Alnico", &[("Fe", 51.0), ("Al", 8.0), ("Ni", 14.0), ("Co", 24.0), ("Cu", 3.0)]),
+    ("Stainless steel", &[("Fe", 74.0), ("Cr", 18.0), ("Ni", 8.0)]),
+    ("Ferrochrome", &[("Fe", 35.0), ("Cr", 65.0)]),
+    ("Invar", &[("Fe", 64.0), ("Ni", 36.0)]),
+    ("Inconel", &[("Ni", 75.0), ("Cr", 17.0), ("Fe", 8.0)]),
+    ("Nichrome", &[("Ni", 80.0), ("Cr", 20.0)]),
+    ("Stellite", &[("Co", 60.0), ("Cr", 30.0), ("W", 10.0)]),
+    ("Tungsten heavy alloy", &[("W", 93.0), ("Ni", 5.0), ("Fe", 2.0)]),
+];
+
+/// Preset k's make-up.
+pub fn preset(k: usize) -> Comp {
+    let mut f = [0.0f32; NMETALS];
+    for &(sym, p) in PRESETS[k].1 {
+        let m = METALS.iter().position(|m| m.symbol == sym).unwrap_or_else(|| panic!("no metal {sym}"));
+        f[m] += p;
+    }
+    quantize(&f, 0.5)
+}
+
+/// Preset k as an alloy (its properties, for the palette).
+pub fn preset_alloy(k: usize) -> &'static Alloy {
+    static ALL: std::sync::OnceLock<Vec<Alloy>> = std::sync::OnceLock::new();
+    &ALL.get_or_init(|| (0..PRESETS.len()).map(|k| make(preset(k))).collect())[k]
+}
+
 impl Alloys {
     pub fn id(&mut self, comp: Comp) -> u16 {
         if let Some(&i) = self.index.get(&comp) {
@@ -235,6 +291,15 @@ impl Alloys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_preset_is_what_it_says() {
+        for (k, (name, _)) in PRESETS.iter().enumerate() {
+            let a = preset_alloy(k);
+            assert_eq!(&a.name, name, "{}", describe(&a.comp));
+            assert_eq!(a.comp.iter().map(|&u| u as u32).sum::<u32>(), UNITS);
+        }
+    }
 
     #[test]
     fn rounding_keeps_traces_on_average() {

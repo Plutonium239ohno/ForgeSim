@@ -36,6 +36,9 @@ pub enum Kind {
 pub enum Group {
     Solids,
     Metals,
+    /// Named alloys (cells of ALLOY / MOLTEN_ALLOY with a make-up): the
+    /// palette lists `alloy::PRESETS`.
+    Alloys,
     Liquids,
     Gases,
     Fuels,
@@ -1327,9 +1330,10 @@ pub fn molten_of(m: Mat) -> Mat {
 }
 
 /// The palette groups, in order.
-pub const GROUPS: [(Group, &str); 9] = [
+pub const GROUPS: [(Group, &str); 10] = [
     (Group::Solids, "Solids"),
     (Group::Metals, "Metals"),
+    (Group::Alloys, "Alloys"),
     (Group::Liquids, "Liquids"),
     (Group::Gases, "Gases"),
     (Group::Fuels, "Fuels"),
