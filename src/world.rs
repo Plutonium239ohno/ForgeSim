@@ -1069,8 +1069,10 @@ impl World {
     #[inline]
     pub fn cap_of(&self, m: Mat, aux: u16) -> f32 {
         if mat::is_alloy(m) {
+            // (Molten, with its metals' molten specific heats, as a molten
+            // metal has: or mixing one into it would heat or chill it.)
             let a = self.alloys.get(aux);
-            a.rho * VOL * a.cp
+            a.rho * VOL * if m == mat::MOLTEN_ALLOY { a.cp_l } else { a.cp }
         } else {
             mat::capacity(m)
         }

@@ -49,6 +49,22 @@ fn fractions(w: &World, i: usize) -> [f32; NMETALS] {
     f
 }
 
+/// Heat stored towards boiling (`latent`) is kept when a melt's make-up
+/// changes, but no more than the new make-up needs to boil (none for a
+/// pure metal far from boiling): the rest went off with the vapour.
+/// Otherwise it would all come back at once as heat (copper left by hot
+/// brass shooting past 2000 K).
+fn keep_boiling_heat(w: &mut World, i: usize) {
+    if w.latent[i] <= 0.0 {
+        return;
+    }
+    let most = match w.mat[i] {
+        MOLTEN_ALLOY => w.alloy_boils(i).map_or(0.0, |(k, _, f)| METAL_BOIL[k].1 * f * w.mass(i) * 0.95),
+        _ => 0.0,
+    };
+    w.latent[i] = w.latent[i].min(most);
+}
+
 /// Molten alloy at i has the heat to boil out its metal that boils first
 /// (its share, k, of the cell): as many cells as that share become the
 /// metal's vapour, and the rest are left without it (on average: this
@@ -92,10 +108,13 @@ fn mix(w: &mut World, i: usize, j: usize) {
         None => (MOLTEN_ALLOY, w.alloys.id(comp)),
     };
     let e = w.cap(i) * w.t[i] + w.cap(j) * w.t[j];
+    let stored = (w.latent[i].max(0.0) + w.latent[j].max(0.0)) * 0.5;
     for c in [i, j] {
         w.mark(c);
         w.mat[c] = m;
         w.aux[c] = aux;
+        w.latent[c] = w.latent[c].min(0.0) + stored;
+        keep_boiling_heat(w, c);
     }
     let t = e / (w.cap(i) + w.cap(j));
     w.t[i] = t;

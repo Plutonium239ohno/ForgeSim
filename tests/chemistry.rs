@@ -333,3 +333,36 @@ fn hot_brass_boils_its_zinc_away() {
     assert!(copper > 20, "copper left: {copper} cells");
     assert!(share(&w) < 0.2, "the melt has less zinc: {:.2}", share(&w));
 }
+
+#[test]
+fn boiling_brass_never_gets_hotter_than_its_heater() {
+    // (Molten copper mixing back into molten brass used to heat it: the
+    // alloy took its metals' solid specific heats. Hot brass ran away,
+    // its copper shooting past 2000 K.)
+    use forge_sim::alloy;
+    let mut w = world(60, 60, |s| s.atmosphere = Atmosphere::Argon);
+    for x in 0..60 {
+        for y in 55..60 {
+            let i = w.idx(x, y);
+            w.set_aux(i, HEATER, 1300.0, 1300);
+        }
+    }
+    let brass = alloy::PRESETS.iter().position(|p| p.0 == "Brass").unwrap();
+    let id = w.alloys.id(alloy::preset(brass));
+    for y in 45..55 {
+        for x in 10..50 {
+            let i = w.idx(x, y);
+            w.set_aux(i, ALLOY, 293.0, id);
+        }
+    }
+    let mut hottest = 0.0f32;
+    for _ in 0..60 * 50 {
+        w.step(1.0 / 60.0);
+        hottest = (0..w.mat.len()).filter(|&i| w.mat[i] != HEATER && w.mat[i] != EMPTY).map(|i| w.t[i]).fold(hottest, f32::max);
+    }
+    // (A little over at most: supercooled copper freezing gives off its
+    // latent heat at 1358 K, and a cell boiling overshoots by a step.)
+    assert!(hottest < 1450.0, "got to {hottest:.0} K on a 1300 K heater");
+    let zinc = (0..w.mat.len()).filter(|&i| w.mat[i] == metal_vapour(7)).count();
+    assert!(zinc > 10, "zinc boiled off: {zinc}");
+}

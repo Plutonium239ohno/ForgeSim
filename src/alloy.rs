@@ -17,6 +17,8 @@ pub struct Alloy {
     pub rho: f32,
     pub weight_l: f32,
     pub cp: f32,
+    /// Specific heat molten (J/kg·K): as its metals' molten.
+    pub cp_l: f32,
     pub k: f32,
     /// Melting point (K) and latent heat (J/kg).
     pub melt: f32,
@@ -163,6 +165,7 @@ pub fn make(comp: Comp) -> Alloy {
     let mut inv_rho = 0.0;
     let mut inv_rho_l = 0.0;
     let (mut cp, mut k, mut melt, mut latent, mut eps, mut visc) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let mut cp_l = 0.0;
     let mut col = [0.0f32; 3];
     let mut sq = 0.0;
     for (i, m) in METALS.iter().enumerate() {
@@ -173,6 +176,7 @@ pub fn make(comp: Comp) -> Alloy {
         inv_rho += x / m.rho;
         inv_rho_l += x / m.rho_l;
         cp += x * m.cp;
+        cp_l += x * m.cp_l;
         k += x * m.k;
         melt += x * m.melt;
         latent += x * m.latent;
@@ -202,6 +206,7 @@ pub fn make(comp: Comp) -> Alloy {
         rho: 1.0 / inv_rho,
         weight_l: 1.0 / inv_rho_l,
         cp,
+        cp_l,
         k,
         melt,
         latent,
