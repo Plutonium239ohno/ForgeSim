@@ -409,6 +409,13 @@ pub const HCL_GAS: Mat = ACETONE + 22;
 pub const NH4CL: Mat = ACETONE + 23;
 pub const ANODE: Mat = ACETONE + 24;
 pub const CATHODE: Mat = ACETONE + 25;
+/// Ores and smelting (see `ore`).
+pub const MALACHITE: Mat = ACETONE + 26;
+pub const COPPER_OXIDE: Mat = ACETONE + 27;
+pub const CASSITERITE: Mat = ACETONE + 28;
+pub const CALAMINE: Mat = ACETONE + 29;
+pub const SLAG: Mat = ACETONE + 30;
+pub const MOLTEN_SLAG: Mat = ACETONE + 31;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -1314,6 +1321,14 @@ fn build() -> Vec<Material> {
     v.push(Material { k: 30.0, ..dev("Anode (+)", [210, 90, 80], Device::Electrode, 30.0, false, "put it and a cathode in the same liquid (and link a switch, if you like): oxygen bubbles off it in water or lye, chlorine in salt water, hydrochloric acid or molten salt") });
     v.push(Material { k: 30.0, ..dev("Cathode (−)", [80, 110, 210], Device::Electrode, 30.0, false, "put it and an anode in the same liquid: hydrogen bubbles off it (salt water turning to lye round it); a metal's salt plates its metal on; molten salt gives sodium") });
     assert_eq!(v.len() - 1, CATHODE as usize);
+    // ---- Ores and smelting (see `ore`) ----
+    v.push(Material { up: None, ..oxide("Malachite", [40, 150, 90], 4000.0, 0.0, "green copper ore (a carbonate): heated past ~350 °C it gives off carbon dioxide and steam, leaving black copper oxide; on hot charcoal or coke, copper; acid fizzes it into copper's salt") });
+    v.push(oxide("Copper oxide", [36, 34, 34], 6310.0, 1599.0, "black: what malachite leaves heated, and hot copper's scale; on hot charcoal or coke (from ~800 °C) it gives the copper back; acid dissolves it, blue"));
+    v.push(oxide("Cassiterite", [92, 62, 44], 6950.0, 1900.0, "tin ore (SnO₂): on hot charcoal or coke (from ~1000 °C) it gives tin, running out molten"));
+    v.push(Material { up: None, ..oxide("Calamine", [214, 204, 176], 4400.0, 0.0, "zinc ore (a carbonate): on hot charcoal or coke (from ~900 °C) the zinc comes off as vapour, zinc boiling cooler than it's freed: catch it on something cold") });
+    v.push(Material { name: "Slag", color: [70, 72, 78], rho: 2900.0, weight: 2900.0, cp: 900.0, k: 1.0, up: tr(1450.0, MOLTEN_SLAG, 300e3), desc: "glassy rock: what sand and the like melt into with a flux (lime, or iron oxide), far cooler than alone", ..BASE });
+    v.push(Material { name: "Molten slag", kind: K::Liquid, group: G::Hidden, color: [120, 60, 30], rho: 2700.0, weight: 2700.0, cp: 1100.0, k: 1.2, down: tr(1450.0, SLAG, 300e3), flow: Flow::Visc { mu: 500.0, tref: 1600.0, b: 20000.0 }, desc: "light: floats on molten metal, carrying the rock off it", ..BASE });
+    assert_eq!(v.len() - 1, MOLTEN_SLAG as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);

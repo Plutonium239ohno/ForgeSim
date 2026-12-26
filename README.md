@@ -220,6 +220,12 @@ and liquid propane boils and burns on the right.
   hydrogen chloride; chlorine burns sodium to salt and hot metals to their
   salts. Hydrogen chloride dissolves in water into hydrochloric acid, and
   meeting ammonia makes a white smoke of ammonium chloride.
+- **Ores and smelting**: malachite (green copper ore) roasts to copper
+  oxide; on hot charcoal or coke these give copper, cassiterite gives
+  molten tin, and calamine gives zinc as vapour (zinc boils cooler than it
+  is freed: catch it on something cold). Sand fluxed with lime or iron
+  oxide melts into slag far below sand's own melting point, and the slag
+  floats off the molten metal.
 - **Lime**: limestone above ~830 °C gives off carbon dioxide and turns to
   quicklime, which slakes with water, hot enough to boil it.
 - **Solutions**: salt, sugar and copper sulfate dissolve in water, up to

@@ -152,6 +152,11 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
         (LYE, HCL | SULFURIC) => neutralise(w, j, i, dt),
         (HCL | SULFURIC, LIMESTONE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 27_000.0, CALCIUM_K, 15e3, Some(CO2)),
         (HCL | SULFURIC, HEMATITE | MAGNETITE | WUSTITE) => dissolve(w, i, j, s, 0.3 * s * dt, 3.0, 33_000.0, 0, 30e3, None),
+        // Malachite fizzes (Cu₂CO₃(OH)₂, two coppers a formula); copper
+        // oxide goes quietly; calamine (ZnCO₃) fizzes.
+        (HCL | SULFURIC, MALACHITE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 36_000.0, 1, 30e3, Some(CO2)),
+        (HCL | SULFURIC, COPPER_OXIDE) => dissolve(w, i, j, s, 0.6 * s * dt, 2.0, 79_000.0, 1, 60e3, None),
+        (HCL | SULFURIC, CALAMINE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 35_000.0, zinc(), 20e3, Some(CO2)),
         (HCL | SULFURIC, QUICKLIME) => dissolve(w, i, j, s, 3.0 * s * dt, 2.0, 59_600.0, CALCIUM_K, 190e3, None),
         (HCL | SULFURIC, HYDROXIDE) => {
             let k = metal_of(w.aux[j]);
@@ -189,6 +194,10 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
         }
         _ => false,
     }
+}
+
+fn zinc() -> usize {
+    METALS.iter().position(|m| m.symbol == "Zn").unwrap_or(0)
 }
 
 /// Calcium's index in METALS.

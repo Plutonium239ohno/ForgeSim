@@ -135,7 +135,7 @@ pub fn step(w: &mut World, dh: f32) {
     let _ = n;
     w.each_awake(|w, i| {
         let m = w.mat[i];
-        if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) {
+        if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) && !(m == SAND && w.t[i] > 1420.0) {
             return;
         }
         let (x, y) = (i % w.w, i / w.w);
@@ -201,6 +201,7 @@ pub fn step(w: &mut World, dh: f32) {
             }
             // ---- Dissolving, solutions evening out, crystals ----
             ANODE | CATHODE => crate::electro::electrode(w, i, dh),
+            _ if crate::ore::reacts(m) && crate::ore::react(w, i, dh) => {}
             CHLORINE | HCL_GAS | NH4CL => crate::electro::gas(w, i, dh),
             _ if crate::acid::reacts(m) && crate::acid::react(w, i, dh) => {}
             _ if crate::solution::is_solution(m) || crate::solution::is_crystal(m) => crate::solution::step(w, i, dh),
