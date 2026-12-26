@@ -287,3 +287,49 @@ fn the_jet_engine_runs() {
     assert!(fast > 1.5, "a jet out of the nozzle: {fast:.2} m/s");
     assert!(hot > 393.0, "and hot: {:.0} °C", hot - 273.15);
 }
+
+#[test]
+fn hot_brass_boils_its_zinc_away() {
+    // Brass held above zinc's boiling point (907 °C) but below copper's:
+    // the zinc boils out of it (as zinc vapour, which condenses back to
+    // zinc where it cools) and copper is left.
+    use forge_sim::alloy;
+    let mut w = world(60, 60, |s| {
+        s.atmosphere = Atmosphere::Argon;
+        s.radiation = false;
+    });
+    for x in 0..60 {
+        for y in 55..60 {
+            let i = w.idx(x, y);
+            w.set_aux(i, HEATER, 1700.0, 1700);
+        }
+    }
+    let brass = alloy::PRESETS.iter().position(|p| p.0 == "Brass").unwrap();
+    let id = w.alloys.id(alloy::preset(brass));
+    for y in 45..55 {
+        for x in 10..50 {
+            let i = w.idx(x, y);
+            w.set_aux(i, MOLTEN_ALLOY, 1700.0, id);
+        }
+    }
+    let zn = 7;
+    let share = |w: &World| {
+        let (mut z, mut n) = (0.0f32, 0.0f32);
+        for i in 0..w.mat.len() {
+            if w.mat[i] == MOLTEN_ALLOY || w.mat[i] == ALLOY {
+                z += w.alloys.get(w.aux[i]).comp[zn] as f32 / alloy::UNITS as f32;
+                n += 1.0;
+            } else if w.mat[i] == metal_molten(1) || w.mat[i] == metal_solid(1) {
+                n += 1.0;
+            }
+        }
+        z / n.max(1.0)
+    };
+    assert!((share(&w) - 0.3).abs() < 0.01);
+    run(&mut w, 900);
+    let zinc = (0..w.mat.len()).filter(|&i| [metal_vapour(zn), metal_molten(zn), metal_solid(zn)].contains(&w.mat[i])).count();
+    let copper = (0..w.mat.len()).filter(|&i| w.mat[i] == metal_molten(1) || w.mat[i] == metal_solid(1)).count();
+    assert!(zinc > 20, "zinc boiled off: {zinc} cells");
+    assert!(copper > 20, "copper left: {copper} cells");
+    assert!(share(&w) < 0.2, "the melt has less zinc: {:.2}", share(&w));
+}

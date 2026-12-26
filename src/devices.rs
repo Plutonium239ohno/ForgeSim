@@ -308,12 +308,12 @@ pub fn adjust(w: &mut World, i: usize, up: bool, fine: bool) -> Option<Setting> 
     let v = (w.aux[i] & VALUE) as f32;
     let s = if up { 1.0 } else { -1.0 };
     let (lo, hi) = match m {
-        HEATER => (300.0, 6000.0),
+        HEATER => (300.0, crate::world::T_MAX),
         COOLER => (4.0, 290.0),
         CLOCK => (6.0, 30000.0),
         PORT => (0.0, 3.0),
         PRESSURE_SENSOR | FLOW_SENSOR => (1.0, 30000.0),
-        _ => (4.0, 6000.0),
+        _ => (4.0, crate::world::T_MAX),
     };
     let step = match m {
         PRESSURE_SENSOR | FLOW_SENSOR | CLOCK => (v * if fine { 0.01 } else { 0.1 }).max(1.0),

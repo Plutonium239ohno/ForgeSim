@@ -152,6 +152,9 @@ and liquid propane boils and burns on the right.
   at 70 °C, and galinstan and NaK stay liquid below freezing. They're in
   the palette too (Alloys, solid or molten), and picking one up from the
   world takes its exact make-up, so a mix of your own paints as well.
+  Heated past one of its metals' boiling points, an alloy boils that metal
+  off (zinc out of brass) and is left richer in the rest. The heat brush
+  and heaters go to 8000 K, so even tungsten boils.
 - Liquids flow as a (much simplified) FLIP fluid: each liquid cell carries
   a velocity, and every step a pressure is solved that keeps the liquid
   from being squeezed. So a dam break surges across the floor, a tank

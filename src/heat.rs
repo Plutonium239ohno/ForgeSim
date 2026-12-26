@@ -369,6 +369,13 @@ pub fn phases(w: &mut World) {
                 let sublimes = x.kind != Kind::Liquid && mat::get(up.to).kind == Kind::Gas;
                 if w.latent[i] >= up.latent * mass && !(sublimes && !touches_open(w, i)) {
                     let extra = w.latent[i] - up.latent * mass;
+                    if m == mat::MOLTEN_ALLOY {
+                        // One of its metals boils out (see `chem::boil_out`).
+                        w.latent[i] = 0.0;
+                        crate::chem::boil_out(w, i);
+                        w.t[i] = up.t + extra / w.cap(i);
+                        return;
+                    }
                     w.mat[i] = up.to;
                     w.latent[i] = 0.0;
                     crate::chem::changed(w, i, m);

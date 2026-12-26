@@ -1152,7 +1152,7 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         let ft = move |v: f32| if celsius { format!("{:.0} °C", v - 273.15) } else { format!("{v:.0} K") };
         match app.material {
             mat::HEATER => {
-                c.slider("Holds", &mut app.heater_t, 300.0, 3500.0, false, ft);
+                c.slider("Holds", &mut app.heater_t, 300.0, forge_sim::world::T_MAX, false, ft);
             }
             mat::DETECTOR | mat::AIR_THERMOMETER => {
                 c.slider("On above", &mut app.sensor_t, 250.0, 3000.0, false, ft);

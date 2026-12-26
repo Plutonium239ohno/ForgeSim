@@ -302,6 +302,10 @@ impl Activity {
     }
 }
 
+/// The hottest the heat brush and heaters go (K): over tungsten's
+/// boiling point (5828 K), so every metal can be boiled.
+pub const T_MAX: f32 = 8000.0;
+
 
 pub struct World {
     pub w: usize,
@@ -1151,7 +1155,10 @@ impl World {
             }
             mat::MOLTEN_ALLOY => {
                 let a = self.alloys.get(self.aux[i]);
-                (None, Some(Transition { t: a.melt, to: mat::ALLOY, latent: a.latent }))
+                // Its metal that boils first boils out of it (zinc out of
+                // brass), taking its share's latent heat.
+                let up = self.alloy_boils(i).map(|(k, t, f)| Transition { t, to: mat::metal_vapour(k), latent: mat::METAL_BOIL[k].1 * f });
+                (up, Some(Transition { t: a.melt, to: mat::ALLOY, latent: a.latent }))
             }
             mat::OIL_VAPOUR => {
                 let g = (self.aux[i] as usize).min(2);
@@ -1197,6 +1204,20 @@ impl World {
             }
             _ => (x.up, x.down),
         }
+    }
+
+    /// Molten alloy at i: the metal in it that boils first (at the
+    /// pressure here), where, and its share by mass.
+    pub fn alloy_boils(&self, i: usize) -> Option<(usize, f32, f32)> {
+        let p = self.pressure_at(i);
+        let comp = &self.alloys.get(self.aux[i]).comp;
+        (0..mat::NMETALS)
+            .filter(|&k| comp[k] > 0)
+            .map(|k| {
+                let (t0, lv, molar) = mat::METAL_BOIL[k];
+                (k, mat::boils_at(t0, lv, molar, p), comp[k] as f32 / crate::alloy::UNITS as f32)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// The pressure (atm) at cell i: its gas's, if it holds gas (a vapour's
@@ -1599,11 +1620,11 @@ impl World {
             if self.mat[i] == EMPTY {
                 if gas {
                     self.mark(i);
-                    self.set_gt(i, (self.gt[i] + dk).clamp(1.0, 6000.0));
+                    self.set_gt(i, (self.gt[i] + dk).clamp(1.0, T_MAX));
                 }
             } else if mat::get(self.mat[i]).device.is_none() {
                 self.mark(i);
-                self.t[i] = (self.t[i] + dk).clamp(1.0, 6000.0);
+                self.t[i] = (self.t[i] + dk).clamp(1.0, T_MAX);
             }
         }
     }

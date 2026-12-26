@@ -49,6 +49,30 @@ fn fractions(w: &World, i: usize) -> [f32; NMETALS] {
     f
 }
 
+/// Molten alloy at i has the heat to boil out its metal that boils first
+/// (its share, k, of the cell): as many cells as that share become the
+/// metal's vapour, and the rest are left without it (on average: this
+/// cell, at random, goes one way or the other).
+pub fn boil_out(w: &mut World, i: usize) {
+    let Some((k, _, share)) = w.alloy_boils(i) else { return };
+    w.mark(i);
+    if w.rng.chance(share) {
+        w.mat[i] = metal_vapour(k);
+        w.aux[i] = 0;
+        return;
+    }
+    let mut f = fractions(w, i);
+    f[k] = 0.0;
+    let comp = alloy::quantize(&f, w.rng.f32());
+    match alloy::pure(&comp) {
+        Some(k) => {
+            w.mat[i] = metal_molten(k);
+            w.aux[i] = 0;
+        }
+        None => w.aux[i] = w.alloys.id(comp),
+    }
+}
+
 fn same_metal(w: &World, a: usize, b: usize) -> bool {
     w.mat[a] == w.mat[b] && (!mat::is_alloy(w.mat[a]) || w.aux[a] == w.aux[b])
 }
