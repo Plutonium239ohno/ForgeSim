@@ -90,6 +90,41 @@ magnalium. A pump draws the molten alloy off into a mould.
 | ![Layer 1 shown: the crucible inside the furnace, with molten magnalium, over the coke on the world layer](docs/smelter-layer.png) | ![The chimney's gas: 855 °C and no oxygen left](docs/smelter-chimney.png) |
 | **Parts layers.** The crucible sits on its own layer (L shows it), inside the burning coke on the world layer, and the heat passes between them. | **The chimney's gas** is 855 °C, with all its oxygen burned. |
 
+### Liquids that flow
+
+| | |
+|---|---|
+| ![Water pouring into a bowl, filling it, then sloshing back level after holes are cut into it](docs/water-bowl.gif) | ![Water poured into one arm of a U-tube runs round the bend and ends level in both arms](docs/u-tube.gif) |
+| **Water** pours into a bowl and fills it; cut holes in it and it slops back level. | **A U-tube**: water poured into one arm runs round and stands level in both. |
+
+![The new liquids in flasks: acetone, glycerol, honey, bromine, vegetable oil and motor oil](docs/flasks.png)
+
+**The new liquids**, left to right: acetone, glycerol, honey, bromine, vegetable
+oil and motor oil. Each has its own viscosity, which falls as it warms.
+
+| | | |
+|---|---|---|
+| ![A thick, dark liquid poured from a spawner, piling into a heap](docs/tar-pour.png) | ![A thin liquid poured from a spawner, splashing and running flat](docs/acetone-pour.png) | ![The heap of tar beside the thin sheet of acetone](docs/tar-acetone.png) |
+| **Tar** piles up as it pours... | **...acetone** splashes and runs flat... | **...side by side.** |
+
+### Metallurgy
+
+![All 36 named alloys from the Alloys list, as discs in rows of nine](docs/alloys.png)
+
+**Every named alloy**, in the order of the Alloys list: from galinstan and
+solder through bronze, brass and the golds to stainless steel, Inconel and
+tungsten heavy alloy.
+
+| | | | |
+|---|---|---|---|
+| ![A block of solid brass, 70 % copper and 30 % zinc, in a heated crucible at 486 °C](docs/brass-1.png) | ![The brass molten at 823 °C](docs/brass-2.png) | ![Zinc vapour at 905 °C rising off the melt](docs/brass-3.png) | ![Molten copper left in the crucible as the zinc fumes away](docs/brass-4.png) |
+| **Brass** in a heated crucible... | **...melts...** | **...and its zinc boils off...** | **...leaving copper.** |
+
+| | |
+|---|---|
+| ![A solid block of galinstan at −29 °C resting on an 85 °C water bath](docs/galinstan-cold.png) | ![The galinstan melting into the hot water, its drops sinking](docs/galinstan-melting.png) |
+| **Galinstan** frozen at −29 °C, on a hot bath... | **...melts at once** (it's liquid above −19 °C) and sinks through the water. |
+
 ### An engine
 
 A single-cylinder engine: fuel is pumped into the cylinder and lit,
