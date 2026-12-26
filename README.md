@@ -203,6 +203,16 @@ and liquid propane boils and burns on the right.
   when well above it.
 - Lithium, sodium, potassium and calcium react with water, fizzing out
   hydrogen and heat (potassium hardest).
+- **Acids and bases**: hydrochloric and sulfuric acid and lye, painted at
+  any strength. Acid eats metals above hydrogen (zinc, iron, magnesium...
+  not copper, silver or gold), fizzing hydrogen and leaving the metal's salt
+  in solution, and gets hot doing it; lye eats aluminium and zinc. Acid and
+  lye neutralise into hot salt water. Lye drops a metal's hydroxide out of
+  its salt (copper's blue, iron's rust brown), and an iron nail in copper
+  sulfate comes out coppered. Acid fizzes carbon dioxide off limestone;
+  strong sulfuric acid chars sugar and wood black, and gets hot diluted.
+- **Lime**: limestone above ~830 °C gives off carbon dioxide and turns to
+  quicklime, which slakes with water, hot enough to boil it.
 - **Solutions**: salt, sugar and copper sulfate dissolve in water, up to
   what it holds at its temperature (sugar and copper sulfate far more hot).
   Brine is heavy and sinks under fresh water, and freezes colder; strong

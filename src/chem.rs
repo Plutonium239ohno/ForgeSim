@@ -135,7 +135,7 @@ pub fn step(w: &mut World, dh: f32) {
     let _ = n;
     w.each_awake(|w, i| {
         let m = w.mat[i];
-        if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY {
+        if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) {
             return;
         }
         let (x, y) = (i % w.w, i / w.w);
@@ -200,6 +200,7 @@ pub fn step(w: &mut World, dh: f32) {
                 vapour_mixes_in(w, x, y);
             }
             // ---- Dissolving, solutions evening out, crystals ----
+            _ if crate::acid::reacts(m) && crate::acid::react(w, i, dh) => {}
             _ if crate::solution::is_solution(m) || crate::solution::is_crystal(m) => crate::solution::step(w, i, dh),
             // ---- Alkali metals + water → hydroxide + hydrogen + heat ----
             // (Lithium fizzes, sodium skates and hisses, potassium bursts

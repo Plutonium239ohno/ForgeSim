@@ -389,6 +389,16 @@ pub const SUGAR_WATER: Mat = ACETONE + 12;
 /// extra), as crystals and dissolved.
 pub const METAL_SALT: Mat = ACETONE + 13;
 pub const METAL_SALT_SOL: Mat = ACETONE + 14;
+/// Acids and bases (see `acid`): solutions too, their strength in the
+/// cell's extra.
+pub const HCL: Mat = ACETONE + 15;
+pub const SULFURIC: Mat = ACETONE + 16;
+pub const LYE: Mat = ACETONE + 17;
+/// A metal's hydroxide (the metal in the cell's extra): what lye drops out
+/// of a metal's salt solution; calcium's is slaked lime.
+pub const HYDROXIDE: Mat = ACETONE + 18;
+pub const LIMESTONE: Mat = ACETONE + 19;
+pub const QUICKLIME: Mat = ACETONE + 20;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -1278,6 +1288,14 @@ fn build() -> Vec<Material> {
     v.push(Material { name: "Copper sulfate", kind: K::Powder, group: G::Solids, color: [40, 110, 225], rho: 2280.0, weight: 1300.0, cp: 1000.0, k: 0.3, eps: 0.9, desc: "blue crystals: dissolve into a blue solution; boiled dry, it leaves them again", ..BASE });
     v.push(watery("Copper sulfate solution", [40, 120, 235], "copper sulfate dissolved in water: deep blue; iron in it comes out coated in copper"));
     assert_eq!(v.len() - 1, METAL_SALT_SOL as usize);
+    // ---- Acids and bases (see `acid`) ----
+    v.push(Material { weight: 1180.0, ..watery("Hydrochloric acid", [190, 212, 150], "hydrogen chloride in water (painted at 37 %, the strongest sold): eats most metals, fizzing hydrogen (not copper, silver, gold or platinum); fizzes carbon dioxide off limestone; with lye, neutralises into salt water") });
+    v.push(Material { weight: 1840.0, ..watery("Sulfuric acid", [214, 204, 160], "oily and heavy (painted at 98 %): eats metals like hydrochloric acid; strong, it chars sugar and wood to carbon, and gets very hot mixed with water") });
+    v.push(Material { weight: 1520.0, ..watery("Lye", [205, 212, 235], "sodium hydroxide in water (painted at 50 %): with an acid, neutralises into salt water, hot; drops a metal's hydroxide out of its salt's solution; eats aluminium and zinc, fizzing hydrogen") });
+    v.push(Material { name: "Copper hydroxide", kind: K::Powder, group: G::Hidden, color: [90, 150, 230], rho: 3370.0, weight: 1200.0, cp: 900.0, k: 0.3, eps: 0.9, desc: "what lye drops out of a metal's salt: copper's is blue, iron's rust brown, nickel's green; calcium's (slaked lime) white. Acid dissolves it again", ..BASE });
+    v.push(Material { name: "Limestone", color: [208, 202, 182], rho: 2700.0, weight: 2700.0, cp: 880.0, k: 1.3, desc: "calcium carbonate: fizzes carbon dioxide in acid; above ~830 °C it gives off carbon dioxide and turns to quicklime; melted with ore, a flux", ..BASE });
+    v.push(Material { name: "Quicklime", kind: K::Powder, group: G::Solids, color: [240, 238, 228], rho: 3340.0, weight: 1100.0, cp: 750.0, k: 0.3, eps: 0.9, up: tr(2886.0, LAVA, 900e3), desc: "calcium oxide, burnt limestone: with water it slakes, getting hot enough to boil it", ..BASE });
+    assert_eq!(v.len() - 1, QUICKLIME as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);

@@ -16,14 +16,30 @@
 //! - Strong solutions are denser (brine sinks under fresh water), freeze
 //!   colder and boil hotter; syrup is thick.
 
-use crate::mat::{self, Mat, Transition, ICE, METAL_SALT, METAL_SALT_SOL, METALS, NACL, NMETALS, STEAM, SUGAR, SUGAR_WATER, SALT_WATER, WATER};
+use crate::mat::{self, Mat, Transition, HCL, ICE, LYE, METAL_SALT, METAL_SALT_SOL, METALS, NACL, NMETALS, STEAM, SUGAR, SUGAR_WATER, SALT_WATER, SULFURIC, WATER};
 use crate::world::World;
 
 const AMOUNT: u16 = 0x3ff;
 const SCALE: f32 = 1000.0;
 
 pub fn is_solution(m: Mat) -> bool {
-    matches!(m, SALT_WATER | SUGAR_WATER | METAL_SALT_SOL)
+    matches!(m, SALT_WATER | SUGAR_WATER | METAL_SALT_SOL | HCL | SULFURIC | LYE)
+}
+
+/// Acids and lye: solutions that never crystallise here (their amount is
+/// of the strongest, "concentrated").
+pub fn is_acid_or_base(m: Mat) -> bool {
+    matches!(m, HCL | SULFURIC | LYE)
+}
+
+/// Weight percent of the concentrated: 37 % hydrochloric, 98 % sulfuric,
+/// 50 % lye.
+fn concentrated(m: Mat) -> f32 {
+    match m {
+        HCL => 37.0,
+        SULFURIC => 98.0,
+        _ => 50.0,
+    }
 }
 
 pub fn is_crystal(m: Mat) -> bool {
@@ -51,6 +67,7 @@ pub fn crystal_of(solution: Mat) -> Mat {
 /// boiling).
 fn most(m: Mat) -> f32 {
     match m {
+        HCL | SULFURIC | LYE => 1.0,
         SALT_WATER => 0.19,
         SUGAR_WATER => 1.0,
         _ => 0.9,
@@ -61,6 +78,7 @@ fn most(m: Mat) -> f32 {
 pub fn saturated(m: Mat, t: f32) -> f32 {
     let hot = ((t - 293.0) / 80.0).clamp(0.0, 1.0);
     match m {
+        HCL | SULFURIC | LYE => 1.0,
         // Salt: much the same hot or cold.
         SALT_WATER => 0.17 + 0.02 * hot,
         // Sugar: twice its weight cold, nearly five times hot.
@@ -75,7 +93,7 @@ pub fn amount(m: Mat, aux: u16) -> f32 {
     (aux & AMOUNT).min(SCALE as u16) as f32 / SCALE * most(m)
 }
 
-fn with_amount(m: Mat, aux: u16, a: f32) -> u16 {
+pub fn with_amount(m: Mat, aux: u16, a: f32) -> u16 {
     (aux & !AMOUNT) | ((a / most(m)).clamp(0.0, 1.0) * SCALE).round() as u16
 }
 
@@ -124,6 +142,7 @@ fn salt_color(k: usize) -> [u8; 3] {
 pub fn color(m: Mat, aux: u16) -> [u8; 3] {
     let base = mat::get(WATER).color;
     let (tint, full) = match m {
+        HCL | SULFURIC | LYE => (mat::get(m).color, 1.0),
         SALT_WATER => ([95, 125, 190], 0.17),
         SUGAR_WATER => ([205, 165, 85], 0.9),
         _ => (salt_color(metal_of(aux)), 0.12),
@@ -140,6 +159,9 @@ pub fn crystal_color(aux: u16) -> [u8; 3] {
 /// Density (kg/m³) of a solution cell.
 pub fn weight(m: Mat, aux: u16) -> f32 {
     let per = match m {
+        HCL => 180.0,
+        SULFURIC => 840.0,
+        LYE => 520.0,
         SALT_WATER => 1200.0,
         SUGAR_WATER => 450.0,
         _ => 1100.0,
@@ -149,7 +171,20 @@ pub fn weight(m: Mat, aux: u16) -> f32 {
 
 /// Viscosity multiplier (syrup: hundreds of times water's when strong).
 pub fn thickness(m: Mat, aux: u16) -> f32 {
-    if m == SUGAR_WATER { (6.5 * amount(m, aux)).exp() } else { 1.0 }
+    let k = match m {
+        SUGAR_WATER => 6.5,
+        // Strong sulfuric acid is oily (~25 times water), strong lye
+        // thicker still (~80).
+        SULFURIC => 3.2,
+        LYE => 4.4,
+        _ => 0.0,
+    };
+    (k * amount(m, aux)).exp()
+}
+
+/// The Strength slider's reading: of saturated, or an acid's percent.
+pub fn strength_label(m: Mat, v: f32) -> String {
+    if is_acid_or_base(m) { format!("{:.0} %", v * concentrated(m)) } else { format!("{:.0} % saturated", v * 100.0) }
 }
 
 pub fn metal_salt_name(aux: u16) -> String {
@@ -159,6 +194,9 @@ pub fn metal_salt_name(aux: u16) -> String {
 
 /// Name of a solution cell ("Salt water, 40 % saturated").
 pub fn name(m: Mat, aux: u16, t: f32) -> String {
+    if is_acid_or_base(m) {
+        return format!("{}, {:.0} %", mat::get(m).name, amount(m, aux) * concentrated(m));
+    }
     let what = match m {
         SALT_WATER => "Salt water".to_string(),
         SUGAR_WATER if amount(m, aux) > 0.4 => "Syrup".to_string(),
@@ -174,6 +212,10 @@ pub fn name(m: Mat, aux: u16, t: f32) -> String {
 pub fn transitions(m: Mat, aux: u16, p: f32) -> (Option<Transition>, Option<Transition>) {
     let a = amount(m, aux);
     let (up_k, down_k) = match m {
+        HCL => (10.0, 30.0),
+        // (98 % sulfuric acid boils at 337 °C.)
+        SULFURIC => (240.0, 20.0),
+        LYE => (45.0, 15.0),
         SALT_WATER => (50.0, 125.0),
         SUGAR_WATER => (10.0, 15.0),
         _ => (12.0, 20.0),
@@ -189,7 +231,7 @@ fn room(w: &World, j: usize) -> f32 {
     (saturated(w.mat[j], w.t[j]) - amount(w.mat[j], w.aux[j])).max(0.0)
 }
 
-fn set_amount(w: &mut World, j: usize, a: f32) {
+pub fn set_amount(w: &mut World, j: usize, a: f32) {
     let m = w.mat[j];
     if a < 0.5 / SCALE * most(m) {
         w.mat[j] = WATER;
@@ -202,7 +244,7 @@ fn set_amount(w: &mut World, j: usize, a: f32) {
 
 /// Water or a solution of the same thing (the same metal's) at j, as a
 /// solution of m: water is turned into one, holding nothing yet.
-fn same_or_water(w: &mut World, j: usize, m: Mat, aux: u16) -> bool {
+pub fn same_or_water(w: &mut World, j: usize, m: Mat, aux: u16) -> bool {
     if w.mat[j] == WATER {
         w.mat[j] = m;
         w.aux[j] = aux & !AMOUNT;
@@ -252,7 +294,7 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
     let a = amount(m, w.aux[i]);
     // ---- Too strong for its temperature: crystals come out ----
     let sat = saturated(m, w.t[i]);
-    if a > sat * 1.02 {
+    if a > sat * 1.02 && !is_acid_or_base(m) {
         w.mark(i);
         if w.rng.chance((0.5 * dh).min(1.0)) {
             // (As many cells as the excess, on average, become crystals;
@@ -285,6 +327,15 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
     }
     w.aux[i] = (w.aux[i] & !AMOUNT) | (ui - d) as u16;
     w.aux[j] = (w.aux[j] & !AMOUNT) | (uj + d) as u16;
+    // Strong sulfuric acid diluted gets hot (~800 MJ a m³ of it, the
+    // stronger it is the more), shared by the two.
+    if m == SULFURIC {
+        let (hi, lo) = (ui.max(uj) as f32 / SCALE, ui.min(uj) as f32 / SCALE);
+        let q = 800e6 * mat::VOL * ((hi * hi - (hi - d.abs() as f32 / SCALE).powi(2)) - ((lo + d.abs() as f32 / SCALE).powi(2) - lo * lo)).max(0.0);
+        let c = w.cap(i) + w.cap(j);
+        w.t[i] += q / c;
+        w.t[j] += q / c;
+    }
     for c in [i, j] {
         if w.aux[c] & AMOUNT == 0 {
             w.mat[c] = WATER;
@@ -326,7 +377,7 @@ pub fn dried(w: &mut World, i: usize, from: Mat) {
         set_amount(w, j, b + give);
         left -= give;
     }
-    if left > 0.0 && w.rng.chance(left.min(1.0)) {
+    if left > 0.0 && !is_acid_or_base(from) && w.rng.chance(left.min(1.0)) {
         w.mat[i] = crystal_of(from);
         w.aux[i] = if from == METAL_SALT_SOL { aux & !AMOUNT } else { 0 };
         w.fuel[i] = 1.0;

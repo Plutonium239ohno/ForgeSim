@@ -1191,7 +1191,8 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         }
     }
     if g == Group::Liquids && forge_sim::solution::is_solution(app.material) {
-        c.slider("Strength", &mut app.strength, 0.05, 1.0, false, |v| format!("{:.0} % saturated", v * 100.0));
+        let m = app.material;
+        c.slider("Strength", &mut app.strength, 0.05, 1.0, false, move |v| forge_sim::solution::strength_label(m, v));
     }
     if g == Group::Filters {
         let celsius = app.celsius;

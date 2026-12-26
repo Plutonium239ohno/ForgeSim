@@ -1133,6 +1133,7 @@ impl World {
             mat::ALLOY => self.alloys.get(self.aux[i]).color,
             mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).color.map(|c| (c as f32 * 0.7) as u8),
             mat::METAL_SALT => crate::solution::crystal_color(self.aux[i]),
+            mat::HYDROXIDE => crate::acid::hydroxide_color(self.aux[i]),
             m if crate::solution::is_solution(m) => crate::solution::color(m, self.aux[i]),
             _ => mat::get(m).color,
         }
@@ -1146,6 +1147,7 @@ impl World {
             mat::MOLTEN_ALLOY => format!("Molten {}", self.alloys.get(self.aux[i]).name.to_lowercase()),
             mat::OIL_VAPOUR => ["Gasoline vapour", "Kerosene vapour", "Diesel vapour"][(self.aux[i] as usize).min(2)].to_string(),
             mat::METAL_SALT => crate::solution::metal_salt_name(self.aux[i]),
+            mat::HYDROXIDE => crate::acid::hydroxide_name(self.aux[i]),
             m if crate::solution::is_solution(m) => crate::solution::name(m, self.aux[i], self.t[i]),
             _ => mat::get(m).name.to_string(),
         }
