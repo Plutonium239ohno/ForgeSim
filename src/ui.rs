@@ -101,6 +101,8 @@ pub struct App {
     pub flow_set: f32,
     /// A clock's period (s).
     pub clock_s: f32,
+    /// How strong a painted solution is (of saturated, at room temperature).
+    pub strength: f32,
     /// The layer a painted port sends to (0: the world).
     pub port_to: f32,
     pub cooler_t: f32,
@@ -168,6 +170,7 @@ impl App {
             press_set: 1.5,
             flow_set: 20.0,
             clock_s: 1.0,
+            strength: 1.0,
             port_to: 1.0,
             cooler_t: 253.15,
             dir: 0,
@@ -257,6 +260,7 @@ impl App {
             // In steps (60 a second).
             mat::CLOCK => (self.clock_s * 60.0).round().clamp(2.0, 30000.0) as u16,
             mat::PORT => self.port_to.round().clamp(0.0, 3.0) as u16,
+            m if forge_sim::solution::is_solution(m) => forge_sim::solution::painted(m, self.strength),
             _ => 0,
         }
     }
@@ -838,6 +842,7 @@ fn options_h(app: &App, g: Group) -> f32 {
     match g {
         Group::Metals => 70.0,
         Group::Solids | Group::Alloys => 26.0,
+        Group::Liquids if forge_sim::solution::is_solution(app.material) => 38.0,
         Group::Filters => match app.material {
             mat::HOT_FILTER | mat::COLD_FILTER => 38.0,
             mat::CHECK_VALVE => 34.0,
@@ -1184,6 +1189,9 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
             mat::SPAWNER => c.text("copies what touches it first", c.x, c.y + 2.0, FS_S, col::FAINT),
             _ => {}
         }
+    }
+    if g == Group::Liquids && forge_sim::solution::is_solution(app.material) {
+        c.slider("Strength", &mut app.strength, 0.05, 1.0, false, |v| format!("{:.0} % saturated", v * 100.0));
     }
     if g == Group::Filters {
         let celsius = app.celsius;

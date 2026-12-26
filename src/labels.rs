@@ -105,6 +105,10 @@ pub(super) fn fmt_setting(app: &App, s: forge_sim::devices::Setting) -> String {
 pub(super) fn take_setting(app: &mut App, w: &World, i: usize) {
     use forge_sim::devices::{setting, Setting};
     let m = w.mat[i];
+    // A solution: its strength (of saturated, at room temperature).
+    if forge_sim::solution::is_solution(m) {
+        app.strength = (forge_sim::solution::amount(m, w.aux[i]) / forge_sim::solution::saturated(m, 293.0)).clamp(0.05, 1.0);
+    }
     // An alloy: exactly its make-up (a mix of your own too).
     if matches!(m, mat::ALLOY | mat::MOLTEN_ALLOY) {
         app.alloy = forge_sim::alloy::make(w.alloys.get(w.aux[i]).comp);

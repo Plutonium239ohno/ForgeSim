@@ -378,6 +378,17 @@ pub const VEGETABLE_OIL: Mat = ACETONE + 4;
 pub const MOTOR_OIL: Mat = ACETONE + 5;
 pub const BROMINE: Mat = ACETONE + 6;
 pub const BROMINE_VAPOUR: Mat = ACETONE + 7;
+/// Solutions and salts (see `solution`). Table salt (NaCl: SALT is solar
+/// salt, the nitrates).
+pub const NACL: Mat = ACETONE + 8;
+pub const MOLTEN_NACL: Mat = ACETONE + 9;
+pub const SALT_WATER: Mat = ACETONE + 10;
+pub const SUGAR: Mat = ACETONE + 11;
+pub const SUGAR_WATER: Mat = ACETONE + 12;
+/// A metal's salt (copper sulfate when painted; the metal in the cell's
+/// extra), as crystals and dissolved.
+pub const METAL_SALT: Mat = ACETONE + 13;
+pub const METAL_SALT_SOL: Mat = ACETONE + 14;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -1101,8 +1112,8 @@ fn build() -> Vec<Material> {
     v.push(cold("Liquid argon", [210, 195, 240], 1395.0, 1395.0, 1100.0, 0.12, tr(87.3, ARGON, 161e3), 0.040, "boils at −186 °C"));
     v.push(Material { rho: 682.0, k: 0.025, molar: 0.017, down: tr(239.8, LIQUID_AMMONIA, 1371e3), ..gas("Ammonia", [215, 225, 240], 0.73, 2100.0, "lighter than air; condenses at −33 °C, or at room temperature under ~9 atm: a refrigerant with a huge latent heat") });
     v.push(cold("Liquid ammonia", [225, 232, 245], 682.0, 682.0, 4700.0, 0.5, tr(239.8, AMMONIA, 1371e3), 0.017, "boils at −33 °C in the open, soaking up a lot of heat; under ~9 atm it stays liquid at room temperature"));
-    v.push(Material { name: "Salt", kind: K::Powder, group: G::Solids, color: [236, 232, 226], rho: 1900.0, weight: 1300.0, cp: 1400.0, k: 0.6, eps: 0.9, up: tr(496.0, MOLTEN_SALT, 161e3), desc: "solar salt (sodium and potassium nitrates): melts at 223 °C into a liquid that stores heat", ..BASE });
-    v.push(Material { name: "Molten salt", kind: K::Liquid, group: G::Liquids, color: [230, 190, 140], rho: 1900.0, weight: 1800.0, cp: 1500.0, k: 0.5, eps: 0.8, down: tr(496.0, SALT, 161e3), flow: Flow::Visc { mu: 3.0, tref: 573.0, b: 2500.0 }, desc: "liquid from 223 °C to well past 500 °C: stores and carries heat (solar plants)", ..BASE });
+    v.push(Material { name: "Solar salt", kind: K::Powder, group: G::Solids, color: [236, 232, 226], rho: 1900.0, weight: 1300.0, cp: 1400.0, k: 0.6, eps: 0.9, up: tr(496.0, MOLTEN_SALT, 161e3), desc: "solar salt (sodium and potassium nitrates): melts at 223 °C into a liquid that stores heat", ..BASE });
+    v.push(Material { name: "Molten solar salt", kind: K::Liquid, group: G::Liquids, color: [230, 190, 140], rho: 1900.0, weight: 1800.0, cp: 1500.0, k: 0.5, eps: 0.8, down: tr(496.0, SALT, 161e3), flow: Flow::Visc { mu: 3.0, tref: 573.0, b: 2500.0 }, desc: "liquid from 223 °C to well past 500 °C: stores and carries heat (solar plants)", ..BASE });
     v.push(dev("Port", [120, 110, 190], Device::Port, 30.0, false, "what falls, flows or is pumped into it comes out at the same place on another layer (set when painted; scroll over it with the wire tool, W, to change which)"));
     assert_eq!(v.len() - 1, PORT as usize);
     // ---- The second block of metals ----
@@ -1241,6 +1252,32 @@ fn build() -> Vec<Material> {
         ..BASE
     });
     assert_eq!(v.len() - 1, BROMINE_VAPOUR as usize);
+    // ---- Solutions and salts (see `solution`) ----
+    let watery = |name: &'static str, color: [u8; 3], desc: &'static str| Material {
+        name,
+        kind: K::Liquid,
+        group: G::Liquids,
+        color,
+        rho: 1000.0,
+        weight: 1000.0,
+        cp: 4000.0,
+        k: 0.6,
+        eps: 0.95,
+        up: tr(373.15, STEAM, 2257e3),
+        down: tr(273.15, ICE, 334e3),
+        flow: Flow::Visc { mu: 1.0, tref: 293.0, b: 1800.0 },
+        molar: 0.018,
+        desc,
+        ..BASE
+    };
+    v.push(Material { name: "Salt", kind: K::Powder, group: G::Solids, color: [242, 242, 236], rho: 2160.0, weight: 1250.0, cp: 880.0, k: 0.4, eps: 0.9, up: tr(1074.0, MOLTEN_NACL, 482e3), desc: "table salt (sodium chloride): dissolves in water, about a third of its weight; melts at 801 °C", ..BASE });
+    v.push(Material { name: "Molten salt", kind: K::Liquid, group: G::Hidden, color: [255, 214, 170], rho: 2160.0, weight: 1550.0, cp: 1100.0, k: 0.8, eps: 0.8, down: tr(1074.0, NACL, 482e3), flow: Flow::Visc { mu: 1.0, tref: 1100.0, b: 2000.0 }, desc: "molten table salt: sets at 801 °C", ..BASE });
+    v.push(watery("Salt water", [52, 98, 190], "salt dissolved in water: denser (it sinks under fresh), freezes colder (down to −21 °C) and boils a little hotter; boiled dry, it leaves the salt"));
+    v.push(Material { name: "Sugar", kind: K::Powder, group: G::Solids, color: [246, 242, 232], rho: 1590.0, weight: 850.0, cp: 1250.0, k: 0.15, eps: 0.9, burn: burn_ash(620.0, 16.5e6, 1.1, 4e-6, 0.05, 0.03), chars: Some((460.0, COKE)), desc: "dissolves in water (twice its weight, and more hot) into syrup; heated past 190 °C it caramelises to char", ..BASE });
+    v.push(watery("Sugar water", [70, 104, 186], "sugar dissolved in water: strong, it's a thick, heavy syrup; boiled dry, it leaves the sugar"));
+    v.push(Material { name: "Copper sulfate", kind: K::Powder, group: G::Solids, color: [40, 110, 225], rho: 2280.0, weight: 1300.0, cp: 1000.0, k: 0.3, eps: 0.9, desc: "blue crystals: dissolve into a blue solution; boiled dry, it leaves them again", ..BASE });
+    v.push(watery("Copper sulfate solution", [40, 120, 235], "copper sulfate dissolved in water: deep blue; iron in it comes out coated in copper"));
+    assert_eq!(v.len() - 1, METAL_SALT_SOL as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);

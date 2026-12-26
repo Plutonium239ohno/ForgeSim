@@ -613,7 +613,9 @@ fn travel(w: &mut World, cells: &[Cell], tops: &mut Tops, dt: f32) {
                 f[2] *= 0.9;
                 f[3] *= 0.9;
             }
-            if c.ty[3] == WALL || c.ty[3] == LIVE && w.mat[c.nb[3] as usize] != w.mat[i] {
+            // (A different liquid under it, or the same with a different
+            // make-up: weaker brine under strong.)
+            if c.ty[3] == WALL || c.ty[3] == LIVE && (w.mat[c.nb[3] as usize] != w.mat[i] || w.aux[c.nb[3] as usize] != w.aux[i]) {
                 settle(w, i, &mut work);
             }
             continue;
@@ -959,9 +961,13 @@ fn settle(w: &mut World, i: usize, work: &mut usize) {
     let Some(b) = w.nb(x, y, dx, dy) else { return };
     let kb = mat::get(w.mat[b]).kind;
     if kb == Kind::Liquid {
-        if w.body[b] == 0 && w.weight(i) > w.weight(b) * 1.02 && w.rng.chance(0.5 * motion::fluidity(w, i)) {
-            w.swap_cells(i, b);
-            w.moved[b] = w.frame;
+        if w.body[b] == 0 && w.weight(i) > w.weight(b) * 1.02 {
+            // (Kept awake till it has sunk.)
+            w.mark(i);
+            if w.rng.chance(0.5 * motion::fluidity(w, i)) {
+                w.swap_cells(i, b);
+                w.moved[b] = w.frame;
+            }
         }
         return;
     }

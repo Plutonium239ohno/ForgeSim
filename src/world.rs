@@ -1121,6 +1121,7 @@ impl World {
         match m {
             mat::ALLOY => self.alloys.get(self.aux[i]).rho,
             mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).weight_l,
+            m if crate::solution::is_solution(m) => crate::solution::weight(m, self.aux[i]),
             _ => mat::get(m).weight,
         }
     }
@@ -1131,6 +1132,8 @@ impl World {
         match m {
             mat::ALLOY => self.alloys.get(self.aux[i]).color,
             mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).color.map(|c| (c as f32 * 0.7) as u8),
+            mat::METAL_SALT => crate::solution::crystal_color(self.aux[i]),
+            m if crate::solution::is_solution(m) => crate::solution::color(m, self.aux[i]),
             _ => mat::get(m).color,
         }
     }
@@ -1142,6 +1145,8 @@ impl World {
             mat::ALLOY => self.alloys.get(self.aux[i]).name.clone(),
             mat::MOLTEN_ALLOY => format!("Molten {}", self.alloys.get(self.aux[i]).name.to_lowercase()),
             mat::OIL_VAPOUR => ["Gasoline vapour", "Kerosene vapour", "Diesel vapour"][(self.aux[i] as usize).min(2)].to_string(),
+            mat::METAL_SALT => crate::solution::metal_salt_name(self.aux[i]),
+            m if crate::solution::is_solution(m) => crate::solution::name(m, self.aux[i], self.t[i]),
             _ => mat::get(m).name.to_string(),
         }
     }
@@ -1162,6 +1167,7 @@ impl World {
                 let up = self.alloy_boils(i).map(|(k, t, f)| Transition { t, to: mat::metal_vapour(k), latent: mat::METAL_BOIL[k].1 * f });
                 (up, Some(Transition { t: a.melt, to: mat::ALLOY, latent: a.latent }))
             }
+            m if crate::solution::is_solution(m) => crate::solution::transitions(m, self.aux[i], self.pressure_at(i)),
             mat::OIL_VAPOUR => {
                 let g = (self.aux[i] as usize).min(2);
                 let (t, to, molar) = [(400.0, mat::GASOLINE, 0.1), (500.0, mat::KEROSENE, 0.17), (600.0, mat::DIESEL, 0.2)][g];

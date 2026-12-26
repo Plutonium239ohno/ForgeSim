@@ -9,6 +9,11 @@ use crate::world::World;
 /// condensing (from `from`): set up its per-material extra.
 pub fn changed(w: &mut World, i: usize, from: Mat) {
     let to = w.mat[i];
+    // A solution boiled or frozen off: what was in it stays behind.
+    if crate::solution::is_solution(from) && !crate::solution::is_solution(to) {
+        crate::solution::dried(w, i, from);
+        return;
+    }
     if !(mat::is_alloy(from) && mat::is_alloy(to)) {
         w.aux[i] = 0;
     }
@@ -194,6 +199,8 @@ pub fn step(w: &mut World, dh: f32) {
                 }
                 vapour_mixes_in(w, x, y);
             }
+            // ---- Dissolving, solutions evening out, crystals ----
+            _ if crate::solution::is_solution(m) || crate::solution::is_crystal(m) => crate::solution::step(w, i, dh),
             // ---- Alkali metals + water → hydroxide + hydrogen + heat ----
             // (Lithium fizzes, sodium skates and hisses, potassium bursts
             // into flame, calcium bubbles slowly.)

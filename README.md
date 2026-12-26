@@ -203,6 +203,12 @@ and liquid propane boils and burns on the right.
   when well above it.
 - Lithium, sodium, potassium and calcium react with water, fizzing out
   hydrogen and heat (potassium hardest).
+- **Solutions**: salt, sugar and copper sulfate dissolve in water, up to
+  what it holds at its temperature (sugar and copper sulfate far more hot).
+  Brine is heavy and sinks under fresh water, and freezes colder; strong
+  sugar water is a thick syrup. Boil a solution dry and the crystals are
+  left; cool a hot strong one and crystals come out of it. (Solar salt, the
+  heat-storage nitrate, is now called that; plain "Salt" is table salt.)
 - Crude oil boils off as gasoline, kerosene and diesel and leaves tar.
   Heavy oil cracks into lighter oil, coke and gas (propane, methane,
   hydrogen). The vapour fills its vessel and is too rich to burn there.
