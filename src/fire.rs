@@ -281,6 +281,15 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
             _ => {}
         }
     }
+    // A fuel gas doesn't burn in air with too little oxygen left in it
+    // (the limiting oxygen concentration: some 5 % for hydrogen, 11 % for
+    // hydrocarbons): a vessel full of its own vapour is too rich to burn.
+    if gas {
+        let loc = if w.mat[i] == mat::HYDROGEN { 0.05 } else { 0.11 };
+        if !sources[..ns].iter().any(|&(j, _)| w.o2[j] >= loc) {
+            return false;
+        }
+    }
     let mut any_air = false;
     for &(j, flame) in &sources[..ns] {
         if w.o2[j] <= 0.005 {

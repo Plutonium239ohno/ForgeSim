@@ -470,7 +470,11 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
             }
             let mut p = if c > 0.0 { s / c } else { 1.0 };
             if !first && lite[w.mat[i] as usize].kind == Kind::Gas {
-                p *= crate::world::VAPOUR_GAS;
+                // Vapour just made from a liquid: VAPOUR_GAS times the
+                // pressure about it (near a vacuum, little), but no more
+                // than at one atmosphere (squeezed, it compounded: tar
+                // cracking in a pocket sealed under it went to 400 atm).
+                p = p.min(1.0) * crate::world::VAPOUR_GAS;
             }
             (i, p)
         })
@@ -479,6 +483,31 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
         w.pr[i] = p;
         let g = (p * amb / w.t_gas_or_vapour(i).max(1.0)).max(1e-4);
         w.gd[i] = g;
+    }
+    // Gas in the pores of a powder covered by a liquid (a bed under it,
+    // nothing open beside it) bubbles out through the liquid: no more than
+    // an atmosphere stays. (Kept, a coke bed under cracking tar took a
+    // share of the gas of every bubble of vapour that came past and went
+    // to 90 atm, and the gas step blew up.)
+    for i in 0..w.mat.len() {
+        if w.gd[i] <= 0.0 || w.pr[i] <= 1.05 || lite[w.mat[i] as usize].kind != Kind::Powder {
+            continue;
+        }
+        let (x, y) = (i % width, i / width);
+        let (mut wet, mut open) = (false, false);
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if let Some(j) = w.nb(x, y, dx, dy) {
+                match lite[w.mat[j] as usize].kind {
+                    Kind::Liquid => wet = true,
+                    Kind::Empty | Kind::Gas => open = true,
+                    _ => {}
+                }
+            }
+        }
+        if wet && !open {
+            w.gd[i] /= w.pr[i];
+            w.pr[i] = 1.0;
+        }
     }
     // Awake: active, or next to an active tile.
     let mut awake = vec![false; tw * th];

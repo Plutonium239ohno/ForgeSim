@@ -204,7 +204,8 @@ and liquid propane boils and burns on the right.
 - Lithium, sodium, potassium and calcium react with water, fizzing out
   hydrogen and heat (potassium hardest).
 - Crude oil boils off as gasoline, kerosene and diesel and leaves tar.
-  Heavy oil cracks into lighter oil, coke and hydrogen.
+  Heavy oil cracks into lighter oil, coke and gas (propane, methane,
+  hydrogen). The vapour fills its vessel and is too rich to burn there.
 - Iron rusts in water and scales in hot air; rust on hot charcoal gives the
   iron back (a bloomery). Thermite burns white hot without air.
 - Gunpowder, TNT and nitroglycerin: detonations shatter brittle solids and
@@ -370,7 +371,11 @@ The saves have a window of their own (**Ctrl+O**, or Saves in the menu): a name 
   and melt lower and conduct worse than their metals.
 - **Oil**: crude boils off as gasoline, kerosene and diesel vapour (each
   condensing at its own temperature) and leaves tar; heavy oil cracks into
-  lighter above ~450 °C, giving coke and hydrogen.
+  lighter above ~450 °C, giving coke, and gasoline cracks into propane,
+  methane and hydrogen above ~550 °C. A fuel gas won't burn where the air
+  about it has too little oxygen left (under ~11 %, ~5 % for hydrogen),
+  so a cracker full of its own vapour keeps its gases; hot vapour leaking
+  out into fresh air catches.
 - **Lithium** fizzes in water (hydrogen, heat); magnesium burns.
 - **Powders** of every solid (gravel, snow, sawdust, metal powders...):
   they pour, and melt into the same liquid. Fine metal powders burn

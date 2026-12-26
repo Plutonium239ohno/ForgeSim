@@ -149,37 +149,50 @@ pub fn step(w: &mut World, dh: f32) {
         }
         match m {
             // ---- Cracking: heavy oil breaks into lighter above ~450 °C ----
+            // Tar into heavy oil vapour (and coke), each fraction into the
+            // next lighter, gasoline into cracked gas (propane, methane,
+            // hydrogen). The vapour made mixes into the air about it,
+            // thinning its oxygen: a cracker fills with its own vapour, too
+            // rich to burn (see `fire`), instead of every wisp catching as
+            // it comes off.
             TAR | OIL_VAPOUR => {
                 let t = w.t[i];
-                if t < 720.0 || (m == OIL_VAPOUR && w.aux[i] == 0) {
+                let gasoline = m == OIL_VAPOUR && w.aux[i] == 0;
+                let start = if gasoline { 820.0 } else { 720.0 };
+                if t < start {
                     return;
                 }
                 w.mark(i);
-                let rate = 0.01 * ((t - 720.0) / 100.0).min(4.0);
+                let rate = 0.01 * ((t - start) / 100.0).min(4.0);
                 if !w.rng.chance(rate * dh) {
                     return;
                 }
+                let r = w.rng.f32();
                 if m == TAR {
-                    if w.rng.chance(0.3) {
+                    if r < 0.3 {
                         w.set(i, COKE, t);
                     } else {
                         w.set_aux(i, OIL_VAPOUR, t, 2);
                     }
+                } else if gasoline {
+                    let gas = if r < 0.55 { PROPANE } else if r < 0.85 { METHANE } else { HYDROGEN };
+                    w.set(i, gas, t);
                 } else {
                     w.aux[i] -= 1;
-                    let r = w.rng.f32();
                     if r < 0.05 {
                         w.set(i, COKE, t);
-                    } else if r < 0.2 {
-                        // Some comes off as hydrogen.
+                    } else if r < 0.3 {
+                        // Some comes off as gas beside it.
+                        let gas = if r < 0.15 { HYDROGEN } else if r < 0.24 { METHANE } else { PROPANE };
                         let (dx, dy) = N4[w.rng.below(4)];
                         if let Some(j) = w.nb(x, y, dx, dy)
                             && w.mat[j] == EMPTY
                         {
-                            w.set(j, HYDROGEN, t);
+                            w.set(j, gas, t);
                         }
                     }
                 }
+                vapour_mixes_in(w, x, y);
             }
             // ---- Alkali metals + water → hydroxide + hydrogen + heat ----
             // (Lithium fizzes, sodium skates and hisses, potassium bursts
@@ -216,6 +229,25 @@ pub fn step(w: &mut World, dh: f32) {
         if mat::blast(w.mat[i]).is_some() {
             explode(w, i, b);
         }
+    }
+}
+
+/// Gas (a vapour cell is VAPOUR_GAS cells' worth) made at (x, y) mixes
+/// into the open cells about it: their oxygen is thinned by as much.
+fn vapour_mixes_in(w: &mut World, x: usize, y: usize) {
+    let mut open = [0usize; 8];
+    let mut n = 0;
+    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+        if let Some(j) = w.nb(x, y, dx, dy)
+            && w.mat[j] == EMPTY
+        {
+            open[n] = j;
+            n += 1;
+        }
+    }
+    let keep = n as f32 / (n as f32 + crate::world::VAPOUR_GAS);
+    for &j in &open[..n] {
+        w.o2[j] *= keep;
     }
 }
 

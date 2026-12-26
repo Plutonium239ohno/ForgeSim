@@ -281,7 +281,10 @@ pub fn pressure(w: &mut World) {
                     // valve opening onto a squeezed charge made gas from
                     // nothing, every turn.)
                     let t = w.t_gas_or_vapour(i).max(1.0) as f64;
-                    let born = p_was * amb as f64 / t * VAPOUR_GAS as f64;
+                    // (VAPOUR_GAS times the space's pressure, up to one
+                    // atmosphere's: uncapped it compounded, a pocket sealed
+                    // under cracking tar going to 400 atm.)
+                    let born = p_was.min(1.0) * amb as f64 / t * VAPOUR_GAS as f64;
                     w.gd[i] = born as f32;
                     moles += born;
                     heat += born * t;
@@ -293,7 +296,16 @@ pub fn pressure(w: &mut World) {
         // Its gas and heat even through it: one pressure, P·V the heat
         // (see `settle`).
         let cells: Vec<usize> = region.iter().map(|&i| i as usize).collect();
-        let p = (heat / (cells.len() as f64 * amb as f64)) as f32;
+        let mut p = (heat / (cells.len() as f64 * amb as f64)) as f32;
+        // Only the pores of a powder (a bed under a liquid, say): gas
+        // squeezed into them bubbles out through what covers them, so they
+        // hold no more than an atmosphere. (Kept, a coke bed under cracking
+        // tar took a share of every bubble of vapour that touched it, and
+        // went to 90 atm.)
+        if p > 1.0 && cells.iter().all(|&i| mat::get(w.mat[i]).kind == Kind::Powder) {
+            moles /= p as f64;
+            p = 1.0;
+        }
         regions[next as usize] = (p, region.len() as f32 * VOL);
         if moles > 0.0 {
             settle(w, &cells, moles, p as f64);

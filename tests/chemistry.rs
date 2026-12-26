@@ -366,3 +366,35 @@ fn boiling_brass_never_gets_hotter_than_its_heater() {
     let zinc = (0..w.mat.len()).filter(|&i| w.mat[i] == metal_vapour(7)).count();
     assert!(zinc > 10, "zinc boiled off: {zinc}");
 }
+
+#[test]
+fn tar_cracked_in_a_sealed_flask_keeps_its_gases() {
+    // Heavy oil cracks into lighter and into gas (propane, methane,
+    // hydrogen). Once the flask's air is used up, the vapour is too rich
+    // to burn, so the gases stay. (And the gas in the coke bed under the
+    // tar bubbles out: kept, it compounded to 400 atm and the gas step
+    // blew up.)
+    let mut w = world(80, 80, |_| {});
+    for y in 20..61 {
+        fill(&mut w, 9, y, 10, y + 1, GLASS, 293.0);
+        fill(&mut w, 70, y, 71, y + 1, GLASS, 293.0);
+    }
+    fill(&mut w, 9, 20, 71, 21, GLASS, 293.0);
+    fill(&mut w, 9, 61, 71, 62, GLASS, 293.0);
+    for x in 9..71 {
+        let i = w.idx(x, 62);
+        w.set_aux(i, HEATER, 900.0, 900);
+    }
+    fill(&mut w, 10, 48, 70, 61, TAR, 293.0);
+    let glass = w.count(GLASS);
+    let mut pmax = 0.0f32;
+    for _ in 0..60 * 40 {
+        w.step(1.0 / 60.0);
+        pmax = (0..w.mat.len()).filter(|&i| w.gd[i] >= 0.0).map(|i| w.pr[i]).fold(pmax, f32::max);
+    }
+    let gases = w.count(PROPANE) + w.count(METHANE) + w.count(HYDROGEN);
+    assert!(w.count(TAR) < 780 - 60, "cracked: {} of 780 tar left", w.count(TAR));
+    assert!(gases >= 5, "cracked gas kept: {gases}");
+    assert!(pmax < 30.0, "pressure: {pmax:.1} atm");
+    assert_eq!(w.count(GLASS), glass, "the flask held");
+}
