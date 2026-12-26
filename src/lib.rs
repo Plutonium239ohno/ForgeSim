@@ -8,6 +8,7 @@ pub mod alloy;
 pub mod rng;
 pub mod world;
 pub mod motion;
+pub mod liquid;
 pub mod heat;
 pub mod air;
 pub mod airgpu;

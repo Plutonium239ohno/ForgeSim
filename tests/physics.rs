@@ -737,42 +737,76 @@ fn gas_changed_while_the_air_works_is_kept() {
 
 /// A U-tube of `m` filled in one arm: (left arm's top row, right arm's)
 /// after `secs`.
-fn u_tube(m: forge_sim::mat::Mat, t: f32, secs: usize) -> (usize, usize) {
+/// Liquid m (at t) filling the left arm of a U-tube (arms `arm` wide, a
+/// channel along the bottom), all put down at once: after `secs`, the top
+/// of each arm (rows).
+fn u_tube(m: forge_sim::mat::Mat, t: f32, secs: usize, arm: usize) -> (usize, usize) {
     use forge_sim::mat::*;
     use forge_sim::world::{Settings, World};
-    let mut w = World::new(120, 160, Settings::default(), 3);
+    let (l0, r0) = (10, 10 + arm + 40);
+    let mut w = World::new(r0 + arm + 20, 160, Settings::default(), 3);
     let set = |w: &mut World, x: usize, y: usize, mm: Mat| {
         let i = w.idx(x, y);
         w.set(i, mm, t);
     };
-    // Arms 6 wide inside (x 10..16 and 60..66), joined along the bottom.
     for y in 20..150 {
-        for x in 7..10 { set(&mut w, x, y, GLASS); }
-        for x in 66..69 { set(&mut w, x, y, GLASS); }
+        for x in l0 - 3..l0 { set(&mut w, x, y, GLASS); }
+        for x in r0 + arm..r0 + arm + 3 { set(&mut w, x, y, GLASS); }
     }
     for y in 20..140 {
-        for x in 16..19 { set(&mut w, x, y, GLASS); }
-        for x in 57..60 { set(&mut w, x, y, GLASS); }
+        for x in l0 + arm..r0 { set(&mut w, x, y, GLASS); }
     }
-    for x in 16..60 { set(&mut w, x, 139, GLASS); }
-    for x in 7..69 { set(&mut w, x, 150, GLASS); }
-    for y in 40..150 { for x in 10..16 { set(&mut w, x, y, m); } }
-    for y in 140..150 { for x in 16..60 { set(&mut w, x, y, m); } }
+    for x in l0 - 3..r0 + arm + 3 { set(&mut w, x, 150, GLASS); }
+    for y in 40..150 { for x in l0..l0 + arm { set(&mut w, x, y, m); } }
+    for y in 140..150 { for x in l0 + arm..r0 { set(&mut w, x, y, m); } }
+    let n = w.count(m);
     for _ in 0..secs * 60 {
         w.step(1.0 / 60.0);
     }
-    let top = |w: &World, x0: usize| (0..160).find(|&y| (x0..x0 + 6).any(|x| w.mat[w.idx(x, y)] == m)).unwrap_or(160);
-    (top(&w, 10), top(&w, 60))
+    assert_eq!(w.count(m), n, "none lost");
+    let top = |w: &World, x0: usize| (0..160).find(|&y| (x0..x0 + arm).any(|x| w.mat[w.idx(x, y)] == m)).unwrap_or(160);
+    (top(&w, l0), top(&w, r0))
 }
 
 #[test]
 fn water_in_a_u_tube_finds_its_level() {
-    let (l, r) = u_tube(forge_sim::mat::WATER, 293.0, 8);
-    assert!(l.abs_diff(r) <= 2, "left arm's top at row {l}, right's at {r}");
+    let (l, r) = u_tube(forge_sim::mat::WATER, 293.0, 8, 6);
+    assert!(l.abs_diff(r) <= 1, "left arm's top at row {l}, right's at {r}");
+}
+
+#[test]
+fn a_wide_u_tube_levels_too() {
+    // (However big: the levelling isn't a search that gives up.)
+    let (l, r) = u_tube(forge_sim::mat::WATER, 293.0, 8, 40);
+    assert!(l.abs_diff(r) <= 1, "left arm's top at row {l}, right's at {r}");
+}
+
+#[test]
+fn a_deep_still_pool_stays_still() {
+    use forge_sim::mat::*;
+    use forge_sim::world::{Settings, World};
+    let mut w = World::new(160, 200, Settings::default(), 3);
+    for y in 0..200 {
+        for x in 0..160 {
+            let i = w.idx(x, y);
+            if y >= 195 || x < 3 || x >= 157 {
+                w.set(i, BRICK, 293.0);
+            } else if y >= 20 {
+                w.set(i, WATER, 293.0);
+            }
+        }
+    }
+    for _ in 0..300 {
+        w.step(1.0 / 60.0);
+    }
+    let holes = (21..195).flat_map(|y| (3..157).map(move |x| (x, y))).filter(|&(x, y)| w.mat[w.idx(x, y)] != WATER).count();
+    assert_eq!(holes, 0, "no gaps open up in it");
+    let fastest = (0..w.mat.len()).filter(|&i| w.mat[i] == WATER).map(|i| w.fl[i][0].hypot(w.fl[i][1])).fold(0.0, f32::max);
+    assert!(fastest < 5.0, "still: {fastest} cells/s");
 }
 
 #[test]
 fn honey_is_slower_to_level_than_water() {
-    let (l, r) = u_tube(forge_sim::mat::HONEY, 293.0, 8);
+    let (l, r) = u_tube(forge_sim::mat::HONEY, 293.0, 8, 6);
     assert!(r - l > 40, "cold honey should still be far from level: rows {l} and {r}");
 }

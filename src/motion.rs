@@ -1,5 +1,5 @@
-//! Falling, pouring and rising: powders fall and pile, liquids fall and
-//! spread, vapours rise (or drift with the gas). "Down" is wherever
+//! Falling and rising: powders fall and pile, vapours rise (or drift
+//! with the gas). (Liquids flow: see `liquid`.) "Down" is wherever
 //! gravity points at that cell: down the screen, towards the middle, or
 //! nowhere.
 
@@ -7,11 +7,11 @@ use crate::mat::{self, Flow, Kind};
 use crate::world::{Edges, Gravity, World};
 
 /// The 8 neighbour directions, going round.
-const DIRS: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+pub(crate) const DIRS: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 
 /// Direction index (0..8) closest to (gx, gy), rounding at random between
 /// the two nearest so radial gravity pulls smoothly.
-fn dir_index(gx: f32, gy: f32, r: f32) -> usize {
+pub(crate) fn dir_index(gx: f32, gy: f32, r: f32) -> usize {
     let a = gy.atan2(gx); // 0 = +x, π/2 = +y (down the screen)
     let s = a / std::f32::consts::FRAC_PI_4;
     let lo = s.floor();
@@ -21,7 +21,7 @@ fn dir_index(gx: f32, gy: f32, r: f32) -> usize {
 
 /// How readily a liquid moves this step (1: as water, or thinner), from
 /// its viscosity at its temperature.
-fn fluidity(w: &World, i: usize) -> f32 {
+pub(crate) fn fluidity(w: &World, i: usize) -> f32 {
     let (m, t) = (w.mat[i], w.t[i]);
     match mat::get(m).flow {
         Flow::Fluid(f) => f,
@@ -147,18 +147,14 @@ pub fn step(w: &mut World) {
         let (gx, gy) = w.gravity_at(cx, cy);
         let r = w.rng.f32();
         let moved_to = match x.kind {
-            Kind::Powder | Kind::Liquid => {
+            // (Liquids: see `liquid`.)
+            Kind::Liquid => None,
+            Kind::Powder => {
                 if gx == 0.0 && gy == 0.0 {
                     continue;
                 }
-                // A liquid falls freely; how runny it is only decides how
-                // readily it spreads once it lands.
-                let runny = x.kind != Kind::Liquid || {
-                    let f = fluidity(w, i);
-                    w.rng.chance(f)
-                };
                 let wm = w.weight(i);
-                fall(w, i, cx, cy, dir_index(gx, gy, r), x.kind, wm, runny)
+                fall(w, i, cx, cy, dir_index(gx, gy, r), x.kind, wm)
             }
             // Fire clings to what it's burning: it drifts up slowly.
             // (A vapour drifts and jiggles: always awake.)
@@ -209,7 +205,7 @@ fn try_move(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind,
 /// Cells a falling grain or drop can drop in one step (free fall).
 const FALL: usize = 3;
 
-fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm: f32, runny: bool) -> Option<usize> {
+fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm: f32) -> Option<usize> {
     // Straight down, several cells while the way is clear.
     if let Ok(r) = try_move(w, i, cx, cy, d, kind, wm) {
         let Some(mut at) = r else { return None };
@@ -231,195 +227,14 @@ fn fall(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind, wm:
         }
         return Some(at);
     }
-    if !runny {
-        // (It may yet run this way next step, if there's room.)
-        if [1usize, 7, 2, 6].iter().any(|&s| {
-            let (dx, dy) = DIRS[(d + s) % 8];
-            w.nb(cx, cy, dx, dy).is_some_and(|j| matches!(mat::get(w.mat[j]).kind, Kind::Empty | Kind::Gas))
-        }) {
-            w.mark(i);
-        }
-        return None;
-    }
-    // A liquid keeps the way it was flowing (one bit in its shade), so it
-    // runs smoothly instead of twitching left and right at random.
-    let liquid = kind == Kind::Liquid;
-    let right = if liquid { w.shade[i] & 1 == 1 } else { w.rng.coin() };
-    let sides = if right { [1usize, 7] } else { [7, 1] };
-    // Diagonally down.
+    // Diagonally down (a pile's slope).
+    let sides = if w.rng.coin() { [1usize, 7] } else { [7, 1] };
     for s in sides {
         if let Ok(r) = try_move(w, i, cx, cy, (d + s) % 8, kind, wm) {
-            if liquid && let Some(j) = r {
-                set_way(w, j, s == 1);
-            }
             return r;
         }
     }
-    if !liquid {
-        return None;
-    }
-    // Sideways: towards somewhere lower within reach, or out from under
-    // the weight of liquid above. A drop resting on a level surface stays.
-    let f = fluidity(w, i);
-    let reach = (f * REACH as f32).round().clamp(1.0, REACH as f32) as usize;
-    let speed = (1.0 + f * 3.0).round() as usize;
-    let (ux, uy) = DIRS[(d + 4) % 8];
-    let above = w.nb(cx, cy, ux, uy).map(|j| mat::get(w.mat[j]).kind);
-    let pressed = matches!(above, Some(Kind::Liquid | Kind::Powder));
-    // Open to the sky: it can also run in under a roof (a pocket under a
-    // ledge or a pump fills), which a covered cell can't (no shuffling).
-    let open_above = matches!(above, Some(Kind::Empty | Kind::Gas));
-    let covered = |w: &World, x: usize, y: usize| w.nb(x, y, ux, uy).is_some_and(|j| matches!(mat::get(w.mat[j]).kind, Kind::Solid | Kind::Liquid | Kind::Powder));
-    let (gdx, gdy) = DIRS[d];
-    for first in [true, false] {
-        let go_right = right == first;
-        let dd = (d + if go_right { 2 } else { 6 }) % 8;
-        let (dx, dy) = DIRS[dd];
-        // Free cells along that way, and the first with a drop under it.
-        let (mut ax, mut ay) = (cx, cy);
-        let mut path: [usize; REACH] = [0; REACH];
-        let mut free = 0;
-        let mut drop = None;
-        while free < reach {
-            match w.nb(ax, ay, dx, dy) {
-                Some(j) if w.mat[j] == mat::EMPTY => {
-                    path[free] = j;
-                    free += 1;
-                    ax = j % w.w;
-                    ay = j / w.w;
-                    let below = w.nb(ax, ay, gdx, gdy);
-                    if below.is_some_and(|b| matches!(mat::get(w.mat[b]).kind, Kind::Empty | Kind::Gas)) || (below.is_none() && w.settings.edges == Edges::Void) || (open_above && covered(w, ax, ay)) {
-                        drop = Some(free);
-                        break;
-                    }
-                }
-                // Right beside it, something it can pass through (a
-                // filter, a drain, a fan).
-                Some(j) if free == 0 && gate(w.mat[j]) => {
-                    if let Some(r) = pass(w, i, j, dx, dy) {
-                        if let Some(k) = r {
-                            set_way(w, k, go_right);
-                        }
-                        return r;
-                    }
-                    break;
-                }
-                _ => break,
-            }
-        }
-        let go = match drop {
-            Some(k) => k.min(speed),
-            None if pressed => free.min(speed),
-            None => 0,
-        };
-        if go > 0 {
-            let mut at = i;
-            for &j in &path[..go] {
-                swap(w, at, j);
-                at = j;
-            }
-            set_way(w, at, go_right);
-            return Some(at);
-        }
-    }
-    // A surface with nowhere to run: if the liquid under it reaches an open
-    // spot lower down (the other arm of a U-tube, a lower tank through a
-    // pipe), the pressure pushes it up there: water finds its level.
-    if open_above && w.settings.gravity == Gravity::Vertical && w.rng.chance(0.5 * f) {
-        return find_level(w, i, cx, cy);
-    }
     None
-}
-
-/// Cells one search may look through, and all searches in a step.
-const LEVEL_LOOK: usize = 3000;
-const LEVEL_STEP: usize = 40_000;
-
-struct Level {
-    /// The search each cell was last seen in.
-    seen: Vec<u32>,
-    search: u32,
-    queue: Vec<u32>,
-    frame: u64,
-    used: usize,
-    /// Searches that failed this step (their number, and the row they
-    /// started from): from the same pool, no lower start can do better.
-    failed: Vec<(u32, usize)>,
-}
-
-thread_local! {
-    static LEVEL: std::cell::RefCell<Level> = const { std::cell::RefCell::new(Level { seen: Vec::new(), search: 0, queue: Vec::new(), frame: u64::MAX, used: 0, failed: Vec::new() }) };
-}
-
-/// The surface cell i goes to the nearest open spot at least two rows
-/// lower that the same liquid touches, found by a breadth-first search
-/// through it (cut short in a big pool: a level one has no such spot).
-fn find_level(w: &mut World, i: usize, cx: usize, cy: usize) -> Option<usize> {
-    let _ = cx;
-    let m = w.mat[i];
-    let n = w.mat.len();
-    let found = LEVEL.with_borrow_mut(|l| {
-        if l.frame != w.frame as u64 {
-            l.frame = w.frame as u64;
-            l.used = 0;
-            l.failed.clear();
-        }
-        if l.used >= LEVEL_STEP {
-            return None;
-        }
-        if l.seen.len() != n {
-            l.seen = vec![0; n];
-            l.search = 0;
-            l.failed.clear();
-        }
-        if l.failed.iter().any(|&(f, row)| l.seen[i] == f && cy >= row) {
-            return None;
-        }
-        l.search = l.search.wrapping_add(1);
-        if l.search == 0 {
-            l.seen.fill(0);
-            l.search = 1;
-            l.failed.clear();
-        }
-        let s = l.search;
-        l.queue.clear();
-        l.queue.push(i as u32);
-        l.seen[i] = s;
-        let mut head = 0;
-        while head < l.queue.len() && head < LEVEL_LOOK {
-            let c = l.queue[head] as usize;
-            head += 1;
-            let (x, y) = (c % w.w, c / w.w);
-            for (dx, dy) in [(0, 1), (1, 0), (-1, 0), (0, -1)] {
-                let Some(j) = w.nb(x, y, dx, dy) else { continue };
-                if l.seen[j] == s {
-                    continue;
-                }
-                l.seen[j] = s;
-                let mj = w.mat[j];
-                if mj == m {
-                    l.queue.push(j as u32);
-                } else if mj == mat::EMPTY && j / w.w >= cy + 2 {
-                    l.used += head;
-                    return Some(j);
-                }
-            }
-        }
-        l.used += head;
-        l.failed.push((s, cy));
-        None
-    })?;
-    swap(w, i, found);
-    w.mark(i);
-    w.mark(found);
-    Some(found)
-}
-
-/// How far along a surface a liquid looks for somewhere lower.
-const REACH: usize = 48;
-
-fn set_way(w: &mut World, i: usize, right: bool) {
-    w.shade[i] = (w.shade[i] & !1) | right as u8;
 }
 
 /// Vapours: carried along by the gas at its speed, and rising against
@@ -493,7 +308,7 @@ fn rise(w: &mut World, i: usize, cx: usize, cy: usize, gx: f32, gy: f32) -> Opti
 
 /// Things a moving grain, drop or vapour may pass through (some of them,
 /// some of the time: see `pass`).
-fn gate(m: mat::Mat) -> bool {
+pub(crate) fn gate(m: mat::Mat) -> bool {
     matches!(m, mat::DRAIN | mat::PORT | mat::FAN | mat::TURBINE | mat::VALVE_OPEN | mat::CHECK_VALVE | mat::CHECK_OPEN) || mat::is_filter(m)
 }
 

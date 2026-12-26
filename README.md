@@ -150,12 +150,17 @@ and liquid propane boils and burns on the right.
   bronze, brass, stainless steel, nichrome, Ti-6Al-4V, magnalium, sterling
   silver... The low-melting ones melt where they really do: Wood's metal
   at 70 °C, and galinstan and NaK stay liquid below freezing.
+- Liquids flow as a (much simplified) FLIP fluid: each liquid cell carries
+  a velocity, and every step a pressure is solved that keeps the liquid
+  from being squeezed. So a dam break surges across the floor, a tank
+  squirts harder from a low hole when it's full, a bubble comes up through
+  the water, and water finds its level: a U-tube of any size ends up
+  level in both arms.
 - Liquids have a viscosity that depends on what they are and how hot:
   acetone and gasoline are thin, motor oil and glycerol thick, honey and
-  tar gooey until warmed. A molten metal is a sludge just above its
-  melting point and runs freely when well above it.
-- Water finds its level: liquid in a U-tube ends up as high in both arms
-  (a thick liquid takes its time).
+  tar gooey until warmed (and they level, and spread, that much slower).
+  A molten metal is a sludge just above its melting point and runs freely
+  when well above it.
 - Lithium, sodium, potassium and calcium react with water, fizzing out
   hydrogen and heat (potassium hardest).
 - Crude oil boils off as gasoline, kerosene and diesel and leaves tar.

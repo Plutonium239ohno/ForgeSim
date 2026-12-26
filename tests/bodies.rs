@@ -201,6 +201,9 @@ fn alcohol_boils_and_its_vapour_burns() {
             w.aux[i] = 500;
         }
     }
+    // (A pan: walls either side, so it stays on the heater.)
+    fill(&mut w, 9, 28, 10, 36, STONE, 293.0);
+    fill(&mut w, 30, 28, 31, 36, STONE, 293.0);
     fill(&mut w, 10, 30, 30, 33, ALCOHOL, 348.0);
     let mut vap = 0;
     for _ in 0..600 {

@@ -403,6 +403,12 @@ pub struct World {
     /// pool (see `liquid_pressure`). A field, not carried with the liquid.
     pub lp: Vec<f32>,
     lp_cells: Vec<usize>,
+    /// Each liquid cell's velocity (cells/s, x and y) and how far it has
+    /// got towards its next cell (see `liquid`): carried with it.
+    pub fl: Vec<[f32; 4]>,
+    /// The flow's pressure in each liquid cell (a field; NaN: not yet
+    /// worked out there).
+    pub fp: Vec<f32>,
     /// Energy that left the world (J): radiation out, gas out of open edges.
     pub energy_out: f64,
 }
@@ -521,6 +527,8 @@ pub struct Layer {
     pub moved: Vec<u32>,
     pub power: Vec<f32>,
     pub lp: Vec<f32>,
+    pub fl: Vec<[f32; 4]>,
+    pub fp: Vec<f32>,
     pub act: Activity,
     /// Bumped whenever its cells change (for drawing).
     pub rev: u32,
@@ -560,6 +568,8 @@ impl Layer {
             moved: vec![0; n],
             power: vec![0.0; n],
             lp: vec![1.0; n],
+            fl: Vec::new(),
+            fp: Vec::new(),
             act: Activity::new(w, h),
             rev: 1,
             used: 0,
@@ -697,6 +707,8 @@ impl World {
         std::mem::swap(&mut self.power, &mut l.power);
         std::mem::swap(&mut self.body, &mut l.body);
         std::mem::swap(&mut self.lp, &mut l.lp);
+        std::mem::swap(&mut self.fl, &mut l.fl);
+        std::mem::swap(&mut self.fp, &mut l.fp);
         std::mem::swap(&mut self.act, &mut l.act);
         self.slice = if self.slice == 0 { k } else { 0 };
     }
@@ -871,6 +883,8 @@ impl World {
             drained: 0,
             lp: Vec::new(),
             lp_cells: Vec::new(),
+            fl: Vec::new(),
+            fp: Vec::new(),
             energy_out: 0.0,
         }
     }
@@ -1299,6 +1313,9 @@ impl World {
         self.fuel.swap(a, b);
         self.aux.swap(a, b);
         self.shade.swap(a, b);
+        if !self.fl.is_empty() {
+            self.fl.swap(a, b);
+        }
         if self.slice != 0 {
             // (A layer's cells move through the air; it stays.)
             return;
@@ -1415,6 +1432,12 @@ impl World {
         self.latent[i] = 0.0;
         self.fuel[i] = 1.0;
         self.aux[i] = aux;
+        if let Some(f) = self.fl.get_mut(i) {
+            *f = [0.0; 4];
+        }
+        if let Some(p) = self.fp.get_mut(i) {
+            *p = f32::NAN;
+        }
         if self.slice != 0 {
             // (A layer: the air's the world's.)
             if m != EMPTY && !mat::gas_open(m) {
@@ -1738,6 +1761,8 @@ impl World {
         self.roll();
         self.each_layer(&live, |w| w.roll());
         crate::signals::begin(self);
+        crate::liquid::step(self, dt);
+        self.each_layer(&live, |w| crate::liquid::step(w, dt));
         crate::motion::step(self);
         self.each_layer(&live, crate::motion::step);
         crate::bodies::step(self, dt);
