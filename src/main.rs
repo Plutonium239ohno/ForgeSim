@@ -388,6 +388,8 @@ async fn main() {
         let right = is_mouse_button_down(MouseButton::Right);
         let pressed = is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right);
         let heat_mode = matches!(app.mode, Mode::Heat | Mode::Cool);
+        // (Right mouse takes gas out, rather than erasing.)
+        let pressure_mode = app.mode == Mode::Pressure;
         // Left: the picked material (or tool); right: the right-hand one
         // (as in TPT; erasing unless one is set).
         // (The alloy picked, stored once: its id in the world.)
@@ -705,7 +707,7 @@ async fn main() {
             }
         } else if pressed && in_world && !selecting && !axles && !wires {
             history.save(&w);
-            if right || !heat_mode {
+            if (right || !heat_mode) && !pressure_mode {
                 if ctrl && shift {
                     let b = brush(&app, right);
                     w.fill(cell_u.0, cell_u.1, &b);
@@ -719,7 +721,10 @@ async fn main() {
         let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles && !wires && !measuring && !(ctrl && shift) && !(alt && !app.menu);
         if painting {
             let from = last_cell.unwrap_or(gcell);
-            if heat_mode && !right {
+            if pressure_mode {
+                let sign = if right { -1.0 } else { 1.0 };
+                w.pressure_pen(gcell.x, gcell.y, app.pen(), sign * app.pressure_rate, get_frame_time().min(0.05));
+            } else if heat_mode && !right {
                 let sign = if app.mode == Mode::Heat { 1.0 } else { -1.0 };
                 w.heat_pen(gcell.x, gcell.y, app.pen(), sign * app.heat_rate, get_frame_time().min(0.05));
             } else {
@@ -928,6 +933,7 @@ async fn main() {
                 let c = match app.mode {
                     Mode::Heat => Color::new(1.0, 0.5, 0.3, 0.8),
                     Mode::Cool => Color::new(0.4, 0.7, 1.0, 0.8),
+                    Mode::Pressure => Color::new(0.75, 0.9, 0.75, 0.85),
                     Mode::Erase => Color::new(1.0, 0.4, 0.4, 0.7),
                     Mode::Axle | Mode::Wire => Color::new(1.0, 0.85, 0.35, 0.9),
                     Mode::Paint => Color::from_rgba(k[0].max(90), k[1].max(90), k[2].max(90), 220),
@@ -1295,7 +1301,7 @@ async fn main() {
                     app.open = if app.open == Some(k) { None } else { Some(k) };
                 }
             }
-            for (key, m) in [(KeyCode::X, Mode::Erase), (KeyCode::H, Mode::Heat), (KeyCode::C, Mode::Cool)] {
+            for (key, m) in [(KeyCode::X, Mode::Erase), (KeyCode::H, Mode::Heat), (KeyCode::C, Mode::Cool), (KeyCode::P, Mode::Pressure)] {
                 if is_key_pressed(key) && !(sel_on && key == KeyCode::H) {
                     app.mode = if app.mode == m { Mode::Paint } else { m };
                 }

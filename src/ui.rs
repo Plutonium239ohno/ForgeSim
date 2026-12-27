@@ -27,6 +27,8 @@ pub enum Mode {
     Erase,
     Heat,
     Cool,
+    /// Pumping gas in (left) and out (right).
+    Pressure,
     /// Putting in (and taking out) axles.
     Axle,
     /// Virtual wires from sensors to devices.
@@ -109,6 +111,8 @@ pub struct App {
     /// Fan / pump direction (0 right, 1 down, 2 left, 3 up).
     pub dir: u8,
     pub heat_rate: f32,
+    /// How fast the pressure tool pumps (atm a second, at its centre).
+    pub pressure_rate: f32,
     pub view: View,
     pub celsius: bool,
     pub paused: bool,
@@ -175,6 +179,7 @@ impl App {
             cooler_t: 253.15,
             dir: 0,
             heat_rate: 600.0,
+            pressure_rate: 2.0,
             view: View::Normal,
             celsius: true,
             paused: false,
@@ -411,6 +416,7 @@ enum Icon {
     Erase,
     Heat,
     Cool,
+    Pressure,
     Axle,
     Wire,
     Menu,
@@ -455,6 +461,23 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                     stroke(e, e + (d * sgn * 0.5 - n * 0.5) * s * 0.55, 1.2, c);
                 }
             }
+        }
+        Icon::Pressure => {
+            // A gauge: a dial, its ticks and needle.
+            let r = s * 0.95;
+            for k in 0..28 {
+                let a0 = k as f32 * TAU / 28.0;
+                let a1 = (k + 1) as f32 * TAU / 28.0;
+                stroke(vec2(cx + r * a0.cos(), cy + r * a0.sin()), vec2(cx + r * a1.cos(), cy + r * a1.sin()), 1.4, c);
+            }
+            for k in 0..5 {
+                let a = PI * 0.75 + k as f32 * PI * 1.5 / 4.0;
+                let d = vec2(a.cos(), a.sin());
+                stroke(vec2(cx, cy) + d * r * 0.62, vec2(cx, cy) + d * r * 0.85, 1.2, c);
+            }
+            let a = -PI * 0.2;
+            stroke(vec2(cx, cy), vec2(cx, cy) + vec2(a.cos(), a.sin()) * r * 0.7, 1.6, c);
+            disc(cx, cy, s * 0.14, c);
         }
         Icon::Axle => {
             // A wheel on its axle.
@@ -835,7 +858,7 @@ fn group_y(g: usize) -> f32 {
 }
 
 /// Tools: material swatch, erase/heat/cool/axles.
-const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 5.0 * (BTN + 2.0) + 10.0;
+const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 6.0 * (BTN + 2.0) + 10.0;
 
 /// How tall the options under a category's list are.
 fn options_h(app: &App, g: Group) -> f32 {
@@ -944,6 +967,7 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         Mode::Erase => "Erase".into(),
         Mode::Heat => "Heat".into(),
         Mode::Cool => "Cool".into(),
+        Mode::Pressure => "Pressure".into(),
         Mode::Axle => format!("Mechanics · {}", app.mech.name()),
         Mode::Wire => "Wires".into(),
     };
@@ -1018,6 +1042,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
         let ic = match app.mode {
             Mode::Erase => Icon::Erase,
             Mode::Heat => Icon::Heat,
+            Mode::Pressure => Icon::Pressure,
             Mode::Axle => Icon::Axle,
             Mode::Wire => Icon::Wire,
             _ => Icon::Cool,
@@ -1046,7 +1071,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
         c.tip(r, &[tip]);
         hit
     };
-    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Axle, Icon::Axle, "Mechanics  J"), (Mode::Wire, Icon::Wire, "Wires  W: link sensors to devices, set and turn them")] {
+    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Pressure, Icon::Pressure, "Pressure  P: left pumps gas in, right takes it out"), (Mode::Axle, Icon::Axle, "Mechanics  J"), (Mode::Wire, Icon::Wire, "Wires  W: link sensors to devices, set and turn them")] {
         if btn(c, ic, app.mode == m, tip) {
             app.mode = if app.mode == m { Mode::Paint } else { m };
             app.select = false;
@@ -1424,6 +1449,7 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
                 app.brush_y = app.brush;
             }
             c.slider("Heating and cooling rate", &mut app.heat_rate, 20.0, 5000.0, true, |v| format!("{:.0} °/s", v));
+            c.slider("Pressure tool rate", &mut app.pressure_rate, 0.1, 50.0, true, |v| format!("{:.1} atm/s", v));
             c.toggle("Paint over things", &mut app.replace);
             let k = Tip::ALL.iter().position(|&t| t == app.tip).unwrap_or(0);
             if let Some(k) = c.labelled_chips("Brush (Tab)", &["Circle", "Square", "Triangle"], k) {

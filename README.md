@@ -302,7 +302,7 @@ Ctrl+X with nothing selected lets you drag a box to copy or cut; Ctrl+V
 pastes (click to place, R turns, Shift+R and Ctrl+Shift+R mirror,
 right-click cancels). S picks a region to move, turn, delete or make move.
 
-The column on the right holds erase, heat, cool and mechanics, the
+The column on the right holds erase, heat, cool, pressure and mechanics, the
 material categories (click one or press 1–7), and the layer tabs.
 
 **Layers**: L (or the tabs) switches the layer you draw on. The world
@@ -310,7 +310,9 @@ layer has everything: air, heat, liquids. Parts layers 1–3 hold solids
 only, fixed or moving, and nothing on one layer touches anything on
 another, so a connecting rod on a parts layer can sweep over a flywheel,
 a crankcase and a piston and only meet them at its axles. Axles join
-moving objects across layers. Layers other than the one you're on are
+moving objects across layers. Heat does pass between cells at the same
+place on different layers, and so does electric charge (a wire on a parts
+layer can carry an electrode's charge across the world). Layers other than the one you're on are
 dimmed while you edit a parts layer.
 
 **Mechanics** (J) has four modes (Tab switches). **Move**: drag a solid to
@@ -373,6 +375,7 @@ The saves have a window of their own (**Ctrl+O**, or Saves in the menu): a name 
 | Space / F | pause / one step | O | paint over things |
 | - = | slower / faster | F3 | frame rate |
 | X H C | erase, heat, cool | Ctrl+Q | quit |
+| P | pressure: left pumps gas in, right takes it out | | |
 | M, Shift+M | make it move (piston) / fix it | J | mechanics (Tab: mode) |
 | W | wires: link sensors to devices | | |
 | Z | zoom window | Ctrl+A | select everything |

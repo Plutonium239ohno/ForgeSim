@@ -1658,6 +1658,32 @@ impl World {
         }
     }
 
+    /// Pump gas into a brush area (rate > 0: atm a second at its centre) or
+    /// out of it (down to a near vacuum): of the open cells' gas, the
+    /// atmosphere's or a vapour's. In the open it spreads off as a pressure
+    /// wave; in a closed vessel it stays.
+    pub fn pressure_pen(&mut self, cx: f32, cy: f32, pen: Pen, rate: f32, dt: f32) {
+        if self.edit > 0 || !self.gas_active() {
+            return;
+        }
+        let square = pen.tip == Tip::Square;
+        let mut cells = Vec::new();
+        self.stamp(cx, cy, pen, |i, f| cells.push((i, f)));
+        let amb = self.settings.ambient;
+        for (i, f) in cells {
+            if self.gd[i] < 0.0 {
+                continue;
+            }
+            let t = self.t_gas_or_vapour(i).max(1.0);
+            let dp = rate * if square { 1.0 } else { f } * dt;
+            // P = gd·T/T_ambient.
+            let p = (self.gd[i] * t / amb + dp).clamp(1e-3, 2000.0);
+            self.gd[i] = p * amb / t;
+            self.pr[i] = p;
+            self.mark(i);
+        }
+    }
+
     /// Empty everything (keeps the settings), gas back to the atmosphere.
     pub fn clear(&mut self) {
         self.wake_all();
