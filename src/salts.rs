@@ -626,11 +626,77 @@ use crate::world::World;
 /// The crystals pair p comes out of water as: (material, extra). Salt is
 /// Salt; insoluble hydroxides (and slaked lime) are their own material.
 pub fn crystal_mat(p: Pair) -> (Mat, u16) {
+    if p.a == OXIDE {
+        return oxide_mat(p.c).unwrap_or((METAL_SALT, encode(p)));
+    }
     match (p.c, p.a) {
         (Cat::M(k, _), CHLORIDE) if sym(k) == "Na" => (NACL, 0),
         (Cat::M(k, _), HYDROXIDE) if !matches!(sym(k), "Na" | "K" | "Li") => (HYDROXIDE_MAT, encode(p)),
         _ => (METAL_SALT, encode(p)),
     }
+}
+
+/// A cation's oxide, as the material it is (none: no such oxide here, or
+/// one that doesn't keep: gold's, platinum's).
+pub fn oxide_mat(c: Cat) -> Option<(Mat, u16)> {
+    let Cat::M(k, high) = c else { return None };
+    Some(match (sym(k), high) {
+        ("Fe", false) => (crate::mat::WUSTITE, 0),
+        ("Fe", true) => (HEMATITE, 0),
+        ("Sn", true) => (crate::mat::CASSITERITE, 0),
+        ("Cr", true) => (crate::mat::OXIDE, crate::solution::metal_code(k)),
+        ("Sn", false) | ("Cr", false) | ("Au", _) | ("Pt", _) | ("Pd", _) | ("Ag", _) => return None,
+        _ => crate::ore::oxide_of(k),
+    })
+}
+
+/// What the picker calls cell m (with extra aux): a solution's pair, a
+/// crystal's, or a plain oxide's (cation, OXIDE).
+pub fn picked_pair(m: Mat, aux: u16) -> Option<Pair> {
+    use crate::mat::{ALUMINA, COPPER_OXIDE, OXIDE as OXIDE_MAT, QUICKLIME};
+    if let Some(p) = crate::solution::pair_of(m, aux).or_else(|| crystal_pair(m, aux)) {
+        return Some(p);
+    }
+    Some(match m {
+        QUICKLIME => Pair::metal(metal_index("Ca"), OXIDE),
+        COPPER_OXIDE => Pair::metal(metal_index("Cu"), OXIDE),
+        ALUMINA => Pair::metal(metal_index("Al"), OXIDE),
+        OXIDE_MAT => {
+            let k = crate::solution::metal_of(aux);
+            Pair::new(Cat::M(k, has_high(k)), OXIDE)
+        }
+        _ => return None,
+    })
+}
+
+/// The cations the picker offers, in order of atomic number (hydrogen
+/// and ammonium first).
+pub fn picker_cations() -> Vec<Cat> {
+    const ORDER: [&str; 25] = ["Li", "Be", "Na", "Mg", "Al", "K", "Ca", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Pd", "Ag", "Cd", "Sn", "Pt", "Au", "Hg", "Pb", "Ga", "Ti", "U"];
+    let all = cations();
+    let mut v = vec![Cat::H, Cat::Nh4];
+    for s in ORDER {
+        v.extend(all.iter().copied().filter(|c| matches!(c, Cat::M(k, _) if sym(*k) == s)));
+    }
+    let rest: Vec<Cat> = all.iter().copied().filter(|c| !v.contains(c)).collect();
+    v.extend(rest);
+    v
+}
+
+/// A cation's formula with its charge: Fe³⁺, NH₄⁺.
+pub fn cat_formula(c: Cat) -> String {
+    let base = match c {
+        Cat::H => "H",
+        Cat::Nh4 => "NH₄",
+        Cat::M(k, _) => sym(k),
+    };
+    let q = match charge(c) {
+        1 => "⁺",
+        2 => "²⁺",
+        3 => "³⁺",
+        _ => "⁴⁺",
+    };
+    format!("{base}{q}")
 }
 
 /// The pair a crystal cell is (Salt, a metal salt, a hydroxide).
@@ -644,6 +710,11 @@ pub fn crystal_pair(m: Mat, aux: u16) -> Option<Pair> {
 }
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+/// The most gas a release adds to a cell (atmospheres' worth): little, so
+/// it comes out near the pressure round it, as a bubble does (a burst of
+/// several atmospheres expands, and cools as it does, then rings).
+const LIFT: f32 = 0.3;
 
 /// A gas cell holding more than this (atmospheres' worth) takes no more.
 const FULL: f32 = 4.0;
@@ -695,6 +766,12 @@ pub fn put_gas_near(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f3
 /// of atmospheres more (a cell of strong acid's worth of gas is a hundred
 /// cells of it, which expands as it comes off), the air there pushed
 /// aside.
+/// How much warmer gas squeezed (as it's put in, quickly) to density gd
+/// from p0 is: T ∝ ρ^(γ−1).
+fn squeeze(gd: f32, p0: f32) -> f32 {
+    (gd / p0).max(1.0).powf(crate::air::GAMMA - 1.0)
+}
+
 /// Gas into the open cells round i (see `put_gas`), at most a couple of
 /// atmospheres more each unless `all`: what's left over (None: nowhere).
 fn put_gas_part(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f32, all: bool) -> Option<f32> {
@@ -703,6 +780,9 @@ fn put_gas_part(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f32, a
     // of gas, a little over that.)
     let (sum, cnt) = N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).filter(|&j| w.gd[j] >= 0.0 && mat::gas_open(w.mat[j])).fold((0.0, 0), |(s, c), j| (s + w.gd[j], c + 1));
     let full = FULL.max(1.5 * sum / cnt.max(1) as f32);
+    // (How dense the gas round it was: what the gas put in is squeezed
+    // from.)
+    let p0 = if cnt > 0 { (sum / cnt as f32).max(0.05) } else { 1.0 };
     let open = |w: &World, j: usize| w.body[j] == 0 && (w.mat[j] == EMPTY || (w.mat[j] == g && w.gd[j] < full));
     let mut to: Vec<usize> = N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).filter(|&j| open(w, j)).collect();
     if here {
@@ -712,7 +792,7 @@ fn put_gas_part(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f32, a
         return None;
     }
     let total = mol / MOL_PER_GD;
-    let need = ((total / 2.0).ceil() as usize).clamp(1, 160);
+    let need = ((total / LIFT).ceil() as usize).clamp(1, 400);
     let mut k = 0;
     while to.len() < need && k < to.len() {
         let c = to[k];
@@ -743,7 +823,12 @@ fn put_gas_part(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f32, a
         if let Some(k) = k {
             let (gj, gk) = (w.gd[j], w.gd[k]);
             w.o2[k] = (w.o2[k] * gk + w.o2[j] * gj) / (gj + gk).max(1e-9);
+            // (Squeezed in, it warms, as squeezed gas does: let out
+            // again it cools back, not below where it was.)
+            let tm = (w.t[k] * gk + w.t[j] * gj) / (gj + gk).max(1e-9);
+            w.t[k] = tm * squeeze(gk + gj, p0);
             w.gd[k] = gk + gj;
+            w.pr[k] = w.gd[k] * w.t[k].max(1.0) / w.settings.ambient.max(1.0);
             w.gd[j] = 0.0;
             w.mark(k);
             keep.push(j);
@@ -754,17 +839,20 @@ fn put_gas_part(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f32, a
         keep = to;
     }
     let to = keep;
-    let share = if all { total / to.len() as f32 } else { (total / to.len() as f32).min(2.0) };
+    let share = if all { total / to.len() as f32 } else { (total / to.len() as f32).min(LIFT) };
     let rest = (total - share * to.len() as f32).max(0.0) * MOL_PER_GD;
     for j in to {
         if w.mat[j] != g {
             let air = w.gd[j].max(0.0);
+            let tm = (w.t[j] * air + t * share) / (air + share).max(1e-9);
             w.set(j, g, t);
             w.gd[j] = (share + air).max(0.05);
+            w.t[j] = tm;
         } else {
             let before = w.gd[j].max(0.0);
-            w.t[j] = (w.t[j] * before + t * share) / (before + share).max(1e-9);
+            let tm = (w.t[j] * before + t * share) / (before + share).max(1e-9);
             w.gd[j] = before + share;
+            w.t[j] = tm;
         }
         let tj = w.t[j].max(1.0);
         w.pr[j] = w.gd[j] * tj / w.settings.ambient.max(1.0);

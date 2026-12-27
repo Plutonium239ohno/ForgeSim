@@ -691,13 +691,15 @@ async fn main() {
         if in_world && !app.menu && (middle || (alt && is_mouse_button_pressed(MouseButton::Left) && !shift && !ctrl)) {
             let i = w.idx(cell_u.0, cell_u.1);
             let m = w.mat_on(w.edit, i);
-            let msg = app.sample(m);
+            let mut msg = app.sample(m);
             // A device's setting comes with it.
             let e = w.edit;
             if e > 0 {
                 w.swap_slice(e);
             }
-            take_setting(&mut app, &w, i);
+            if let Some(said) = take_setting(&mut app, &w, i) {
+                msg = said;
+            }
             if e > 0 {
                 w.swap_slice(e);
             }

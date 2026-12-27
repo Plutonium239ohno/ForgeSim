@@ -102,20 +102,27 @@ pub(super) fn fmt_setting(app: &App, s: forge_sim::devices::Setting) -> String {
 }
 
 /// Picking up a device: what it's set to becomes what painting sets.
-pub(super) fn take_setting(app: &mut App, w: &World, i: usize) {
+pub(super) fn take_setting(app: &mut App, w: &World, i: usize) -> Option<String> {
     use forge_sim::devices::{setting, Setting};
     let m = w.mat[i];
     // A solution: its strength (of saturated, at room temperature).
     if forge_sim::solution::is_solution(m) {
         app.strength = (w.fuel[i] / forge_sim::solution::saturated_aux(m, w.aux[i], 293.0).max(1e-6)).clamp(0.05, 1.0);
     }
-    // A salt (crystals or solution): its cation and anion.
-    let pair = forge_sim::solution::pair_of(m, w.aux[i]).filter(|_| m == mat::METAL_SALT_SOL).or_else(|| forge_sim::salts::crystal_pair(m, w.aux[i]).filter(|_| m == mat::METAL_SALT));
-    if let Some(p) = pair {
-        if let Some(k) = forge_sim::salts::cations().iter().position(|&c| c == p.c) {
-            app.salt_metal = k as f32;
+    // An acid, base or salt (solution or crystals) or an oxide: its two
+    // ions, in the ion picker (aqua regia too).
+    let mut said = None;
+    if let Some(p) = forge_sim::salts::picked_pair(m, w.aux[i]) {
+        let crystal = !forge_sim::solution::is_solution(m);
+        if crate::ui::salt_anions(p.c, crystal).contains(&p.a) {
+            app.salt_cat = p.c;
+            app.salt_acid = p.a;
+            app.pick(if crystal { mat::METAL_SALT } else { mat::METAL_SALT_SOL });
+            app.molten = false;
+            app.powdered = false;
+            app.vapour = false;
+            said = Some(format!("Picked: {}", w.name(i)));
         }
-        app.salt_acid = p.a;
     }
     // An alloy: exactly its make-up (a mix of your own too).
     if matches!(m, mat::ALLOY | mat::MOLTEN_ALLOY) {
@@ -135,6 +142,7 @@ pub(super) fn take_setting(app: &mut App, w: &World, i: usize) {
         (_, Some(Setting::Layer(l))) => app.port_to = l as f32,
         _ => {}
     }
+    said
 }
 
 pub(super) fn fmt_power(p: f32) -> String {

@@ -203,8 +203,9 @@ and liquid propane boils and burns on the right.
   when well above it.
 - Lithium, sodium, potassium and calcium react with water, fizzing out
   hydrogen and heat (potassium hardest).
-- **Acids and bases**: hydrochloric and sulfuric acid and lye, painted at
-  any strength. Acid eats metals above hydrogen (zinc, iron, magnesium...
+- **Acids and bases**: hydrochloric, sulfuric and nitric acid, aqua regia
+  and lye (all under Liquids → Solution: pick H⁺ or Na⁺ and the anion),
+  painted at any strength. Acid eats metals above hydrogen (zinc, iron, magnesium...
   not copper, silver or gold), fizzing hydrogen and leaving the metal's salt
   in solution, and gets hot doing it; lye eats aluminium and zinc. Each
   acid gives its own salt: hydrochloric a chloride, sulfuric a sulfate,
@@ -212,7 +213,7 @@ and liquid propane boils and burns on the right.
   neutralise, hot, into the sodium salt (hydrochloric acid gives salt
   water, sulfuric sodium sulfate). Acid fizzes carbon dioxide off
   limestone; strong sulfuric acid chars sugar and wood black, and gets hot
-  diluted. (See Metal salts below for how they all work.)
+  diluted. (See Acids, bases and salts below for how they all work.)
 - **Nitric acid** oxidises: it eats copper and silver too, giving off brown
   nitrogen dioxide. Strong, it leaves iron and aluminium alone (they
   passivate); dilute, it eats them. Mixed with hydrochloric acid it turns
@@ -260,12 +261,16 @@ and liquid propane boils and burns on the right.
   what it holds at its temperature (sugar and copper sulfate far more hot).
   Brine is heavy and sinks under fresh water, and freezes colder; strong
   sugar water is a thick syrup. Boil a solution dry and the crystals are
-  left; cool a hot strong one and crystals come out of it. (Solar salt, the
-  heat-storage nitrate, is now called that; plain "Salt" is table salt.)
-- **Metal salts**: one Metal salt button (and Metal salt solution), with a
-  metal and an acid part to pick: copper sulfate, silver nitrate, iron(III)
-  chloride, sodium carbonate, potassium nitrite, ammonium chloride and
-  over a hundred more real salts, from one material slot.
+  left; cool a hot strong one and crystals come out of it. (Solar salt is
+  the heat-storage nitrate; table salt is Na⁺ Cl⁻ in Salt or oxide.)
+- **Acids, bases and salts**: two buttons, Solution (Liquids) and Salt or
+  oxide (Solids), each with an ion picker: click a cation, then the anion
+  it's paired with (only the real pairs are offered). Acids, aqua regia,
+  lye, salt water, copper sulfate, silver nitrate, iron(III) chloride,
+  sodium carbonate, ammonium chloride, table salt, slaked lime, quicklime,
+  any metal's oxide and over a hundred more, from two material slots.
+  Middle click (or Alt+click) anything in the world to pick up exactly
+  what it is, aqua regia included.
   - Every solution is two parts, a cation (H⁺, NH₄⁺ or a metal, iron,
     chromium and tin in either of their two states) and an anion (sulfate,
     chloride, nitrate, hydroxide, carbonate, nitrite, sulfite, aluminate,

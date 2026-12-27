@@ -107,7 +107,7 @@ pub struct App {
     pub strength: f32,
     /// A painted metal salt: which cation (in `salts::cations()`), which
     /// anion.
-    pub salt_metal: f32,
+    pub salt_cat: forge_sim::salts::Cat,
     pub salt_acid: u16,
     /// The layer a painted port sends to (0: the world).
     pub port_to: f32,
@@ -179,7 +179,7 @@ impl App {
             flow_set: 20.0,
             clock_s: 1.0,
             strength: 1.0,
-            salt_metal: forge_sim::salts::cations().iter().position(|&c| c == forge_sim::salts::Cat::M(1, false)).unwrap_or(0) as f32,
+            salt_cat: forge_sim::salts::Cat::M(1, false),
             salt_acid: forge_sim::solution::SULFATE,
             port_to: 1.0,
             cooler_t: 253.15,
@@ -234,6 +234,7 @@ impl App {
         match self.paint_material() {
             mat::ALLOY => self.alloy.name.clone(),
             mat::MOLTEN_ALLOY => format!("Molten {}", self.alloy.name.to_lowercase()),
+            mat::METAL_SALT | mat::METAL_SALT_SOL => salt_label(self.salt_pair()),
             m => mat::get(m).name.to_string(),
         }
     }
@@ -282,9 +283,7 @@ impl App {
     }
 
     pub fn salt_pair(&self) -> forge_sim::salts::Pair {
-        let cs = forge_sim::salts::cations();
-        let c = cs[(self.salt_metal.round() as usize).min(cs.len() - 1)];
-        forge_sim::salts::Pair::new(c, self.salt_acid)
+        forge_sim::salts::Pair::new(self.salt_cat, self.salt_acid)
     }
 
     pub fn open_menu(&mut self, tab: Option<Tab>) {
@@ -879,13 +878,71 @@ fn group_y(g: usize) -> f32 {
 /// Tools: material swatch, erase/heat/cool/axles.
 const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 6.0 * (BTN + 2.0) + 10.0;
 
-/// The metal salt picker's height.
-const SALT_H: f32 = 31.0 + 48.0 + 18.0;
+/// The ion picker: cation chips a row.
+const SALT_COLS: usize = 4;
+
+/// The anions the picker offers cation c (crystals: salts and oxides;
+/// solutions: salts, acids, ammonia water, aqua regia).
+pub fn salt_anions(c: forge_sim::salts::Cat, crystal: bool) -> Vec<u16> {
+    use forge_sim::salts::{self, an, Kind, Pair};
+    const ALL: [u16; 11] = [an::SULFATE, an::CHLORIDE, an::NITRATE, an::AQUA, an::HYDROXIDE, an::CARBONATE, an::NITRITE, an::SULFITE, an::ALUMINATE, an::ZINCATE, an::OXIDE];
+    ALL.into_iter()
+        .filter(|&a| {
+            if a == an::OXIDE {
+                return crystal && salts::oxide_mat(c).is_some();
+            }
+            match salts::kind(Pair::new(c, a)) {
+                Some(Kind::Salt(_)) => true,
+                Some(Kind::Acid { .. } | Kind::Volatile { .. }) => !crystal,
+                _ => false,
+            }
+        })
+        .collect()
+}
+
+fn anion_label(a: u16) -> &'static str {
+    use forge_sim::salts::an;
+    match a {
+        an::SULFATE => "SO₄²⁻",
+        an::CHLORIDE => "Cl⁻",
+        an::NITRATE => "NO₃⁻",
+        an::AQUA => "Regia",
+        an::HYDROXIDE => "OH⁻",
+        an::CARBONATE => "CO₃²⁻",
+        an::NITRITE => "NO₂⁻",
+        an::SULFITE => "SO₃²⁻",
+        an::ALUMINATE => "AlO₂⁻",
+        an::ZINCATE => "ZnO₂²⁻",
+        _ => "O²⁻",
+    }
+}
+
+/// What the picker's choice is called.
+fn salt_label(p: forge_sim::salts::Pair) -> String {
+    use forge_sim::salts::{self, an};
+    match (p.a, salts::oxide_mat(p.c)) {
+        (an::OXIDE, Some((mat::OXIDE, aux))) => forge_sim::ore::oxide_name(aux),
+        (an::OXIDE, Some((m, _))) => mat::get(m).name.to_string(),
+        _ => match (p.c, p.a) {
+            (forge_sim::salts::Cat::M(k, _), an::HYDROXIDE) if mat::METALS[k].symbol == "Na" => "Sodium hydroxide (lye)".into(),
+            _ => salts::name(p),
+        },
+    }
+}
+
+/// The ion picker's height (cation chips, anion chips, the name).
+fn salt_h(app: &App) -> f32 {
+    use forge_sim::salts;
+    let crystal = app.material == mat::METAL_SALT;
+    let nc = salts::picker_cations().into_iter().filter(|&c| !salt_anions(c, crystal).is_empty()).count();
+    let na = salt_anions(app.salt_cat, crystal).len().max(1);
+    nc.div_ceil(SALT_COLS) as f32 * (18.0 + GAP) + 4.0 + na.div_ceil(3) as f32 * (18.0 + GAP) + 18.0
+}
 
 /// How tall the options under a category's list are.
 fn options_h(app: &App, g: Group) -> f32 {
     // A metal salt's metal and acid.
-    let salt = if matches!(app.material, mat::METAL_SALT | mat::METAL_SALT_SOL) && mat::get(app.material).group == g { SALT_H } else { 0.0 };
+    let salt = if matches!(app.material, mat::METAL_SALT | mat::METAL_SALT_SOL) && mat::get(app.material).group == g { salt_h(app) } else { 0.0 };
     salt + match g {
         Group::Metals => 70.0,
         Group::Solids | Group::Alloys => 26.0,
@@ -1202,31 +1259,30 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         app.vapour = false;
     }
     if matches!(app.material, mat::METAL_SALT | mat::METAL_SALT_SOL) && mat::get(app.material).group == g {
-        use forge_sim::salts::{self, an, Kind, Pair};
-        let cs = salts::cations();
-        let names: Vec<String> = cs.iter().map(|&c| salts::cat_label(c)).collect();
-        let n = cs.len() as f32 - 1.0;
-        c.slider("Metal", &mut app.salt_metal, 0.0, n, false, move |v| names[(v.round() as usize).min(names.len() - 1)].clone());
-        let cat = cs[(app.salt_metal.round() as usize).min(cs.len() - 1)];
-        let anions = [an::SULFATE, an::CHLORIDE, an::NITRATE, an::HYDROXIDE, an::CARBONATE, an::NITRITE, an::SULFITE];
-        // (Crystals need a salt; a solution may be ammonia water.)
+        use forge_sim::salts::{self, Cat};
         let crystal = app.material == mat::METAL_SALT;
-        let real = |a: u16| match salts::kind(Pair::new(cat, a)) {
-            Some(Kind::Salt(_)) => true,
-            Some(Kind::Volatile { .. }) => !crystal,
-            _ => false,
-        };
-        if !real(app.salt_acid) {
-            app.salt_acid = anions.into_iter().find(|&a| real(a)).unwrap_or(an::SULFATE);
+        // The ions: click one, then what it's paired with.
+        let cs: Vec<Cat> = salts::picker_cations().into_iter().filter(|&c| !salt_anions(c, crystal).is_empty()).collect();
+        if !cs.contains(&app.salt_cat) {
+            app.salt_cat = cs.iter().copied().find(|&c| c == Cat::M(1, false)).unwrap_or(cs[0]);
         }
-        let labels: Vec<&str> = anions.iter().zip(["SO₄", "Cl", "NO₃", "OH", "CO₃", "NO₂", "SO₃"]).map(|(&a, l)| if real(a) { l } else { "—" }).collect();
-        let on = anions.iter().position(|&a| a == app.salt_acid).unwrap_or(0);
-        if let Some(p) = c.chips(&labels, Some(on), 4, 20.0)
-            && real(anions[p])
-        {
-            app.salt_acid = anions[p];
+        let labels: Vec<String> = cs.iter().map(|&c| salts::cat_formula(c)).collect();
+        let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+        let on = cs.iter().position(|&c| c == app.salt_cat);
+        if let Some(k) = c.chips(&refs, on, SALT_COLS, 18.0) {
+            app.salt_cat = cs[k];
         }
-        let name = salts::name(Pair::new(cat, app.salt_acid));
+        c.y += 4.0;
+        let ans = salt_anions(app.salt_cat, crystal);
+        if !ans.contains(&app.salt_acid) {
+            app.salt_acid = ans[0];
+        }
+        let labels: Vec<&str> = ans.iter().map(|&a| anion_label(a)).collect();
+        let on = ans.iter().position(|&a| a == app.salt_acid);
+        if let Some(k) = c.chips(&labels, on, 3, 18.0) {
+            app.salt_acid = ans[k];
+        }
+        let name = salt_label(app.salt_pair());
         c.text(&name, c.x, c.y + 2.0, FS_S, col::FAINT);
         c.y += 18.0;
     }

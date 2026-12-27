@@ -3,7 +3,7 @@
 //!
 //! A solution cell's extra (`aux`) says what's dissolved (its cation and
 //! anion; hydrochloric acid, sulfuric and nitric acid, lye and salt water
-//! are their own materials, the rest "Metal salt solution"), its `fuel`
+//! are their own materials, the rest METAL_SALT_SOL, "Solution"), its `fuel`
 //! how much: equivalents (moles of charge) a litre, so that 12 is
 //! concentrated hydrochloric acid and a cell of it neutralises a cell of
 //! lye at 12. Sugar water's `fuel` is cells of sugar a cell.

@@ -70,7 +70,12 @@ fn acid_eats_zinc_with_hydrogen_but_not_copper() {
     assert_eq!(copper, 25, "copper untouched");
     assert!(salt > 20, "zinc chloride in solution: {salt}");
     assert!(h2 > 3, "hydrogen fizzed: {h2}");
-    assert!(tmax(&w, METAL_SALT_SOL) < 373.0, "warm, not boiling");
+    // (Warm, the warmest at the zinc; nothing boils off.)
+    let sol: Vec<usize> = (0..w.mat.len()).filter(|&i| matches!(w.mat[i], METAL_SALT_SOL | HCL)).collect();
+    let mean = sol.iter().map(|&i| w.t[i]).sum::<f32>() / sol.len() as f32;
+    assert!(mean > 296.0 && mean < 340.0, "warm: {mean:.0} K");
+    assert_eq!(w.count(STEAM), 0, "not boiling");
+    assert!(tmax(&w, METAL_SALT_SOL) < 410.0, "not much hotter at the zinc");
 }
 
 #[test]
