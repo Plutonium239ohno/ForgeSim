@@ -16,20 +16,23 @@
 //! - Strong solutions are denser (brine sinks under fresh water), freeze
 //!   colder and boil hotter; syrup is thick.
 
-use crate::mat::{self, Mat, Transition, HCL, ICE, LYE, METAL_SALT, METAL_SALT_SOL, METALS, NACL, NMETALS, STEAM, SUGAR, SUGAR_WATER, SALT_WATER, SULFURIC, WATER};
+use crate::mat::{self, Mat, Transition, HCL, NITRIC, ICE, LYE, METAL_SALT, METAL_SALT_SOL, METALS, NACL, NMETALS, STEAM, SUGAR, SUGAR_WATER, SALT_WATER, SULFURIC, WATER};
 use crate::world::World;
 
 const AMOUNT: u16 = 0x3ff;
 const SCALE: f32 = 1000.0;
 
 pub fn is_solution(m: Mat) -> bool {
-    matches!(m, SALT_WATER | SUGAR_WATER | METAL_SALT_SOL | HCL | SULFURIC | LYE)
+    matches!(m, SALT_WATER | SUGAR_WATER | METAL_SALT_SOL | HCL | SULFURIC | LYE | NITRIC)
 }
 
 /// Acids and lye: solutions that never crystallise here (their amount is
 /// of the strongest, "concentrated").
+/// In nitric acid's extra: mixed with hydrochloric (aqua regia).
+pub const AQUA: u16 = 1 << 15;
+
 pub fn is_acid_or_base(m: Mat) -> bool {
-    matches!(m, HCL | SULFURIC | LYE)
+    matches!(m, HCL | SULFURIC | LYE | NITRIC)
 }
 
 /// Weight percent of the concentrated: 37 % hydrochloric, 98 % sulfuric,
@@ -38,6 +41,7 @@ fn concentrated(m: Mat) -> f32 {
     match m {
         HCL => 37.0,
         SULFURIC => 98.0,
+        NITRIC => 68.0,
         _ => 50.0,
     }
 }
@@ -67,7 +71,7 @@ pub fn crystal_of(solution: Mat) -> Mat {
 /// boiling).
 fn most(m: Mat) -> f32 {
     match m {
-        HCL | SULFURIC | LYE => 1.0,
+        HCL | SULFURIC | LYE | NITRIC => 1.0,
         SALT_WATER => 0.19,
         SUGAR_WATER => 1.0,
         _ => 0.9,
@@ -78,7 +82,7 @@ fn most(m: Mat) -> f32 {
 pub fn saturated(m: Mat, t: f32) -> f32 {
     let hot = ((t - 293.0) / 80.0).clamp(0.0, 1.0);
     match m {
-        HCL | SULFURIC | LYE => 1.0,
+        HCL | SULFURIC | LYE | NITRIC => 1.0,
         // Salt: much the same hot or cold.
         SALT_WATER => 0.17 + 0.02 * hot,
         // Sugar: twice its weight cold, nearly five times hot.
@@ -142,7 +146,8 @@ fn salt_color(k: usize) -> [u8; 3] {
 pub fn color(m: Mat, aux: u16) -> [u8; 3] {
     let base = mat::get(WATER).color;
     let (tint, full) = match m {
-        HCL | SULFURIC | LYE => (mat::get(m).color, 1.0),
+        NITRIC if aux & AQUA != 0 => ([232, 150, 60], 1.0),
+        HCL | SULFURIC | LYE | NITRIC => (mat::get(m).color, 1.0),
         SALT_WATER => ([95, 125, 190], 0.17),
         SUGAR_WATER => ([205, 165, 85], 0.9),
         _ => (salt_color(metal_of(aux)), 0.12),
@@ -160,6 +165,7 @@ pub fn crystal_color(aux: u16) -> [u8; 3] {
 pub fn weight(m: Mat, aux: u16) -> f32 {
     let per = match m {
         HCL => 180.0,
+        NITRIC => 410.0,
         SULFURIC => 840.0,
         LYE => 520.0,
         SALT_WATER => 1200.0,
@@ -194,6 +200,9 @@ pub fn metal_salt_name(aux: u16) -> String {
 
 /// Name of a solution cell ("Salt water, 40 % saturated").
 pub fn name(m: Mat, aux: u16, t: f32) -> String {
+    if m == NITRIC && aux & AQUA != 0 {
+        return format!("Aqua regia, {:.0} %", amount(m, aux) * concentrated(m));
+    }
     if is_acid_or_base(m) {
         return format!("{}, {:.0} %", mat::get(m).name, amount(m, aux) * concentrated(m));
     }
@@ -213,6 +222,8 @@ pub fn transitions(m: Mat, aux: u16, p: f32) -> (Option<Transition>, Option<Tran
     let a = amount(m, aux);
     let (up_k, down_k) = match m {
         HCL => (10.0, 30.0),
+        // (68 % nitric acid boils at 121 °C.)
+        NITRIC => (48.0, 40.0),
         // (98 % sulfuric acid boils at 337 °C.)
         SULFURIC => (240.0, 20.0),
         LYE => (45.0, 15.0),

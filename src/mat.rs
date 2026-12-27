@@ -422,6 +422,13 @@ pub const MELT: Mat = ACETONE + 32;
 /// A metal's oxide (the metal in its extra, as a salt's): magnesia, lime's
 /// cousins, titania... what metals burn to that have no oxide of their own.
 pub const OXIDE: Mat = ACETONE + 33;
+/// More reactions (see `reactions`).
+pub const CO: Mat = ACETONE + 34;
+pub const SULFUR: Mat = ACETONE + 35;
+/// Sulfur dioxide (its extra 1: trioxide, made over a catalyst).
+pub const SO2: Mat = ACETONE + 36;
+pub const NITRIC: Mat = ACETONE + 37;
+pub const NO2: Mat = ACETONE + 38;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -1347,6 +1354,13 @@ fn build() -> Vec<Material> {
     v.push(Material { name: "Melt", kind: K::Liquid, group: G::Hidden, color: [150, 64, 30], rho: 3000.0, weight: 3000.0, cp: 1000.0, k: 1.5, down: tr(1450.0, STONE, 400e3), flow: Flow::Visc { mu: 2.0, tref: 2000.0, b: 15000.0 }, desc: "melted oxide or ceramic: freezes back to what it was", ..BASE });
     v.push(Material { group: G::Hidden, ..oxide("Metal oxide", [236, 236, 230], 3600.0, 2500.0, "what a metal burns to: magnesium's, lithium's, sodium's, titanium's... white. Carbon gives back the ones it can (zinc, nickel); a more reactive metal any (a thermite)") });
     assert_eq!(v.len() - 1, OXIDE as usize);
+    // ---- More reactions (see `reactions`) ----
+    v.push(Material { rho: 789.0, k: 0.025, molar: 0.028, burn: flash(burn(880.0, 10.1e6, 0.57, 4e-5, CO2, 0.0), 20.0), ..gas("Carbon monoxide", [200, 200, 212], 1.17, 1040.0, "from carbon short of air, carbon dioxide over hot carbon, or steam over it (with hydrogen: water gas): burns blue to carbon dioxide; takes the oxygen from hot iron and copper ore it flows through, as in a blast furnace") });
+    v.push(Material { name: "Sulfur", kind: K::Powder, group: G::Solids, color: [232, 212, 60], rho: 2070.0, weight: 1240.0, cp: 710.0, k: 0.2, burn: burn(520.0, 9.3e6, 1.0, 2e-5, SO2, 0.0), desc: "yellow: burns with a blue flame to sulfur dioxide. Mixed with charcoal and solar salt (saltpetre) and lit: gunpowder", ..BASE });
+    v.push(Material { rho: 1460.0, k: 0.009, molar: 0.064, ..gas("Sulfur dioxide", [222, 222, 196], 2.62, 620.0, "choking, heavy: from burning sulfur; in water, a weak acid (acid rain). With air over hot platinum or vanadium (~430-630 °C) it turns to trioxide, which water takes up as strong sulfuric acid") });
+    v.push(Material { weight: 1410.0, ..watery("Nitric acid", [232, 222, 168], "painted at 68 %: dissolves copper and silver with brown fumes, which hydrochloric acid can't; mixed with hydrochloric acid (aqua regia), even gold and platinum. Strong, it leaves iron and aluminium alone (passivated). With glycerol: nitroglycerin (keep it cold)") });
+    v.push(Material { rho: 1440.0, k: 0.014, molar: 0.046, ..gas("Nitrogen dioxide", [160, 74, 32], 1.88, 800.0, "brown, choking: from nitric acid on metals, and ammonia burnt over hot platinum; dissolves in water into nitric acid") });
+    assert_eq!(v.len() - 1, NO2 as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);

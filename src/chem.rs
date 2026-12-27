@@ -151,7 +151,7 @@ pub fn step(w: &mut World, dh: f32) {
     let _ = n;
     w.each_awake(|w, i| {
         let m = w.mat[i];
-        if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) && !(m == SAND && w.t[i] > 1420.0) {
+        if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) && !(m == SAND && w.t[i] > 1420.0) && !(m == STEAM && w.t[i] > 700.0) {
             return;
         }
         let (x, y) = (i % w.w, i / w.w);
@@ -171,6 +171,8 @@ pub fn step(w: &mut World, dh: f32) {
         match m {
             // ---- Thermites: a metal taking a less reactive one's oxygen ----
             _ if crate::ore::is_oxide(m) && crate::ore::thermite(w, i) => {}
+            // ---- Gas chemistry, furnace gases, sulfur ----
+            _ if crate::reactions::reacts(m) && crate::reactions::react(w, i, dh) => {}
             // ---- Cracking: heavy oil breaks into lighter above ~450 °C ----
             // Tar into heavy oil vapour (and coke), each fraction into the
             // next lighter, gasoline into cracked gas (propane, methane,

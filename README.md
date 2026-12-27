@@ -211,6 +211,11 @@ and liquid propane boils and burns on the right.
   its salt (copper's blue, iron's rust brown), and an iron nail in copper
   sulfate comes out coppered. Acid fizzes carbon dioxide off limestone;
   strong sulfuric acid chars sugar and wood black, and gets hot diluted.
+- **Nitric acid** oxidises: it eats copper and silver too, giving off brown
+  nitrogen dioxide. Strong, it leaves iron and aluminium alone (they
+  passivate); dilute, it eats them. Mixed with hydrochloric acid it turns
+  orange: aqua regia, which takes even gold and platinum. Poured onto
+  glycerol it makes nitroglycerin and heat, so keep it cold.
 - **Electrolysis**: an anode and a cathode (Devices) are the two ends of a
   supply (link a switch to turn them on and off). Anything that conducts
   and touches one carries its charge: metals, alloys, coke and charcoal,
@@ -220,11 +225,26 @@ and liquid propane boils and burns on the right.
   dip into the same body of liquid that conducts, it splits: water gives hydrogen
   and oxygen; salt water gives chlorine and hydrogen and turns to lye round
   the cathode; a metal's salt plates its metal onto the cathode (copper out
-  of copper sulfate); molten salt gives sodium and chlorine.
+  of copper sulfate); molten salt gives sodium and chlorine; molten
+  alumina gives aluminium and oxygen.
 - **Gases**: hydrogen and chlorine, lit, flash through the mixture to
   hydrogen chloride; chlorine burns sodium to salt and hot metals to their
   salts. Hydrogen chloride dissolves in water into hydrochloric acid, and
   meeting ammonia makes a white smoke of ammonium chloride.
+- **Industrial gases** (use the pressure tool, P):
+  - Nitrogen and hydrogen over hot iron, pumped above ~50 atm, make ammonia
+    (four volumes of gas become two, so the pressure falls). Hot and below
+    ~10 atm, ammonia breaks back down.
+  - Ammonia rising through a hot platinum gauze in air burns to nitrogen
+    dioxide, which dissolves in water as nitric acid.
+  - Sulfur burns blue to sulfur dioxide, which turns water weakly acidic.
+    Over hot platinum or vanadium with air (about 430–630 °C) it becomes
+    trioxide, which water takes up as strong sulfuric acid.
+- **Carbon monoxide**: carbon dioxide over hot carbon turns into it (twice
+  the gas), and steam over hot carbon gives water gas (carbon monoxide and
+  hydrogen). It burns blue, and it takes the oxygen from hot iron ore or
+  copper oxide as it flows through, the way a blast furnace works. Slaked
+  lime soaks up carbon dioxide and sets back to limestone.
 - **Ores and smelting**: malachite (green copper ore) roasts to copper
   oxide; on hot charcoal or coke these give copper, cassiterite gives
   molten tin, and calamine gives zinc as vapour (zinc boils cooler than it
@@ -246,7 +266,8 @@ and liquid propane boils and burns on the right.
   iron back (a bloomery). Mix rust and aluminium powder and light it: a
   thermite, white hot without air (see Thermites below).
 - Gunpowder, TNT and nitroglycerin: detonations shatter brittle solids and
-  throw loose things.
+  throw loose things. Sulfur, charcoal and solar salt (saltpetre) mixed and
+  lit go off as gunpowder.
 
 **Machines and signals**
 - Select solids and press M: they become one rigid object that falls,

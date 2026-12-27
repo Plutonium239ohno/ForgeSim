@@ -28,6 +28,7 @@ fn ions(m: Mat) -> f32 {
     match m {
         HCL => 12_000.0,
         SULFURIC => 36_000.0,
+        NITRIC => 15_000.0,
         _ => 19_000.0,
     }
 }
@@ -89,7 +90,7 @@ pub fn metal_in(w: &World, j: usize) -> Option<usize> {
 
 /// Cells that react here (acids, lye, salts' solutions, lime).
 pub fn reacts(m: Mat) -> bool {
-    matches!(m, HCL | SULFURIC | LYE | METAL_SALT_SOL | QUICKLIME | LIMESTONE | COKE | CHARCOAL)
+    matches!(m, HCL | SULFURIC | NITRIC | LYE | METAL_SALT_SOL | QUICKLIME | LIMESTONE | COKE | CHARCOAL)
 }
 
 fn charrable(w: &World, j: usize) -> bool {
@@ -144,21 +145,27 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
     let (dx, dy) = N4[w.rng.below(4)];
     let Some(j) = w.nb(x, y, dx, dy) else { return false };
     let n = w.mat[j];
-    let acid = matches!(m, HCL | SULFURIC);
+    let acid = matches!(m, HCL | SULFURIC | NITRIC);
     let s = if solution::is_solution(m) { amount(m, w.aux[i]) } else { 0.0 };
     match (m, n) {
         (QUICKLIME, WATER) => slake(w, i, j, dt),
-        (HCL | SULFURIC, LYE) => neutralise(w, i, j, dt),
-        (LYE, HCL | SULFURIC) => neutralise(w, j, i, dt),
-        (HCL | SULFURIC, LIMESTONE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 27_000.0, CALCIUM_K, 15e3, Some(CO2)),
-        (HCL | SULFURIC, HEMATITE | MAGNETITE | WUSTITE) => dissolve(w, i, j, s, 0.3 * s * dt, 3.0, 33_000.0, 0, 30e3, None),
+        (HCL | SULFURIC | NITRIC, LYE) => neutralise(w, i, j, dt),
+        (LYE, HCL | SULFURIC | NITRIC) => neutralise(w, j, i, dt),
+        // Nitric and hydrochloric acid mix into aqua regia.
+        (NITRIC, HCL) => aqua_regia(w, i, j, dt),
+        (HCL, NITRIC) => aqua_regia(w, j, i, dt),
+        // Nitric acid and glycerol: nitroglycerin, and heat: warm, it
+        // goes off.
+        (NITRIC, GLYCEROL) if s > 0.5 => nitrate(w, i, j, dt),
+        (HCL | SULFURIC | NITRIC, LIMESTONE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 27_000.0, CALCIUM_K, 15e3, Some(CO2)),
+        (HCL | SULFURIC | NITRIC, HEMATITE | MAGNETITE | WUSTITE) => dissolve(w, i, j, s, 0.3 * s * dt, 3.0, 33_000.0, 0, 30e3, None),
         // Malachite fizzes (Cu₂CO₃(OH)₂, two coppers a formula); copper
         // oxide goes quietly; calamine (ZnCO₃) fizzes.
-        (HCL | SULFURIC, MALACHITE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 36_000.0, 1, 30e3, Some(CO2)),
-        (HCL | SULFURIC, COPPER_OXIDE) => dissolve(w, i, j, s, 0.6 * s * dt, 2.0, 79_000.0, 1, 60e3, None),
-        (HCL | SULFURIC, CALAMINE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 35_000.0, zinc(), 20e3, Some(CO2)),
-        (HCL | SULFURIC, QUICKLIME) => dissolve(w, i, j, s, 3.0 * s * dt, 2.0, 59_600.0, CALCIUM_K, 190e3, None),
-        (HCL | SULFURIC, HYDROXIDE) => {
+        (HCL | SULFURIC | NITRIC, MALACHITE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 36_000.0, 1, 30e3, Some(CO2)),
+        (HCL | SULFURIC | NITRIC, COPPER_OXIDE) => dissolve(w, i, j, s, 0.6 * s * dt, 2.0, 79_000.0, 1, 60e3, None),
+        (HCL | SULFURIC | NITRIC, CALAMINE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 35_000.0, zinc(), 20e3, Some(CO2)),
+        (HCL | SULFURIC | NITRIC, QUICKLIME) => dissolve(w, i, j, s, 3.0 * s * dt, 2.0, 59_600.0, CALCIUM_K, 190e3, None),
+        (HCL | SULFURIC | NITRIC, HYDROXIDE) => {
             let k = metal_of(w.aux[j]);
             dissolve(w, i, j, s, 2.0 * s * dt, 2.0, 30_000.0, k, 60e3, None)
         }
@@ -170,13 +177,27 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
             let k = metal_in(w, j).unwrap_or(0);
             let r = reactivity(k);
             let by_lye = matches!(METALS[k].symbol, "Al" | "Zn");
-            if (acid && r.series > 4.0 && r.rate > 0.0) || (m == LYE && by_lye) {
+            let sym = METALS[k].symbol;
+            // Nitric acid oxidises: it takes copper, silver, mercury too
+            // (giving off brown nitrogen dioxide, not hydrogen); strong,
+            // it leaves iron, aluminium and chromium alone (a skin of
+            // oxide); with hydrochloric acid beside it (aqua regia), gold
+            // and the platinum metals.
+            let aqua = m == NITRIC && matches!(sym, "Au" | "Pt" | "Pd" | "Ir") && w.aux[i] & solution::AQUA != 0;
+            let passive = m == NITRIC && s > 0.6 && matches!(sym, "Fe" | "Al" | "Cr");
+            let nitric_takes = m == NITRIC && !passive && (r.series > 1.9 || aqua);
+            let rate = if m == NITRIC { r.rate.max(if aqua { 0.15 } else { 0.5 }) } else { r.rate };
+            if nitric_takes || (acid && m != NITRIC && r.series > 4.0 && r.rate > 0.0) || (m == LYE && by_lye) {
                 // (A powder, all surface, goes faster; a cell of metal,
                 // 20-odd cells of acid's work, goes in some seconds.)
                 let fine = if mat::get(n).kind == Kind::Powder { 4.0 } else { 1.0 } * 3.0;
                 let molar = METAL_BOIL[k].2;
                 let per_cell = METALS[k].rho / molar;
-                dissolve(w, i, j, s, r.rate * fine * s * dt, r.valence, per_cell, k, r.heat, Some(HYDROGEN))
+                // (Nitric acid's nitrate takes some of the acid as gas:
+                // half again as much acid a mole of metal.)
+                let (valence, gas) = if m == NITRIC { (r.valence * 2.0, NO2) } else { (r.valence, HYDROGEN) };
+                let heat = if m == NITRIC { r.heat.max(60e3) } else { r.heat };
+                dissolve(w, i, j, s, rate * fine * s * dt, valence, per_cell, k, heat, Some(gas))
             } else {
                 false
             }
@@ -198,6 +219,38 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
 
 fn zinc() -> usize {
     METALS.iter().position(|m| m.symbol == "Zn").unwrap_or(0)
+}
+
+/// Nitric acid cell n and hydrochloric h, mixing: both aqua regia (nitric
+/// acid with hydrochloric in it), their strength shared.
+fn aqua_regia(w: &mut World, n: usize, h: usize, dt: f32) -> bool {
+    w.mark(n);
+    if !w.rng.chance((3.0 * dt).min(1.0)) {
+        return true;
+    }
+    let a = (amount(NITRIC, w.aux[n]) + amount(HCL, w.aux[h])) * 0.5;
+    let aux = solution::with_amount(NITRIC, solution::AQUA, a);
+    w.aux[n] = aux;
+    w.mat[h] = NITRIC;
+    w.aux[h] = aux;
+    w.mark(h);
+    true
+}
+
+/// Nitric acid cell i and glycerol j: the glycerol nitrated, to
+/// nitroglycerin, and heat (its own nitrating; kept cool it's safe, warm
+/// past ~200 °C it goes off).
+fn nitrate(w: &mut World, i: usize, j: usize, dt: f32) -> bool {
+    w.mark(i);
+    if !w.rng.chance((1.5 * dt).min(1.0)) {
+        return true;
+    }
+    let t = w.t[j] + 30.0;
+    w.set(j, NITRO, t);
+    let s = amount(NITRIC, w.aux[i]);
+    solution::set_amount(w, i, s - 0.3);
+    w.t[i] += 30.0;
+    true
 }
 
 /// Calcium's index in METALS.
@@ -265,8 +318,14 @@ fn neutralise(w: &mut World, a: usize, b: usize, dt: f32) -> bool {
     let (used, left) = if ha <= hb { (a, b) } else { (b, a) };
     let lm = w.mat[left];
     let rest = (ha.max(hb) - n) / ions(lm);
-    w.mat[used] = SALT_WATER;
-    w.aux[used] = solution::with_amount(SALT_WATER, 0, salt);
+    if ma == NITRIC {
+        // Sodium nitrate: a sodium salt's solution.
+        w.mat[used] = METAL_SALT_SOL;
+        w.aux[used] = solution::with_amount(METAL_SALT_SOL, metal_code(OLD_METALS), n / SALT_MOL);
+    } else {
+        w.mat[used] = SALT_WATER;
+        w.aux[used] = solution::with_amount(SALT_WATER, 0, salt);
+    }
     solution::set_amount(w, left, rest);
     w.t[a] = ta;
     w.t[b] = tb;

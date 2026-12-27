@@ -66,8 +66,11 @@ pub fn conducts(m: Mat) -> bool {
 }
 
 /// How well liquid m conducts (and so how fast it splits): 0 if not.
-fn electrolyte(m: Mat) -> f32 {
+fn electrolyte(m: Mat, aux: u16) -> f32 {
     match m {
+        // Molten alumina (aluminium smelting: in industry dissolved in
+        // molten cryolite, to work at ~960 °C rather than 2070).
+        MELT if (aux & 0xFF) as Mat == ALUMINA => 0.5,
         WATER => 0.03,
         MOLTEN_NACL | SALT_WATER | HCL | SULFURIC | LYE | METAL_SALT_SOL => 1.0,
         SUGAR_WATER => 0.05,
@@ -157,7 +160,7 @@ pub fn trace(w: &mut World, live: &[u8]) {
                 nbs(li, i, &mut nb);
                 for &(l2, c2) in &nb {
                     let m2 = mats[l2][c2];
-                    if electrolyte(m2) > 0.0 {
+                    if electrolyte(m2, auxs[l2][c2]) > 0.0 {
                         faces.push((l2, c2, p == 2));
                     }
                 }
@@ -176,7 +179,7 @@ pub fn trace(w: &mut World, live: &[u8]) {
                 while let Some((l1, c1)) = stack.pop() {
                     nbs(l1, c1, &mut nb);
                     for &(l2, c2) in nb.iter().filter(|(l2, _)| *l2 == l1) {
-                        if body[l2][c2] == 0 && electrolyte(mats[l2][c2]) > 0.0 {
+                        if body[l2][c2] == 0 && electrolyte(mats[l2][c2], auxs[l2][c2]) > 0.0 {
                             body[l2][c2] = id;
                             stack.push((l2, c2));
                         }
@@ -209,12 +212,12 @@ pub fn step(w: &mut World, dh: f32) {
         }
         let j = c.liq as usize;
         let n = w.mat[j];
-        let e = electrolyte(n);
+        let e = electrolyte(n, w.aux[j]);
         if e == 0.0 || w.body[j] != 0 {
             continue;
         }
         // (An anode makes half as much oxygen as the cathode hydrogen.)
-        let half = if !c.cathode && !matches!(n, SALT_WATER | HCL | MOLTEN_NACL) { 0.5 } else { 1.0 };
+        let half = if !c.cathode && !matches!(n, SALT_WATER | HCL | MOLTEN_NACL | MELT) { 0.5 } else { 1.0 };
         if w.rng.chance((RATE * e * half * dt).min(1.0)) {
             split(w, j, c.cathode);
         }
@@ -229,6 +232,10 @@ fn split(w: &mut World, j: usize, cathode: bool) {
         match n {
             MOLTEN_NACL => {
                 w.set(j, metal_molten(OLD_METALS), t);
+            }
+            MELT => {
+                let al = METALS.iter().position(|m| m.symbol == "Al").unwrap_or(2);
+                w.set(j, metal_molten(al), t);
             }
             SALT_WATER => {
                 // Hydrogen off, the salt round it turned to lye (NaOH, a
@@ -258,6 +265,7 @@ fn split(w: &mut World, j: usize, cathode: bool) {
     } else {
         match n {
             MOLTEN_NACL | HCL => bubble(w, j, CHLORINE, t),
+            MELT => bubble(w, j, OXYGEN, t),
             SALT_WATER => {
                 if w.rng.chance(0.5) {
                     bubble(w, j, CHLORINE, t);
