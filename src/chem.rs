@@ -299,7 +299,7 @@ fn touching(w: &World, x: usize, y: usize, f: impl Fn(Mat) -> bool) -> Option<us
 
 /// Air with oxygen in it next to the cell.
 fn airy(w: &World, x: usize, y: usize) -> f32 {
-    N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).filter(|&j| w.mat[j] == EMPTY).map(|j| w.o2[j]).fold(0.0, f32::max)
+    N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).map(|j| w.air_o2(j)).fold(0.0, f32::max)
 }
 
 fn is_carbon(m: Mat) -> bool {
@@ -312,7 +312,8 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
     let t = w.t[i];
     match m {
         // ---- Iron: rusts in wet air, grows scale when hot in air ----
-        IRON => {
+        // (Powdered too: all surface, it rusts the same way.)
+        _ if m == IRON || Some(m) == powdered(IRON) => {
             let o2 = airy(w, x, y);
             if o2 > 0.05 && t > 900.0 {
                 w.mark(i);

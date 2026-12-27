@@ -121,7 +121,7 @@ fn ammonia(w: &mut World, i: usize, t: f32, dt: f32) -> bool {
     let (x, y) = (i % w.w, i / w.w);
     // Over hot platinum, with air beside it.
     if catalyst(w, i, &["Pt"]).is_some_and(|tc| tc > 1000.0) {
-        let air = N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).find(|&j| (w.mat[j] == EMPTY || w.mat[j] == OXYGEN) && w.o2[j] > 0.1);
+        let air = N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).find(|&j| w.mat[j] == OXYGEN || w.air_o2(j) > 0.08);
         if let Some(j) = air {
             w.mark(i);
             if w.rng.chance((20.0 * dt).min(1.0)) {
@@ -191,7 +191,7 @@ fn contact(w: &mut World, i: usize) -> bool {
         return false;
     }
     let (x, y) = (i % w.w, i / w.w);
-    let air = N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).find(|&j| (w.mat[j] == EMPTY || w.mat[j] == OXYGEN) && w.o2[j] > 0.05);
+    let air = N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).find(|&j| w.mat[j] == OXYGEN || w.air_o2(j) > 0.05);
     let Some(j) = air else { return false };
     w.mark(i);
     w.aux[i] = 1;

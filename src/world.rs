@@ -1048,6 +1048,17 @@ impl World {
         mat::gas_open(self.mat[i])
     }
 
+    /// Oxygen a reaction beside cell i can draw on, by volume: open air's,
+    /// or (less of it) the air in the gaps of a powder.
+    #[inline]
+    pub fn air_o2(&self, i: usize) -> f32 {
+        match self.mat[i] {
+            EMPTY => self.o2[i],
+            m if self.gd[i] >= 0.0 && mat::get(m).kind == Kind::Powder => self.o2[i] * 0.4,
+            _ => 0.0,
+        }
+    }
+
     /// The cell is just gas (no material in it).
     #[inline]
     pub fn holds_gas_only(&self, i: usize) -> bool {

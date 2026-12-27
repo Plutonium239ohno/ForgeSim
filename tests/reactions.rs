@@ -317,3 +317,31 @@ fn molten_alumina_electrolysed_gives_aluminium() {
     let n = w.count(metal_molten(al)) + w.count(metal_vapour(al)) + w.count(metal_solid(al));
     assert!(n > 3, "aluminium: {n}");
 }
+
+#[test]
+fn hot_iron_buried_in_sand_still_scales_from_the_air_in_its_gaps() {
+    let mut w = world(60, 60, Atmosphere::Air);
+    fill(&mut w, 10, 30, 50, 50, SAND, 1100.0);
+    fill(&mut w, 25, 38, 35, 42, IRON, 1100.0);
+    fill(&mut w, 9, 50, 51, 51, GLASS, 293.0);
+    for _ in 0..60 * 30 {
+        for i in 0..w.mat.len() {
+            if w.mat[i] == IRON || w.mat[i] == SAND {
+                w.t[i] = 1100.0;
+            }
+        }
+        w.step(1.0 / 60.0);
+    }
+    assert!(w.count(WUSTITE) > 0, "scale under the sand: {}", w.count(WUSTITE));
+}
+
+#[test]
+fn iron_powder_rusts_in_water() {
+    let mut w = world(60, 60, Atmosphere::Air);
+    tank(&mut w, 10, 20, 50, 50);
+    let fe = powdered(IRON).unwrap();
+    fill(&mut w, 10, 44, 50, 50, fe, 293.0);
+    fill(&mut w, 10, 38, 50, 44, WATER, 293.0);
+    run(&mut w, 60 * 20);
+    assert!(w.count(HEMATITE) > 0, "rust: {}", w.count(HEMATITE));
+}
