@@ -28,7 +28,7 @@
 use crate::acid::{SALT_MOL, metal_in, reactivity};
 use crate::mat::{self, *};
 use crate::signals::OFF;
-use crate::solution::{self, amount, metal_code, metal_of};
+use crate::solution::{self, amount, anion_of, metal_of, salt_code};
 use crate::world::World;
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
@@ -250,14 +250,25 @@ fn split(w: &mut World, j: usize, cathode: bool) {
             }
             METAL_SALT_SOL if reactivity(metal_of(w.aux[j])).series < 6.8 => {
                 // Plated out: the metal (a cell's worth of it from the
-                // salt of many cells), the solution left weaker.
+                // salt of many cells, so by chance); what the salt was of
+                // is left as its acid (copper sulfate: sulfuric acid, the
+                // water giving up oxygen at the anode for it).
                 let km = metal_of(w.aux[j]);
-                let have = amount(METAL_SALT_SOL, w.aux[j]);
+                let anion = anion_of(w.aux[j]);
+                let have = amount(METAL_SALT_SOL, w.aux[j]) * SALT_MOL;
                 let per_cell = METALS[km].rho / METAL_BOIL[km].2;
-                if w.rng.chance((have * SALT_MOL / per_cell * 8.0).min(1.0)) {
+                if w.rng.chance((have / per_cell).min(1.0)) {
                     w.set(j, metal_solid(km), t);
                 } else {
-                    solution::set_amount(w, j, have * 0.5);
+                    let acid = solution::acid_of(anion);
+                    let h = have * reactivity(km).valence;
+                    let ions = match acid {
+                        HCL => 12_000.0,
+                        SULFURIC => 36_000.0,
+                        NITRIC => 15_000.0,
+                        _ => 19_000.0,
+                    };
+                    w.set_aux(j, acid, t, solution::with_amount(acid, 0, h / ions));
                 }
             }
             _ => bubble(w, j, HYDROGEN, t),
@@ -361,7 +372,7 @@ pub fn gas(w: &mut World, i: usize, dh: f32) {
             if METALS[k].symbol == "Na" {
                 w.set(j, NACL, t.min(1300.0));
             } else {
-                w.set_aux(j, METAL_SALT, t.min(1300.0), metal_code(k));
+                w.set_aux(j, METAL_SALT, t.min(1300.0), salt_code(k, solution::CHLORIDE));
             }
             w.clear_cell(i);
         }

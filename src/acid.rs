@@ -20,7 +20,7 @@
 //!   quicklime and water slake into slaked lime, hot enough to boil it.
 
 use crate::mat::{self, *};
-use crate::solution::{self, amount, metal_code, metal_of};
+use crate::solution::{self, amount, anion_of, metal_code, metal_of, salt_code};
 use crate::world::World;
 
 /// H⁺ (or OH⁻) a m³ of the concentrated holds (mol).
@@ -275,8 +275,12 @@ fn dissolve(w: &mut World, i: usize, j: usize, s: f32, p: f32, valence: f32, per
     // The acid becomes the salt's solution (too much for it to hold comes
     // out as crystals).
     let a = took * if valence == 3.0 && gas.is_none() { 2.0 / 3.0 } else { 1.0 } / SALT_MOL;
+    // The salt of the acid that made it: hydrochloric acid's a chloride,
+    // sulfuric's a sulfate, nitric's a nitrate (aqua regia's, a chloride);
+    // lye's an aluminate or zincate.
+    let anion = solution::anion_from(m, w.aux[i]);
     w.mat[i] = METAL_SALT_SOL;
-    w.aux[i] = solution::with_amount(METAL_SALT_SOL, metal_code(k), a);
+    w.aux[i] = solution::with_amount(METAL_SALT_SOL, salt_code(k, anion), a);
     w.t[i] = t;
     w.mark(j);
     let (tj, used_up) = (w.t[j], w.fuel[j] <= 1e-3);
@@ -299,9 +303,9 @@ fn dissolve(w: &mut World, i: usize, j: usize, s: f32, p: f32, valence: f32, per
     true
 }
 
-/// Acid cell a and lye cell b neutralise as far as they can: salt water
-/// (common salt from hydrochloric acid; here sulfuric's sodium sulfate
-/// too) and heat.
+/// Acid cell a and lye cell b neutralise as far as they can, into the
+/// sodium salt of the acid (hydrochloric: common salt, salt water;
+/// sulfuric: sodium sulfate; nitric: sodium nitrate) and heat.
 fn neutralise(w: &mut World, a: usize, b: usize, dt: f32) -> bool {
     w.mark(a);
     if !w.rng.chance((8.0 * dt).min(1.0)) {
@@ -318,10 +322,14 @@ fn neutralise(w: &mut World, a: usize, b: usize, dt: f32) -> bool {
     let (used, left) = if ha <= hb { (a, b) } else { (b, a) };
     let lm = w.mat[left];
     let rest = (ha.max(hb) - n) / ions(lm);
-    if ma == NITRIC {
-        // Sodium nitrate: a sodium salt's solution.
+    let acid = if ma == LYE { mb } else { ma };
+    let acid_aux = if ma == LYE { w.aux[b] } else { w.aux[a] };
+    let anion = solution::anion_from(acid, acid_aux);
+    if anion != solution::CHLORIDE {
+        // (Na₂SO₄: a sulfate for every two H⁺; NaNO₃ one for each.)
+        let moles = if anion == solution::SULFATE { n / 2.0 } else { n };
         w.mat[used] = METAL_SALT_SOL;
-        w.aux[used] = solution::with_amount(METAL_SALT_SOL, metal_code(OLD_METALS), n / SALT_MOL);
+        w.aux[used] = solution::with_amount(METAL_SALT_SOL, salt_code(OLD_METALS, anion), moles / SALT_MOL);
     } else {
         w.mat[used] = SALT_WATER;
         w.aux[used] = solution::with_amount(SALT_WATER, 0, salt);
@@ -334,13 +342,20 @@ fn neutralise(w: &mut World, a: usize, b: usize, dt: f32) -> bool {
 }
 
 /// Lye cell l and metal salt solution cell c: the metal's hydroxide comes
-/// out (as far as the lye goes), leaving salt water.
+/// out (as far as the lye goes), leaving the sodium salt of its acid
+/// (copper sulfate: sodium sulfate; copper chloride: salt water).
 fn precipitate(w: &mut World, l: usize, c: usize, dt: f32) -> bool {
+    let k = metal_of(w.aux[c]);
+    let anion = anion_of(w.aux[c]);
+    // Sodium, potassium and lithium hydroxides are lye themselves; an
+    // aluminate or zincate is what lye makes, and stays in it.
+    if matches!(METALS[k].symbol, "Na" | "K" | "Li") || anion == solution::ATE {
+        return false;
+    }
     w.mark(l);
     if !w.rng.chance((6.0 * dt).min(1.0)) {
         return true;
     }
-    let k = metal_of(w.aux[c]);
     let have = amount(METAL_SALT_SOL, w.aux[c]) * SALT_MOL;
     let oh = ions(LYE) * amount(LYE, w.aux[l]);
     let n = have.min(oh / 2.0);
@@ -355,8 +370,16 @@ fn precipitate(w: &mut World, l: usize, c: usize, dt: f32) -> bool {
     }
     let rest = (oh - 2.0 * n) / ions(LYE);
     if rest < 0.01 {
-        w.mat[l] = SALT_WATER;
-        w.aux[l] = solution::with_amount(SALT_WATER, 0, 2.0 * n * 0.0584 / 2160.0);
+        // 2n sodium ions: as salt (2n NaCl), sodium sulfate (n) or
+        // sodium nitrate (2n).
+        if anion == solution::CHLORIDE {
+            w.mat[l] = SALT_WATER;
+            w.aux[l] = solution::with_amount(SALT_WATER, 0, 2.0 * n * 0.0584 / 2160.0);
+        } else {
+            let moles = if anion == solution::SULFATE { n } else { 2.0 * n };
+            w.mat[l] = METAL_SALT_SOL;
+            w.aux[l] = solution::with_amount(METAL_SALT_SOL, salt_code(OLD_METALS, anion), moles / SALT_MOL);
+        }
     } else {
         solution::set_amount(w, l, rest);
     }
@@ -381,7 +404,7 @@ fn displace(w: &mut World, c: usize, j: usize, dt: f32) -> bool {
     let out = if molten { metal_molten(kc) } else { metal_solid(kc) };
     let t = w.t[j];
     w.set(j, out, t);
-    w.aux[c] = solution::with_amount(METAL_SALT_SOL, metal_code(kj), a);
+    w.aux[c] = solution::with_amount(METAL_SALT_SOL, salt_code(kj, anion_of(w.aux[c])), a);
     true
 }
 

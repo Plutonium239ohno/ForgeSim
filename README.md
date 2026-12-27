@@ -206,10 +206,14 @@ and liquid propane boils and burns on the right.
 - **Acids and bases**: hydrochloric and sulfuric acid and lye, painted at
   any strength. Acid eats metals above hydrogen (zinc, iron, magnesium...
   not copper, silver or gold), fizzing hydrogen and leaving the metal's salt
-  in solution, and gets hot doing it; lye eats aluminium and zinc. Acid and
-  lye neutralise into hot salt water. Lye drops a metal's hydroxide out of
-  its salt (copper's blue, iron's rust brown), and an iron nail in copper
-  sulfate comes out coppered. Acid fizzes carbon dioxide off limestone;
+  in solution, and gets hot doing it; lye eats aluminium and zinc. Each
+  acid gives its own salt: hydrochloric a chloride, sulfuric a sulfate,
+  nitric a nitrate (lye: sodium aluminate or zincate). Acid and lye
+  neutralise, hot, into the sodium salt (hydrochloric acid gives salt
+  water, sulfuric sodium sulfate). Lye drops a metal's hydroxide out of its
+  salt (copper's blue, iron's rust brown), leaving the sodium salt of the
+  same acid; an iron nail in copper sulfate comes out coppered, and the
+  solution is iron sulfate. Acid fizzes carbon dioxide off limestone;
   strong sulfuric acid chars sugar and wood black, and gets hot diluted.
 - **Nitric acid** oxidises: it eats copper and silver too, giving off brown
   nitrogen dioxide. Strong, it leaves iron and aluminium alone (they
@@ -225,7 +229,8 @@ and liquid propane boils and burns on the right.
   dip into the same body of liquid that conducts, it splits: water gives hydrogen
   and oxygen; salt water gives chlorine and hydrogen and turns to lye round
   the cathode; a metal's salt plates its metal onto the cathode (copper out
-  of copper sulfate); molten salt gives sodium and chlorine; molten
+  of copper sulfate, leaving sulfuric acid); molten salt gives sodium and
+  chlorine; molten
   alumina gives aluminium and oxygen.
 - **Gases**: hydrogen and chlorine, lit, flash through the mixture to
   hydrogen chloride; chlorine burns sodium to salt and hot metals to their

@@ -8,7 +8,9 @@ use crate::world::{P_RANGE, SOUND_RANGE, Atmosphere, Edges, Gravity, Settings, W
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 6] = b"FORGE2";
+const MAGIC: &[u8; 6] = b"FORGE3";
+/// Before metal salts knew their acid.
+const MAGIC_2: &[u8; 6] = b"FORGE2";
 /// Saves from before the second block of metals: alloys hold 14 metals.
 const MAGIC_1: &[u8; 6] = b"FORGE1";
 /// Marks the gas section (older saves end before it).
@@ -87,7 +89,7 @@ pub fn peek(path: &Path) -> io::Result<Peek> {
     let mut f = std::io::BufReader::new(std::fs::File::open(path)?);
     let mut head = [0u8; 35];
     f.read_exact(&mut head)?;
-    if &head[..6] != MAGIC && &head[..6] != MAGIC_1 {
+    if &head[..6] != MAGIC && &head[..6] != MAGIC_2 && &head[..6] != MAGIC_1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save"));
     }
     let u = |k: usize| u32::from_le_bytes(head[k..k + 4].try_into().unwrap()) as usize;
@@ -218,9 +220,10 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?.read_to_end(&mut bytes)?;
     let mut r = Rd(&bytes);
-    let old = match r.take(6)? {
-        m if m == MAGIC => false,
-        m if m == MAGIC_1 => true,
+    let (old, salts_v1) = match r.take(6)? {
+        m if m == MAGIC => (false, false),
+        m if m == MAGIC_2 => (false, true),
+        m if m == MAGIC_1 => (true, true),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save")),
     };
     let (ww, hh) = (r.u32()? as usize, r.u32()? as usize);
@@ -266,6 +269,13 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
     let raw = r.take(n * 2)?;
     for (x, c) in w.aux.iter_mut().zip(raw.chunks_exact(2)) {
         *x = u16::from_le_bytes(c.try_into().unwrap());
+    }
+    if salts_v1 {
+        for (m, a) in w.mat.iter().zip(w.aux.iter_mut()) {
+            if *m == crate::mat::METAL_SALT_SOL {
+                *a = crate::solution::upgrade_salt_aux(*a);
+            }
+        }
     }
     let na = r.u32()? as usize;
     let nm = if old { crate::mat::OLD_METALS } else { r.take(1)?[0] as usize };

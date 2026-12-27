@@ -345,3 +345,56 @@ fn iron_powder_rusts_in_water() {
     run(&mut w, 60 * 20);
     assert!(w.count(HEMATITE) > 0, "rust: {}", w.count(HEMATITE));
 }
+
+/// The metal salt solutions in the world, by name.
+fn salts(w: &World) -> Vec<String> {
+    let mut v: Vec<String> = (0..w.mat.len()).filter(|&i| w.mat[i] == METAL_SALT_SOL).map(|i| solution::metal_salt_name(w.aux[i])).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+#[test]
+fn copper_in_nitric_acid_gives_copper_nitrate_not_sulfate() {
+    let mut w = world(60, 60, Atmosphere::Air);
+    tank(&mut w, 10, 20, 50, 50);
+    pour(&mut w, 10, 30, 50, 50, NITRIC, solution::painted(NITRIC, 0.5));
+    fill(&mut w, 15, 45, 25, 50, metal_solid(1), 293.0);
+    run(&mut w, 60 * 8);
+    assert_eq!(salts(&w), vec!["Copper nitrate".to_string()]);
+}
+
+#[test]
+fn each_acid_gives_its_own_salt() {
+    for (acid, s, want) in [(HCL, 0.9, "Copper chloride"), (SULFURIC, 0.3, "Copper sulfate"), (NITRIC, 0.5, "Copper nitrate")] {
+        let mut w = world(60, 60, Atmosphere::Air);
+        tank(&mut w, 10, 20, 50, 50);
+        pour(&mut w, 10, 30, 50, 50, acid, solution::painted(acid, s));
+        fill(&mut w, 15, 45, 25, 50, COPPER_OXIDE, 293.0);
+        run(&mut w, 60 * 6);
+        assert_eq!(salts(&w), vec![want.to_string()], "copper oxide in {}", get(acid).name);
+    }
+}
+
+#[test]
+fn sulfuric_acid_and_lye_give_sodium_sulfate_not_salt_water() {
+    let mut w = world(60, 60, Atmosphere::Air);
+    tank(&mut w, 10, 20, 50, 50);
+    pour(&mut w, 10, 40, 50, 50, SULFURIC, solution::painted(SULFURIC, 0.2));
+    pour(&mut w, 10, 30, 50, 40, LYE, solution::painted(LYE, 0.4));
+    run(&mut w, 60 * 4);
+    assert_eq!(w.count(SALT_WATER), 0, "no common salt from sulfuric acid");
+    assert_eq!(salts(&w), vec!["Sodium sulfate".to_string()]);
+}
+
+#[test]
+fn lye_on_copper_sulfate_leaves_sodium_sulfate() {
+    let mut w = world(60, 60, Atmosphere::Air);
+    tank(&mut w, 10, 20, 50, 50);
+    pour(&mut w, 10, 40, 50, 50, METAL_SALT_SOL, solution::painted(METAL_SALT_SOL, 1.0));
+    pour(&mut w, 10, 34, 50, 40, LYE, solution::painted(LYE, 0.3));
+    run(&mut w, 60 * 4);
+    assert!(w.count(HYDROXIDE) > 0, "copper hydroxide: {}", w.count(HYDROXIDE));
+    assert_eq!(w.count(SALT_WATER), 0, "no common salt from a sulfate");
+    assert!(salts(&w).contains(&"Sodium sulfate".to_string()), "{:?}", salts(&w));
+}

@@ -74,6 +74,8 @@ fn copper_plates_out_of_copper_sulfate() {
     let cu = w.count(metal_solid(1));
     assert!(cu > 3, "copper plated: {cu}");
     assert!(w.count(OXYGEN) > 3, "oxygen at the anode: {}", w.count(OXYGEN));
+    // What the copper was the salt of is left: sulfuric acid.
+    assert!(w.count(SULFURIC) > 0, "sulfuric acid left: {}", w.count(SULFURIC));
 }
 
 #[test]

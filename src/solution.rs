@@ -2,7 +2,9 @@
 //!
 //! A solution cell's extra (`aux`) holds how much is dissolved in it (the
 //! low 10 bits: thousandths of the most it can hold, `most`) and, for a
-//! metal's salt, which metal (the 6 bits above). Amounts are in crystal
+//! metal's salt, which metal (the top 6 bits) and which acid it's the salt
+//! of (the 2 below: sulfate, chloride, nitrate, or from lye an aluminate
+//! or zincate), leaving the low 8 for the amount (in 250ths). Amounts are in crystal
 //! cells: a liquid cell holding 0.17 has a sixth of a cell of salt in it
 //! (saturated, about as much as water holds).
 //!
@@ -21,6 +23,67 @@ use crate::world::World;
 
 const AMOUNT: u16 = 0x3ff;
 const SCALE: f32 = 1000.0;
+/// A metal's salt: amount in the low 8 bits.
+const SALT_AMOUNT: u16 = 0xff;
+const SALT_SCALE: f32 = 250.0;
+/// Which acid a metal's salt is of (bits 8-9).
+pub const SULFATE: u16 = 0;
+pub const CHLORIDE: u16 = 1;
+pub const NITRATE: u16 = 2;
+/// From lye: sodium aluminate, zincate.
+pub const ATE: u16 = 3;
+
+/// The bits of a solution's extra that hold its amount.
+fn amask(m: Mat) -> u16 {
+    if m == METAL_SALT_SOL { SALT_AMOUNT } else { AMOUNT }
+}
+
+fn scale(m: Mat) -> f32 {
+    if m == METAL_SALT_SOL { SALT_SCALE } else { SCALE }
+}
+
+/// What a solution is, without how much: its extra less the amount.
+pub fn code(m: Mat, aux: u16) -> u16 {
+    aux & !amask(m)
+}
+
+/// A metal's salt of an acid (the extra, before the amount).
+pub fn salt_code(k: usize, anion: u16) -> u16 {
+    metal_code(k) | (anion & 3) << 8
+}
+
+pub fn anion_of(aux: u16) -> u16 {
+    (aux >> 8) & 3
+}
+
+/// The salt an acid cell makes (its anion).
+pub fn anion_from(m: Mat, aux: u16) -> u16 {
+    match m {
+        HCL => CHLORIDE,
+        NITRIC if aux & AQUA != 0 => CHLORIDE,
+        NITRIC => NITRATE,
+        LYE => ATE,
+        _ => SULFATE,
+    }
+}
+
+/// The acid a metal's salt leaves when its metal is taken out of it (by
+/// electrolysis): sulfate sulfuric acid, nitrate nitric...
+pub fn acid_of(anion: u16) -> Mat {
+    match anion {
+        CHLORIDE => HCL,
+        NITRATE => NITRIC,
+        ATE => LYE,
+        _ => SULFURIC,
+    }
+}
+
+/// An old save's metal salt solution's extra (amount in 1000ths, no acid
+/// bits) in today's layout (as a sulfate).
+pub fn upgrade_salt_aux(aux: u16) -> u16 {
+    let a = (aux & AMOUNT).min(SCALE as u16) as f32 / SCALE;
+    (aux & 0xfc00) | (a * SALT_SCALE).round() as u16
+}
 
 pub fn is_solution(m: Mat) -> bool {
     matches!(m, SALT_WATER | SUGAR_WATER | METAL_SALT_SOL | HCL | SULFURIC | LYE | NITRIC)
@@ -94,11 +157,11 @@ pub fn saturated(m: Mat, t: f32) -> f32 {
 
 /// Amount dissolved (crystal cells) in a cell of solution m.
 pub fn amount(m: Mat, aux: u16) -> f32 {
-    (aux & AMOUNT).min(SCALE as u16) as f32 / SCALE * most(m)
+    (aux & amask(m)).min(scale(m) as u16) as f32 / scale(m) * most(m)
 }
 
 pub fn with_amount(m: Mat, aux: u16, a: f32) -> u16 {
-    (aux & !AMOUNT) | ((a / most(m)).clamp(0.0, 1.0) * SCALE).round() as u16
+    (aux & !amask(m)) | ((a / most(m)).clamp(0.0, 1.0) * scale(m)).round() as u16
 }
 
 /// A metal's code (the bits above the amount): copper 0, as painted.
@@ -127,7 +190,13 @@ pub fn painted(m: Mat, strength: f32) -> u16 {
 }
 
 /// A metal's salt's colour, dissolved (crystals: a little paler).
-fn salt_color(k: usize) -> [u8; 3] {
+fn salt_color(k: usize, anion: u16) -> [u8; 3] {
+    match (METALS[k].symbol, anion) {
+        // Copper chloride is green; iron(III) chloride yellow-brown.
+        ("Cu", CHLORIDE) => return [40, 160, 140],
+        ("Fe", CHLORIDE) => return [200, 150, 50],
+        _ => {}
+    }
     match METALS[k].symbol {
         "Cu" => [30, 105, 240],
         "Fe" => [150, 170, 80],
@@ -150,7 +219,7 @@ pub fn color(m: Mat, aux: u16) -> [u8; 3] {
         HCL | SULFURIC | LYE | NITRIC => (mat::get(m).color, 1.0),
         SALT_WATER => ([95, 125, 190], 0.17),
         SUGAR_WATER => ([205, 165, 85], 0.9),
-        _ => (salt_color(metal_of(aux)), 0.12),
+        _ => (salt_color(metal_of(aux), anion_of(aux)), 0.12),
     };
     let f = (amount(m, aux) / full).clamp(0.0, 1.0).sqrt();
     std::array::from_fn(|c| (base[c] as f32 + (tint[c] as f32 - base[c] as f32) * f) as u8)
@@ -158,7 +227,7 @@ pub fn color(m: Mat, aux: u16) -> [u8; 3] {
 
 /// Colour of a metal's salt crystals.
 pub fn crystal_color(aux: u16) -> [u8; 3] {
-    salt_color(metal_of(aux)).map(|c| (c as f32 * 0.85 + 30.0).min(255.0) as u8)
+    salt_color(metal_of(aux), anion_of(aux)).map(|c| (c as f32 * 0.85 + 30.0).min(255.0) as u8)
 }
 
 /// Density (kg/m³) of a solution cell.
@@ -195,7 +264,13 @@ pub fn strength_label(m: Mat, v: f32) -> String {
 
 pub fn metal_salt_name(aux: u16) -> String {
     let k = metal_of(aux);
-    if k == 1 { "Copper sulfate".into() } else { format!("{} salt", METALS[k].name) }
+    let name = METALS[k].name;
+    match anion_of(aux) {
+        CHLORIDE => format!("{name} chloride"),
+        NITRATE => format!("{name} nitrate"),
+        ATE => format!("Sodium {}ate", name.to_lowercase().trim_end_matches("ium")),
+        _ => format!("{name} sulfate"),
+    }
 }
 
 /// Name of a solution cell ("Salt water, 40 % saturated").
@@ -258,10 +333,10 @@ pub fn set_amount(w: &mut World, j: usize, a: f32) {
 pub fn same_or_water(w: &mut World, j: usize, m: Mat, aux: u16) -> bool {
     if w.mat[j] == WATER {
         w.mat[j] = m;
-        w.aux[j] = aux & !AMOUNT;
+        w.aux[j] = code(m, aux);
         return true;
     }
-    w.mat[j] == m && (m != METAL_SALT_SOL || metal_of(w.aux[j]) == metal_of(aux))
+    w.mat[j] == m && (m != METAL_SALT_SOL || code(m, w.aux[j]) == code(m, aux))
 }
 
 /// A solution or crystal cell's step: dissolving, evening out, dropping
@@ -277,7 +352,7 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
     if is_crystal(m) {
         // ---- Dissolving into water beside it ----
         let sol = solution_of(m);
-        let code = if m == METAL_SALT { w.aux[i] & !AMOUNT } else { 0 };
+        let code = if m == METAL_SALT { w.aux[i] & 0xff00 } else { 0 };
         if !(w.mat[j] == WATER || w.mat[j] == sol) || !w.rng.chance((2.0 * dt).min(1.0)) {
             return;
         }
@@ -311,7 +386,7 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
             // (As many cells as the excess, on average, become crystals;
             // the rest give theirs up to them.)
             let t = w.t[i];
-            let code = w.aux[i] & !AMOUNT;
+            let code = code(m, w.aux[i]);
             if w.rng.chance(a - sat) {
                 w.set_aux(i, crystal_of(m), t, if m == METAL_SALT_SOL { code } else { 0 });
             } else {
@@ -330,14 +405,15 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
         return;
     }
     // In whole steps of what's stored (halves rounded both up made salt).
-    let (ui, uj) = ((w.aux[i] & AMOUNT) as i32, (w.aux[j] & AMOUNT) as i32);
+    let am = amask(m);
+    let (ui, uj) = ((w.aux[i] & am) as i32, (w.aux[j] & am) as i32);
     let d = (ui - uj) / 2;
     if d.abs() < 2 {
         (w.mat[j], w.aux[j]) = was;
         return;
     }
-    w.aux[i] = (w.aux[i] & !AMOUNT) | (ui - d) as u16;
-    w.aux[j] = (w.aux[j] & !AMOUNT) | (uj + d) as u16;
+    w.aux[i] = (w.aux[i] & !am) | (ui - d) as u16;
+    w.aux[j] = (w.aux[j] & !am) | (uj + d) as u16;
     // Strong sulfuric acid diluted gets hot (~800 MJ a m³ of it, the
     // stronger it is the more), shared by the two.
     if m == SULFURIC {
@@ -348,7 +424,7 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
         w.t[j] += q / c;
     }
     for c in [i, j] {
-        if w.aux[c] & AMOUNT == 0 {
+        if w.aux[c] & am == 0 {
             w.mat[c] = WATER;
             w.aux[c] = 0;
         }
@@ -390,7 +466,7 @@ pub fn dried(w: &mut World, i: usize, from: Mat) {
     }
     if left > 0.0 && !is_acid_or_base(from) && w.rng.chance(left.min(1.0)) {
         w.mat[i] = crystal_of(from);
-        w.aux[i] = if from == METAL_SALT_SOL { aux & !AMOUNT } else { 0 };
+        w.aux[i] = if from == METAL_SALT_SOL { code(from, aux) } else { 0 };
         w.fuel[i] = 1.0;
     } else {
         w.aux[i] = 0;
