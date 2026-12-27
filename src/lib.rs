@@ -14,6 +14,7 @@ pub mod acid;
 pub mod electro;
 pub mod ore;
 pub mod reactions;
+pub mod salts;
 pub mod heat;
 pub mod air;
 pub mod airgpu;

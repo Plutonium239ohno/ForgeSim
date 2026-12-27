@@ -25,7 +25,7 @@
 //! acid, and meets ammonia in a white smoke of ammonium chloride, which
 //! heated goes back to the two gases.
 
-use crate::acid::{SALT_MOL, metal_in, reactivity};
+use crate::acid::{metal_in, reactivity};
 use crate::mat::{self, *};
 use crate::signals::OFF;
 use crate::solution::{self, amount, anion_of, metal_of, salt_code};
@@ -255,7 +255,7 @@ fn split(w: &mut World, j: usize, cathode: bool) {
                 // water giving up oxygen at the anode for it).
                 let km = metal_of(w.aux[j]);
                 let anion = anion_of(w.aux[j]);
-                let have = amount(METAL_SALT_SOL, w.aux[j]) * SALT_MOL;
+                let have = solution::salt_mol(w.aux[j]);
                 let per_cell = METALS[km].rho / METAL_BOIL[km].2;
                 if w.rng.chance((have / per_cell).min(1.0)) {
                     w.set(j, metal_solid(km), t);

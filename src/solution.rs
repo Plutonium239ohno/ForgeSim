@@ -141,8 +141,18 @@ fn most(m: Mat) -> f32 {
     }
 }
 
-/// What it holds at temperature t (saturated).
+/// What it holds at temperature t (saturated): of copper sulfate, for a
+/// metal's salt (see `saturated_aux`).
 pub fn saturated(m: Mat, t: f32) -> f32 {
+    saturated_aux(m, 0, t)
+}
+
+/// What solution m (with extra aux: which salt) holds at temperature t.
+pub fn saturated_aux(m: Mat, aux: u16, t: f32) -> f32 {
+    if m == METAL_SALT_SOL {
+        // (Up to the most a cell is stored holding.)
+        return crate::salts::saturated(metal_of(aux), anion_of(aux), t).min(most(m));
+    }
     let hot = ((t - 293.0) / 80.0).clamp(0.0, 1.0);
     match m {
         HCL | SULFURIC | LYE | NITRIC => 1.0,
@@ -186,8 +196,32 @@ pub fn metal_of(aux: u16) -> usize {
 /// The extra a solution is painted with: `strength` of saturated at room
 /// temperature (copper's, for a metal's salt).
 pub fn painted(m: Mat, strength: f32) -> u16 {
-    with_amount(m, 0, strength.clamp(0.0, 1.0) * saturated(m, 293.0))
+    painted_code(m, 0, strength)
 }
+
+/// The same for a particular metal's salt (`salt_code`).
+pub fn painted_code(m: Mat, code: u16, strength: f32) -> u16 {
+    with_amount(m, code, strength.clamp(0.0, 1.0) * saturated_aux(m, code, 293.0))
+}
+
+/// A cell of solution holding `mol` moles (a m³) of metal k as its salt
+/// of an acid: sodium's chloride is salt water.
+pub fn salt_solution(k: usize, anion: u16, mol: f32) -> (Mat, u16) {
+    if METALS[k].symbol == "Na" && anion == CHLORIDE {
+        // (Salt: 2160 kg/m³ of 58.4 g/mol.)
+        return (SALT_WATER, with_amount(SALT_WATER, 0, mol * 0.0584 / 2160.0));
+    }
+    (METAL_SALT_SOL, with_amount(METAL_SALT_SOL, salt_code(k, anion), mol / crate::salts::metal_mol_per_cell(k, anion)))
+}
+
+/// Moles of metal in a cell of metal salt solution.
+pub fn salt_mol(aux: u16) -> f32 {
+    amount(METAL_SALT_SOL, aux) * crate::salts::metal_mol_per_cell(metal_of(aux), anion_of(aux))
+}
+
+/// In a metal salt crystal's extra: it has lost its water (copper sulfate
+/// white, cobalt chloride blue).
+pub const DRY: u16 = 1;
 
 /// A metal's salt's colour, dissolved (crystals: a little paler).
 fn salt_color(k: usize, anion: u16) -> [u8; 3] {
@@ -219,7 +253,7 @@ pub fn color(m: Mat, aux: u16) -> [u8; 3] {
         HCL | SULFURIC | LYE | NITRIC => (mat::get(m).color, 1.0),
         SALT_WATER => ([95, 125, 190], 0.17),
         SUGAR_WATER => ([205, 165, 85], 0.9),
-        _ => (salt_color(metal_of(aux), anion_of(aux)), 0.12),
+        _ => (crate::salts::info(metal_of(aux), anion_of(aux)).map_or_else(|| salt_color(metal_of(aux), anion_of(aux)), |x| x.sol), 0.12),
     };
     let f = (amount(m, aux) / full).clamp(0.0, 1.0).sqrt();
     std::array::from_fn(|c| (base[c] as f32 + (tint[c] as f32 - base[c] as f32) * f) as u8)
@@ -227,6 +261,12 @@ pub fn color(m: Mat, aux: u16) -> [u8; 3] {
 
 /// Colour of a metal's salt crystals.
 pub fn crystal_color(aux: u16) -> [u8; 3] {
+    if let Some(x) = crate::salts::info(metal_of(aux), anion_of(aux)) {
+        return match x.dries {
+            Some((_, c)) if aux & DRY != 0 => c,
+            _ => x.crystal,
+        };
+    }
     salt_color(metal_of(aux), anion_of(aux)).map(|c| (c as f32 * 0.85 + 30.0).min(255.0) as u8)
 }
 
@@ -287,7 +327,7 @@ pub fn name(m: Mat, aux: u16, t: f32) -> String {
         SUGAR_WATER => "Sugar water".to_string(),
         _ => format!("{} solution", metal_salt_name(aux)),
     };
-    let s = amount(m, aux) / saturated(m, t);
+    let s = amount(m, aux) / saturated_aux(m, aux, t);
     format!("{what}, {:.0} % saturated", (s * 100.0).min(999.0))
 }
 
@@ -314,7 +354,7 @@ const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 /// Room for more in solution cell j at its temperature (crystal cells).
 fn room(w: &World, j: usize) -> f32 {
-    (saturated(w.mat[j], w.t[j]) - amount(w.mat[j], w.aux[j])).max(0.0)
+    (saturated_aux(w.mat[j], w.aux[j], w.t[j]) - amount(w.mat[j], w.aux[j])).max(0.0)
 }
 
 pub fn set_amount(w: &mut World, j: usize, a: f32) {
@@ -346,6 +386,9 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
     // faster, for heating and cooling.)
     let dt = dh / w.settings.heat_speed.max(1.0);
     let m = w.mat[i];
+    if m == METAL_SALT && crate::salts::heat(w, i, dh) {
+        return;
+    }
     let (x, y) = (i % w.w, i / w.w);
     let (dx, dy) = N4[w.rng.below(4)];
     let Some(j) = w.nb(x, y, dx, dy) else { return };
@@ -379,7 +422,7 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
     }
     let a = amount(m, w.aux[i]);
     // ---- Too strong for its temperature: crystals come out ----
-    let sat = saturated(m, w.t[i]);
+    let sat = saturated_aux(m, w.aux[i], w.t[i]);
     if a > sat * 1.02 && !is_acid_or_base(m) {
         w.mark(i);
         if w.rng.chance((0.5 * dh).min(1.0)) {
@@ -454,7 +497,7 @@ pub fn dried(w: &mut World, i: usize, from: Mat) {
         if !same_or_water(w, j, from, aux) {
             continue;
         }
-        let give = left.min(room(w, j).max(0.0) + 0.3 * saturated(from, w.t[j]));
+        let give = left.min(room(w, j).max(0.0) + 0.3 * saturated_aux(from, aux, w.t[j]));
         let give = give.min(most(from) - amount(from, w.aux[j]));
         if give <= 0.0 {
             (w.mat[j], w.aux[j]) = was;

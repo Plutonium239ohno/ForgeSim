@@ -258,12 +258,29 @@ and liquid propane boils and burns on the right.
   floats off the molten metal.
 - **Lime**: limestone above ~830 °C gives off carbon dioxide and turns to
   quicklime, which slakes with water, hot enough to boil it.
-- **Solutions**: salt, sugar and copper sulfate dissolve in water, up to
+- **Solutions**: salt, sugar and metal salts dissolve in water, up to
   what it holds at its temperature (sugar and copper sulfate far more hot).
   Brine is heavy and sinks under fresh water, and freezes colder; strong
   sugar water is a thick syrup. Boil a solution dry and the crystals are
   left; cool a hot strong one and crystals come out of it. (Solar salt, the
   heat-storage nitrate, is now called that; plain "Salt" is table salt.)
+- **Metal salts**: one Metal salt button (and Metal salt solution), with a
+  metal and an acid to pick: copper sulfate, silver nitrate, cobalt
+  chloride, saltpetre and about 50 more real salts.
+  - Each dissolves as far as it really does (handbook values). Saltpetre
+    takes nearly eight times as much boiling as cold; lithium sulfate and
+    gypsum take less hot; silver chloride and lead sulfate hardly dissolve
+    at all.
+  - Mix two solutions whose swap makes an insoluble salt and it drops out:
+    silver nitrate and salt water give white silver chloride, leaving
+    sodium nitrate; lead nitrate and sulfuric acid give lead sulfate,
+    leaving nitric acid.
+  - Heated, blue copper sulfate loses its water and goes white, pink cobalt
+    chloride goes blue, and green nickel chloride goes yellow. Hotter, most
+    nitrates break down into the oxide and brown fumes (copper nitrate at
+    170 °C, lead nitrate at 470 °C); silver nitrate leaves silver, gold
+    chloride leaves gold and chlorine, and sulfates break down far hotter.
+  - Potassium or sodium nitrate crystals work as saltpetre in gunpowder.
 - Crude oil boils off as gasoline, kerosene and diesel and leaves tar.
   Heavy oil cracks into lighter oil, coke and gas (propane, methane,
   hydrogen). The vapour fills its vessel and is too rich to burn there.

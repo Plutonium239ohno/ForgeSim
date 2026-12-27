@@ -311,7 +311,12 @@ fn gunpowder(w: &mut World, i: usize, t: f32) -> bool {
         return false;
     }
     let c = around(w, i, CHARCOAL);
-    let s = around(w, i, SALT);
+    // Saltpetre: solar salt, or sodium or potassium nitrate crystals.
+    let s: Vec<usize> = N8
+        .iter()
+        .filter_map(|&(dx, dy)| w.nb(x, y, dx, dy))
+        .filter(|&j| w.mat[j] == SALT || (w.mat[j] == METAL_SALT && crate::solution::anion_of(w.aux[j]) == crate::solution::NITRATE && matches!(METALS[crate::solution::metal_of(w.aux[j])].symbol, "Na" | "K")))
+        .collect();
     if c.is_empty() || s.is_empty() {
         return false;
     }
