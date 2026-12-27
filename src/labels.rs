@@ -124,6 +124,26 @@ pub(super) fn take_setting(app: &mut App, w: &World, i: usize) -> Option<String>
             said = Some(format!("Picked: {}", w.name(i)));
         }
     }
+    // An ore: its mineral and grade.
+    if m == mat::ORE {
+        use forge_sim::minerals::{elements, grade_of, mineral_of, MINERALS};
+        let k = mineral_of(w.aux[i]);
+        if let Some(e) = elements().iter().position(|&e| e == MINERALS[k].el) {
+            app.ore_els = 1 << e;
+        }
+        app.ore_mineral = Some(k);
+        app.ore_random = false;
+        app.ore_grade = grade_of(w.aux[i]);
+    }
+    // A crushed solid: that solid, powdered.
+    if m == mat::CRUSHED {
+        let (src, _) = forge_sim::minerals::crushed_from(w.aux[i]);
+        app.pick(src);
+        app.powdered = true;
+        app.molten = false;
+        app.vapour = false;
+        said = Some(format!("Picked: {}", w.name(i)));
+    }
     // An alloy: exactly its make-up (a mix of your own too).
     if matches!(m, mat::ALLOY | mat::MOLTEN_ALLOY) {
         app.alloy = forge_sim::alloy::make(w.alloys.get(w.aux[i]).comp);

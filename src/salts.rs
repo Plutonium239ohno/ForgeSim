@@ -47,7 +47,9 @@ pub mod an {
     pub const SULFITE: u16 = 9;
     /// O²⁻: oxides, only as solids being dissolved.
     pub const OXIDE: u16 = 10;
-    pub const COUNT: u16 = 11;
+    /// Sulfide (S²⁻): solids only, the ores (galena, cinnabar...).
+    pub const SULFIDE: u16 = 11;
+    pub const COUNT: u16 = 12;
 }
 use an::*;
 
@@ -152,7 +154,7 @@ pub fn charge(c: Cat) -> u32 {
 /// An anion's charge.
 pub fn an_charge(a: u16) -> u32 {
     match a {
-        SULFATE | CARBONATE | ZINCATE | SULFITE | OXIDE => 2,
+        SULFATE | CARBONATE | ZINCATE | SULFITE | OXIDE | SULFIDE => 2,
         _ => 1,
     }
 }
@@ -177,6 +179,7 @@ fn an_mass(a: u16) -> f32 {
         ZINCATE => 0.13345,
         AQUA => 0.05,
         SULFITE => 0.08006,
+        SULFIDE => 0.03206,
         _ => 0.016,
     }
 }
@@ -457,6 +460,21 @@ pub fn kind(p: Pair) -> Option<Kind> {
         (SULFITE, "Ca", _) => breaks(w(0.0043, 0.0011, 2.50), 873.0, Oxide),
         // ---- Lye's aluminate and zincate ----
         (ALUMINATE | ZINCATE, "Na" | "K", _) => w(40.0, 60.0, 2.0),
+        // ---- Sulfides: the ores. Insoluble, untouched by acids short of
+        // oxidising ones; roasted in air (from the temperature given) to
+        // the oxide and sulfur dioxide (mercury's and silver's to the
+        // metal): see `roast`. ----
+        (SULFIDE, "Cu", _) => ins(4.60, [40, 60, 130], 700.0, Oxide),
+        (SULFIDE, "Fe", false) => ins(4.61, [170, 140, 80], 700.0, Oxide),
+        (SULFIDE, "Pb", _) => ins(7.60, [120, 124, 132], 850.0, Oxide),
+        (SULFIDE, "Zn", _) => ins(4.09, [120, 80, 45], 950.0, Oxide),
+        (SULFIDE, "Hg", _) => ins(8.10, [200, 40, 40], 600.0, Metal),
+        (SULFIDE, "Ag", _) => ins(7.23, [50, 50, 55], 800.0, Metal),
+        (SULFIDE, "Ni", _) => ins(5.50, [200, 180, 90], 900.0, Oxide),
+        (SULFIDE, "Co", _) => ins(5.45, [150, 150, 160], 900.0, Oxide),
+        (SULFIDE, "Mo", _) => ins(5.06, [100, 105, 115], 850.0, Oxide),
+        (SULFIDE, "Sb", _) => ins(4.63, [90, 95, 105], 700.0, Oxide),
+        (SULFIDE, "Cd", _) => ins(4.82, [230, 180, 30], 950.0, Oxide),
         _ => return None,
     };
     Some(Kind::Salt(salt))
@@ -537,6 +555,7 @@ pub fn an_name(a: u16) -> &'static str {
         ZINCATE => "zincate",
         SULFITE => "sulfite",
         AQUA => "chloride",
+        SULFIDE => "sulfide",
         _ => "oxide",
     }
 }
@@ -557,6 +576,24 @@ pub fn name(p: Pair) -> String {
         (Cat::M(k, _), HYDROXIDE) if sym(k) == "Ag" => "Silver oxide".into(),
         (Cat::M(k, _), HYDROXIDE) if sym(k) == "Hg" => "Mercury oxide".into(),
         (Cat::M(k, _), CHLORIDE) if sym(k) == "Na" => "Salt".into(),
+        (Cat::M(k, _), SULFIDE) => {
+            let min = match sym(k) {
+                "Cu" => "covellite",
+                "Fe" => "pyrrhotite",
+                "Pb" => "galena",
+                "Zn" => "sphalerite",
+                "Hg" => "cinnabar",
+                "Ag" => "acanthite",
+                "Ni" => "millerite",
+                "Co" => "jaipurite",
+                "Mo" => "molybdenite",
+                "Sb" => "stibnite",
+                "Cd" => "greenockite",
+                _ => "",
+            };
+            let n = format!("{} sulfide", cat_name(p.c));
+            if min.is_empty() { n } else { format!("{n} ({min})") }
+        }
         (c, a) => format!("{} {}", cat_name(c), an_name(a)),
     }
 }
@@ -819,7 +856,12 @@ fn put_gas_part(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f32, a
             continue;
         }
         let (jx, jy) = (j % w.w, j / w.w);
-        let k = N4.iter().filter_map(|&(dx, dy)| w.nb(jx, jy, dx, dy)).find(|&k| w.mat[k] == EMPTY && w.body[k] == 0 && !to.contains(&k) && w.gd[k] >= 0.0 && w.gd[k] < full);
+        // (Into the emptiest open cell beside it: none, it isn't taken.)
+        let k = N4
+            .iter()
+            .filter_map(|&(dx, dy)| w.nb(jx, jy, dx, dy))
+            .filter(|&k| w.mat[k] == EMPTY && w.body[k] == 0 && !to.contains(&k) && w.gd[k] >= 0.0)
+            .min_by(|&a, &b| w.gd[a].total_cmp(&w.gd[b]));
         if let Some(k) = k {
             let (gj, gk) = (w.gd[j], w.gd[k]);
             w.o2[k] = (w.o2[k] * gk + w.o2[j] * gj) / (gj + gk).max(1e-9);
@@ -835,19 +877,17 @@ fn put_gas_part(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f32, a
         }
     }
     if keep.is_empty() {
-        // (Nowhere to push the air: it stays, and the gas joins it.)
-        keep = to;
+        // (Nowhere to push the air: no room for the gas here.)
+        return None;
     }
     let to = keep;
     let share = if all { total / to.len() as f32 } else { (total / to.len() as f32).min(LIFT) };
     let rest = (total - share * to.len() as f32).max(0.0) * MOL_PER_GD;
     for j in to {
         if w.mat[j] != g {
-            let air = w.gd[j].max(0.0);
-            let tm = (w.t[j] * air + t * share) / (air + share).max(1e-9);
+            // (Its air pushed out above: the gas alone.)
             w.set(j, g, t);
-            w.gd[j] = (share + air).max(0.05);
-            w.t[j] = tm;
+            w.gd[j] = share.max(1e-3);
         } else {
             let before = w.gd[j].max(0.0);
             let tm = (w.t[j] * before + t * share) / (before + share).max(1e-9);
@@ -902,7 +942,7 @@ fn an_gas(a: u16) -> (Mat, u16, f32) {
         CHLORIDE => (CHLORINE, 0, 0.5),
         CARBONATE => (CO2, 0, 1.0),
         HYDROXIDE => (STEAM, 0, 0.5),
-        SULFITE => (SO2, 0, 1.0),
+        SULFITE | SULFIDE => (SO2, 0, 1.0),
         _ => (NO2, 0, 1.0),
     }
 }
@@ -936,6 +976,9 @@ pub fn heat(w: &mut World, i: usize, dh: f32) -> bool {
     let Some((tb, leaves)) = x.breaks else { return false };
     if t < tb {
         return false;
+    }
+    if p.a == SULFIDE {
+        return roast(w, i, p, leaves, dt);
     }
     w.mark(i);
     // (Faster the hotter past it.)
@@ -998,8 +1041,77 @@ pub fn heat(w: &mut World, i: usize, dh: f32) -> bool {
     if w.fuel[i] > 1e-3 {
         return true;
     }
-    // Used up: what's left, from the whole cell's metal (by chance, by the
-    // mole).
+    residue(w, i, p, leaves);
+    true
+}
+
+/// A sulfide crystal cell i (pair p), hot enough, roasting in the air
+/// beside it: MS + 1½ O₂ → MO + SO₂ (mercury's and silver's: MS + O₂ → M +
+/// SO₂), letting out heat (~400 kJ a mole; it keeps itself going). As
+/// fast as the air brings oxygen: a cell of galena takes some five
+/// thousand cells of air's.
+fn roast(w: &mut World, i: usize, p: Pair, leaves: Leaves, dt: f32) -> bool {
+    let (x, y) = (i % w.w, i / w.w);
+    // (Air, oxygen, or the air mixed into a gas beside it: its own fumes.)
+    let o2_at = |w: &World, j: usize| match w.mat[j] {
+        EMPTY | OXYGEN => crate::acid::oxygen_at(w, j),
+        m if mat::get(m).kind == mat::Kind::Gas => w.o2[j].clamp(0.0, 1.0) * w.gd[j].max(0.0) * MOL_PER_GD,
+        _ => 0.0,
+    };
+    // (A cell of the air the flow brings stands for `gas_factor` cells'
+    // worth of it in heat time, as for a fire.)
+    let gf = w.gas_factor().max(1.0);
+    let air: Vec<(usize, f32)> = N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).map(|j| (j, o2_at(w, j) * gf)).filter(|&(_, o)| o > 0.0).collect();
+    w.mark(i);
+    let have: f32 = air.iter().map(|a| a.1).sum();
+
+    if have <= 0.0 {
+        return true;
+    }
+    let _ = dt;
+    let bite = BITE.min(w.fuel[i].max(0.0));
+    let (_, na, eq) = formula(p);
+    let formulas = bite * crystal_eq(p) * 1000.0 / eq;
+    let metal = matches!(leaves, Leaves::Metal);
+    let o2_per = na * if metal { 1.0 } else { 1.5 };
+    let need = formulas * o2_per;
+    let got = need.min(have);
+    let frac = got / need.max(1e-9);
+    let tg = w.t[i];
+    // (The fumes rise off it: let out a little above, not over the face
+    // the air comes to.)
+    let (from, here) = match air.iter().map(|a| a.0).find(|&j| j / w.w < y) {
+        Some(j) => match w.nb(j % w.w, j / w.w, 0, -1) {
+            Some(j2) if matches!(w.mat[j2], EMPTY) || w.mat[j2] == SO2 => (j2, true),
+            _ => (i, false),
+        },
+        None => (i, false),
+    };
+    if !put_gas(w, from, here, SO2, na * formulas * frac, tg) {
+        return true;
+    }
+    for &(j, o) in &air {
+        let mol = got * o / have / gf;
+        if matches!(w.mat[j], EMPTY | OXYGEN) {
+            crate::acid::take_oxygen(w, j, mol);
+        } else {
+            w.o2[j] = (w.o2[j] - mol / (w.gd[j].max(1e-6) * MOL_PER_GD)).max(0.0);
+            w.mark(j);
+        }
+    }
+    let heat = if metal { 240e3 } else { 400e3 } * formulas * frac;
+    let dtemp = heat * mat::VOL / w.cap(i).max(1e-9);
+    w.t[i] += dtemp.clamp(0.0, 300.0);
+    w.fuel[i] -= bite * frac;
+    if w.fuel[i] <= 1e-3 {
+        residue(w, i, p, leaves);
+    }
+    true
+}
+
+/// Crystal cell i (pair p) used up by breaking down or roasting: what's
+/// left, from the whole cell's metal (by chance, by the mole).
+fn residue(w: &mut World, i: usize, p: Pair, leaves: Leaves) {
     let mol = cat_mol_per_cell(p);
     let t = w.t[i];
     let (to, to_aux, per_cell) = match (p.c, leaves) {
@@ -1020,7 +1132,7 @@ pub fn heat(w: &mut World, i: usize, dh: f32) -> bool {
         }
         _ => {
             w.clear_cell(i);
-            return true;
+            return;
         }
     };
     if w.rng.chance((mol / per_cell).min(1.0)) {
@@ -1028,5 +1140,4 @@ pub fn heat(w: &mut World, i: usize, dh: f32) -> bool {
     } else {
         w.clear_cell(i);
     }
-    true
 }

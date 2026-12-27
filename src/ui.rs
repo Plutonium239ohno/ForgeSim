@@ -29,6 +29,8 @@ pub enum Mode {
     Cool,
     /// Pumping gas in (left) and out (right).
     Pressure,
+    /// Crushing solids to powder (left), pressing powders solid (right).
+    Crush,
     /// Putting in (and taking out) axles.
     Axle,
     /// Virtual wires from sensors to devices.
@@ -108,6 +110,12 @@ pub struct App {
     /// A painted metal salt: which cation (in `salts::cations()`), which
     /// anion.
     pub salt_cat: forge_sim::salts::Cat,
+    /// Ore: the elements picked (bit k: `minerals::elements()[k]`), the
+    /// mineral (when one element), Random, the grade.
+    pub ore_els: u64,
+    pub ore_mineral: Option<usize>,
+    pub ore_random: bool,
+    pub ore_grade: f32,
     pub salt_acid: u16,
     /// The layer a painted port sends to (0: the world).
     pub port_to: f32,
@@ -180,6 +188,10 @@ impl App {
             clock_s: 1.0,
             strength: 1.0,
             salt_cat: forge_sim::salts::Cat::M(1, false),
+            ore_els: 1,
+            ore_mineral: None,
+            ore_random: false,
+            ore_grade: 0.25,
             salt_acid: forge_sim::solution::SULFATE,
             port_to: 1.0,
             cooler_t: 253.15,
@@ -225,6 +237,8 @@ impl App {
         match self.paint_material() {
             mat::ALLOY => self.alloy.color,
             mat::MOLTEN_ALLOY => self.alloy.color.map(|c| (c as f32 * 0.7) as u8),
+            mat::CRUSHED => forge_sim::minerals::crushed_color(self.paint_aux()),
+            mat::ORE => forge_sim::minerals::ore_color(forge_sim::minerals::ore_aux(forge_sim::minerals::pick(self.ore_mask(), 0.5), self.ore_grade, 40)),
             m => mat::get(m).color,
         }
     }
@@ -235,6 +249,8 @@ impl App {
             mat::ALLOY => self.alloy.name.clone(),
             mat::MOLTEN_ALLOY => format!("Molten {}", self.alloy.name.to_lowercase()),
             mat::METAL_SALT | mat::METAL_SALT_SOL => salt_label(self.salt_pair()),
+            mat::CRUSHED => forge_sim::minerals::crushed_name(self.paint_aux()),
+            mat::ORE => self.ore_label(),
             m => mat::get(m).name.to_string(),
         }
     }
@@ -253,7 +269,8 @@ impl App {
         } else if self.molten && mat::get(m).group == Group::Metals {
             mat::molten_of(m)
         } else if self.powdered {
-            mat::powdered(m).unwrap_or(m)
+            // (No powder of its own: crushed.)
+            mat::powdered(m).or_else(|| forge_sim::minerals::powder_of(m).map(|p| p.0)).unwrap_or(m)
         } else {
             m
         }
@@ -261,7 +278,11 @@ impl App {
 
     /// The per-cell extra a painted device gets.
     pub fn paint_aux(&self) -> u16 {
+        if self.paint_material() == mat::CRUSHED {
+            return forge_sim::minerals::crushed_aux(self.material, 0);
+        }
         match self.material {
+            mat::ORE => forge_sim::minerals::ore_aux(0, self.ore_grade, 0),
             mat::HEATER => self.heater_t as u16,
             mat::COOLER => self.cooler_t as u16,
             mat::FAN | mat::PUMP | mat::CHECK_VALVE => self.dir as u16,
@@ -274,6 +295,51 @@ impl App {
             mat::PORT => self.port_to.round().clamp(0.0, 3.0) as u16,
             mat::METAL_SALT | mat::METAL_SALT_SOL => self.salt_code(),
             _ => 0,
+        }
+    }
+
+    /// The minerals an ore cell painted may be (bit k: mineral k).
+    pub fn ore_mask(&self) -> u64 {
+        use forge_sim::minerals::{elements, of_element, MINERALS};
+        if self.ore_random {
+            return (1u64 << MINERALS.len()) - 1;
+        }
+        let els = elements();
+        let on: Vec<&str> = (0..els.len()).filter(|&k| self.ore_els >> k & 1 == 1).map(|k| els[k]).collect();
+        if on.len() == 1
+            && let Some(k) = self.ore_mineral
+            && MINERALS[k].el == on[0]
+        {
+            return 1 << k;
+        }
+        let mut mask = 0u64;
+        for el in &on {
+            for k in of_element(el) {
+                mask |= 1 << k;
+            }
+        }
+        if mask == 0 { 1 } else { mask }
+    }
+
+    /// What the ore picked is called.
+    pub fn ore_label(&self) -> String {
+        use forge_sim::minerals::{element_name, MINERALS};
+        let mask = self.ore_mask();
+        let ks: Vec<usize> = (0..MINERALS.len()).filter(|&k| mask >> k & 1 == 1).collect();
+        let g = (self.ore_grade * 100.0).round();
+        if self.ore_random {
+            return format!("Random ore, {g:.0} %");
+        }
+        if ks.len() == 1 {
+            let x = MINERALS[ks[0]];
+            return format!("{} ore: {} ({}), {g:.0} %", element_name(x.el), x.name.to_lowercase(), x.formula);
+        }
+        let mut els: Vec<&str> = ks.iter().map(|&k| MINERALS[k].el).collect();
+        els.dedup();
+        if els.len() == 1 {
+            format!("{} ore (any), {g:.0} %", element_name(els[0]))
+        } else {
+            format!("Mixed ore ({}), {g:.0} %", els.join(", "))
         }
     }
 
@@ -429,6 +495,7 @@ fn rrect_lines(x: f32, y: f32, w: f32, h: f32, r: f32, th: f32, c: Color) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Icon {
+    Crush,
     Erase,
     Heat,
     Cool,
@@ -476,6 +543,15 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                     stroke(e, e + (d * sgn * 0.5 + n * 0.5) * s * 0.55, 1.2, c);
                     stroke(e, e + (d * sgn * 0.5 - n * 0.5) * s * 0.55, 1.2, c);
                 }
+            }
+        }
+        Icon::Crush => {
+            // A hammer over crumbs.
+            let p = |x: f32, y: f32| rot(vec2(cx + x * s, cy + y * s), vec2(cx, cy), -PI * 0.2);
+            fill_poly(&[p(-0.75, -0.95), p(0.45, -0.95), p(0.45, -0.4), p(-0.75, -0.4)], c);
+            stroke(p(-0.15, -0.4), p(-0.15, 0.75), 2.0, c);
+            for (x, y) in [(0.55, 0.75), (0.85, 0.95), (0.3, 1.0), (0.95, 0.6)] {
+                disc(cx + x * s, cy + y * s, s * 0.11, c);
             }
         }
         Icon::Pressure => {
@@ -599,6 +675,13 @@ fn draw_icon(r: Rect, ic: Icon, c: Color, bg: Color) {
                 fill_poly(&[vec2(cx - s * 0.95, cy - s * 0.7), vec2(cx + s * 0.95, cy - s * 0.7), vec2(cx + s * 0.2, cy + s * 0.15), vec2(cx - s * 0.2, cy + s * 0.15)], c);
                 rrect(cx - s * 0.2, cy + s * 0.1, s * 0.4, s * 0.75, 1.0, c);
             }
+            Group::Ores => {
+                // A lump of rock with flecks in it.
+                fill_poly(&[vec2(cx - s * 0.95, cy + s * 0.55), vec2(cx - s * 0.7, cy - s * 0.35), vec2(cx - s * 0.1, cy - s * 0.75), vec2(cx + s * 0.65, cy - s * 0.5), vec2(cx + s * 0.95, cy + s * 0.2), vec2(cx + s * 0.6, cy + s * 0.7)], c);
+                for (x, y) in [(-0.55, 0.3), (-0.1, -0.35), (0.2, 0.35), (0.6, -0.05)] {
+                    disc(cx + x * s, cy + y * s, s * 0.09, bg);
+                }
+            }
             Group::Hidden => {}
         },
     }
@@ -704,6 +787,21 @@ impl Ctx<'_> {
             let (c, row) = (k % cols, k / cols);
             let r = Rect::new(self.x + c as f32 * (bw + GAP), self.y + row as f32 * (h + GAP), bw, h);
             if self.chip(r, l, on == Some(k)) {
+                hit = Some(k);
+            }
+        }
+        self.y += labels.len().div_ceil(cols) as f32 * (h + GAP);
+        hit
+    }
+
+    /// Chips each on or off; returns the clicked one.
+    fn toggles(&mut self, labels: &[&str], on: &[bool], cols: usize, h: f32) -> Option<usize> {
+        let bw = (self.w - GAP * (cols as f32 - 1.0)) / cols as f32;
+        let mut hit = None;
+        for (k, l) in labels.iter().enumerate() {
+            let (c, row) = (k % cols, k / cols);
+            let r = Rect::new(self.x + c as f32 * (bw + GAP), self.y + row as f32 * (h + GAP), bw, h);
+            if self.chip(r, l, on.get(k).copied().unwrap_or(false)) {
                 hit = Some(k);
             }
         }
@@ -876,7 +974,30 @@ fn group_y(g: usize) -> f32 {
 }
 
 /// Tools: material swatch, erase/heat/cool/axles.
-const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 6.0 * (BTN + 2.0) + 10.0;
+const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 7.0 * (BTN + 2.0) + 10.0;
+
+/// The ore picker: element chips a row.
+const ORE_COLS: usize = 5;
+
+/// The minerals the ore picker offers (one element picked, with more
+/// than one mineral).
+fn ore_minerals(app: &App) -> Option<Vec<usize>> {
+    use forge_sim::minerals::{elements, of_element};
+    let els = elements();
+    let on: Vec<usize> = (0..els.len()).filter(|&k| app.ore_els >> k & 1 == 1).collect();
+    if app.ore_random || on.len() != 1 {
+        return None;
+    }
+    let ks = of_element(els[on[0]]);
+    (ks.len() > 1).then_some(ks)
+}
+
+/// The ore picker's height.
+fn ore_h(app: &App) -> f32 {
+    let n = forge_sim::minerals::elements().len();
+    let mins = ore_minerals(app).map_or(0.0, |ks| 4.0 + (ks.len() + 1).div_ceil(2) as f32 * (18.0 + GAP));
+    (n.div_ceil(ORE_COLS) + 1) as f32 * (18.0 + GAP) + mins + 4.0 + 31.0 + 18.0
+}
 
 /// The ion picker: cation chips a row.
 const SALT_COLS: usize = 4;
@@ -943,7 +1064,8 @@ fn salt_h(app: &App) -> f32 {
 fn options_h(app: &App, g: Group) -> f32 {
     // A metal salt's metal and acid.
     let salt = if matches!(app.material, mat::METAL_SALT | mat::METAL_SALT_SOL) && mat::get(app.material).group == g { salt_h(app) } else { 0.0 };
-    salt + match g {
+    let ore = if app.material == mat::ORE && g == Group::Ores { ore_h(app) } else { 0.0 };
+    salt + ore + match g {
         Group::Metals => 70.0,
         Group::Solids | Group::Alloys => 26.0,
         Group::Liquids if forge_sim::solution::is_solution(app.material) => 38.0,
@@ -1049,6 +1171,7 @@ fn status(c: &mut Ctx, w: &World, app: &App, fps: f32) {
         Mode::Heat => "Heat".into(),
         Mode::Cool => "Cool".into(),
         Mode::Pressure => "Pressure".into(),
+        Mode::Crush => "Crush (right: press)".into(),
         Mode::Axle => format!("Mechanics · {}", app.mech.name()),
         Mode::Wire => "Wires".into(),
     };
@@ -1124,6 +1247,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
             Mode::Erase => Icon::Erase,
             Mode::Heat => Icon::Heat,
             Mode::Pressure => Icon::Pressure,
+            Mode::Crush => Icon::Crush,
             Mode::Axle => Icon::Axle,
             Mode::Wire => Icon::Wire,
             _ => Icon::Cool,
@@ -1152,7 +1276,7 @@ fn column(c: &mut Ctx, w: &mut World, app: &mut App, _act: &mut Actions) {
         c.tip(r, &[tip]);
         hit
     };
-    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Pressure, Icon::Pressure, "Pressure  P: left pumps gas in, right takes it out"), (Mode::Axle, Icon::Axle, "Mechanics  J"), (Mode::Wire, Icon::Wire, "Wires  W: link sensors to devices, set and turn them")] {
+    for (m, ic, tip) in [(Mode::Erase, Icon::Erase, "Erase  X   (or right mouse)"), (Mode::Heat, Icon::Heat, "Heat  H"), (Mode::Cool, Icon::Cool, "Cool  C"), (Mode::Pressure, Icon::Pressure, "Pressure  P: left pumps gas in, right takes it out"), (Mode::Crush, Icon::Crush, "Crush  K: left crushes solids to powder (ore to its mineral and gravel), right presses powder solid"), (Mode::Axle, Icon::Axle, "Mechanics  J"), (Mode::Wire, Icon::Wire, "Wires  W: link sensors to devices, set and turn them")] {
         if btn(c, ic, app.mode == m, tip) {
             app.mode = if app.mode == m { Mode::Paint } else { m };
             app.select = false;
@@ -1283,6 +1407,44 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
             app.salt_acid = ans[k];
         }
         let name = salt_label(app.salt_pair());
+        c.text(&name, c.x, c.y + 2.0, FS_S, col::FAINT);
+        c.y += 18.0;
+    }
+    if app.material == mat::ORE && g == Group::Ores {
+        use forge_sim::minerals::{elements, of_element, MINERALS};
+        // The elements in it (as many as you like), or Random.
+        let els = elements();
+        let ons: Vec<bool> = (0..els.len()).map(|k| !app.ore_random && app.ore_els >> k & 1 == 1).collect();
+        let hit = c.toggles(&els, &ons, ORE_COLS, 18.0);
+        if c.toggles(&["Random"], &[app.ore_random], 1, 18.0).is_some() {
+            app.ore_random = !app.ore_random;
+        }
+        if let Some(k) = hit {
+            {
+                if app.ore_random {
+                    app.ore_random = false;
+                    app.ore_els = 0;
+                }
+                app.ore_els ^= 1 << k;
+                if app.ore_els == 0 {
+                    app.ore_els = 1 << k;
+                }
+                app.ore_mineral = None;
+            }
+        }
+        // One element: which of its minerals (or any).
+        if let Some(ks) = ore_minerals(app) {
+            c.y += 4.0;
+            let names: Vec<&str> = std::iter::once("Any").chain(ks.iter().map(|&k| if MINERALS[k].name.starts_with("Native") { "Native" } else { MINERALS[k].name })).collect();
+            let sel = app.ore_mineral.and_then(|m| ks.iter().position(|&k| k == m)).map_or(0, |p| p + 1);
+            if let Some(p) = c.chips(&names, Some(sel), 2, 18.0) {
+                app.ore_mineral = if p == 0 { None } else { Some(ks[p - 1]) };
+            }
+        }
+        let _ = of_element;
+        c.y += 4.0;
+        c.slider("Grade", &mut app.ore_grade, 1.0 / 16.0, 1.0, false, |v| format!("{:.0} % mineral", (v * 16.0).round() / 16.0 * 100.0));
+        let name = app.ore_label();
         c.text(&name, c.x, c.y + 2.0, FS_S, col::FAINT);
         c.y += 18.0;
     }

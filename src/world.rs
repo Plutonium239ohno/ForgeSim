@@ -502,14 +502,17 @@ pub struct Brush {
     pub temp: Option<f32>,
     /// What a painted cell's `fuel` starts at (a solution's strength).
     pub fuel: f32,
+    /// Ore: the minerals a cell may be (bit k: mineral k), one picked a
+    /// cell.
+    pub ore: u64,
 }
 
 impl Brush {
     pub fn of(m: Mat) -> Brush {
-        Brush { mat: m, aux: 0, replace: false, patchy: false, temp: None, fuel: 1.0 }
+        Brush { mat: m, aux: 0, replace: false, patchy: false, temp: None, fuel: 1.0, ore: 0 }
     }
     pub fn erase() -> Brush {
-        Brush { mat: EMPTY, aux: 0, replace: true, patchy: false, temp: None, fuel: 1.0 }
+        Brush { mat: EMPTY, aux: 0, replace: true, patchy: false, temp: None, fuel: 1.0, ore: 0 }
     }
 }
 
@@ -1139,6 +1142,8 @@ impl World {
             mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).weight_l,
             m if crate::solution::is_solution(m) => crate::solution::weight(m, self.aux[i], self.fuel[i]),
             mat::MELT => crate::ore::melt_weight(self.aux[i]),
+            mat::ORE => crate::minerals::ore_weight(self.aux[i]),
+            mat::CRUSHED => crate::minerals::crushed_weight(self.aux[i]),
             _ => mat::get(m).weight,
         }
     }
@@ -1153,6 +1158,8 @@ impl World {
             mat::HYDROXIDE => crate::acid::hydroxide_color(self.aux[i]),
             mat::MELT => crate::ore::melt_color(self.aux[i]),
             mat::OXIDE => crate::ore::oxide_color(self.aux[i]),
+            mat::ORE => crate::minerals::ore_color(self.aux[i]),
+            mat::CRUSHED => crate::minerals::crushed_color(self.aux[i]),
             m if crate::solution::is_solution(m) => crate::solution::color(m, self.aux[i], self.fuel[i]),
             _ => mat::get(m).color,
         }
@@ -1171,6 +1178,8 @@ impl World {
             mat::HYDROXIDE => crate::acid::hydroxide_name(self.aux[i]),
             mat::MELT => crate::ore::melt_name(self.aux[i]),
             mat::OXIDE => crate::ore::oxide_name(self.aux[i]),
+            mat::ORE => crate::minerals::ore_name(self.aux[i]),
+            mat::CRUSHED => crate::minerals::crushed_name(self.aux[i]),
             m if crate::solution::is_solution(m) => crate::solution::name(m, self.aux[i], self.fuel[i], self.t[i]),
             _ => mat::get(m).name.to_string(),
         }
@@ -1202,6 +1211,7 @@ impl World {
                 let t = crate::ore::oxide_melt(crate::solution::metal_of(self.aux[i]));
                 (Some(Transition { t, to: mat::MELT, latent: 450e3 }), None)
             }
+            mat::CRUSHED => (crate::minerals::crushed_up(self.aux[i]), None),
             // Rock vapour from a melt condenses back to it.
             mat::ROCK_VAPOUR if self.aux[i] != 0 => (None, x.down.map(|d| Transition { to: mat::MELT, ..d })),
             mat::OIL_VAPOUR => {
@@ -1560,8 +1570,38 @@ impl World {
             return;
         }
         let temp = b.temp.unwrap_or_else(|| mat::paint_temperature(m, self.settings.ambient));
-        self.set_aux(i, m, temp, b.aux);
+        let mut aux = b.aux;
+        if m == mat::ORE {
+            // Which of the minerals picked this cell is, and its speckle.
+            let k = crate::minerals::pick(b.ore, self.rng.f32());
+            let sp = (self.rng.f32() * 64.0) as u16;
+            aux = crate::minerals::ore_aux(k, crate::minerals::grade_of(b.aux), sp);
+            if self.mat[i] == mat::ORE && crate::minerals::grade_of(self.aux[i]) == crate::minerals::grade_of(aux) && b.ore >> crate::minerals::mineral_of(self.aux[i]) & 1 == 1 {
+                return;
+            }
+        }
+        self.set_aux(i, m, temp, aux);
         self.fuel[i] = b.fuel;
+    }
+
+    /// The crush tool over a brush area: solids crushed (ore to its
+    /// mineral's grains and gravel), or, `press`, powders pressed back to
+    /// solid; a few cells a step, nearest the middle soonest.
+    pub fn crush_pen(&mut self, cx: f32, cy: f32, pen: Pen, press: bool, dt: f32) {
+        if self.edit > 0 {
+            return;
+        }
+        let mut cells = Vec::new();
+        self.stamp(cx, cy, pen, |i, f| cells.push((i, f)));
+        for (i, f) in cells {
+            if self.mat[i] == EMPTY || !self.rng.chance((6.0 * f.max(0.3) * dt).min(1.0)) {
+                continue;
+            }
+            let done = if press { crate::minerals::press(self, i) } else { crate::minerals::crush(self, i) };
+            if done {
+                self.mark(i);
+            }
+        }
     }
 
     /// Cells covered by a brush at (cx, cy), and how near its middle.

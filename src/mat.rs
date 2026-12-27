@@ -39,6 +39,8 @@ pub enum Group {
     /// Named alloys (cells of ALLOY / MOLTEN_ALLOY with a make-up): the
     /// palette lists `alloy::PRESETS`.
     Alloys,
+    /// Ores and minerals: Ore (pick what's in it) and the named ones.
+    Ores,
     Liquids,
     Gases,
     Fuels,
@@ -429,6 +431,11 @@ pub const SULFUR: Mat = ACETONE + 35;
 pub const SO2: Mat = ACETONE + 36;
 pub const NITRIC: Mat = ACETONE + 37;
 pub const NO2: Mat = ACETONE + 38;
+/// Ore: rock with a mineral in it (which, and how much: see `minerals`).
+pub const ORE: Mat = ACETONE + 39;
+/// A solid crushed that has no powder of its own (what it was in its
+/// extra: see `minerals`).
+pub const CRUSHED: Mat = ACETONE + 40;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -1001,7 +1008,7 @@ fn build() -> Vec<Material> {
         ..BASE
     };
     add(HEMATITE, oxide("Rust", [150, 62, 34], 5240.0, 1838.0, "hematite, Fe₂O₃: iron rusts in wet air; on hot charcoal or coke it gives the iron back (a bloomery); mixed with aluminium powder and lit (~1200 °C), a thermite"));
-    add(MAGNETITE, oxide("Magnetite", [40, 38, 40], 5170.0, 1870.0, "Fe₃O₄, black iron ore; reduces to iron on hot charcoal or coke"));
+    add(MAGNETITE, Material { group: G::Ores, ..oxide("Magnetite", [40, 38, 40], 5170.0, 1870.0, "Fe₃O₄, black iron ore; reduces to iron on hot charcoal or coke") });
     add(WUSTITE, oxide("Scale", [66, 60, 58], 5700.0, 1650.0, "FeO: the black scale hot iron grows in air"));
     add(ALUMINA, Material { k: 0.6, cp: 880.0, group: G::Hidden, ..oxide("Alumina", [236, 234, 228], 3950.0, 2345.0, "Al₂O₃: what aluminium burns to; melts at 2072 °C") });
     // ---- Gases ----
@@ -1332,7 +1339,7 @@ fn build() -> Vec<Material> {
     v.push(Material { weight: 1840.0, group: G::Hidden, ..watery("Sulfuric acid", [214, 204, 160], "oily and heavy (painted at 98 %): eats metals like hydrochloric acid; strong, it chars sugar and wood to carbon, and gets very hot mixed with water") });
     v.push(Material { weight: 1520.0, group: G::Hidden, ..watery("Lye", [205, 212, 235], "sodium hydroxide in water (painted at 50 %): with an acid, neutralises into salt water, hot; drops a metal's hydroxide out of its salt's solution; eats aluminium and zinc, fizzing hydrogen") });
     v.push(Material { name: "Copper hydroxide", kind: K::Powder, group: G::Hidden, color: [90, 150, 230], rho: 3370.0, weight: 1200.0, cp: 900.0, k: 0.3, eps: 0.9, desc: "what lye drops out of a metal's salt: copper's is blue, iron's rust brown, nickel's green; calcium's (slaked lime) white. Acid dissolves it again", ..BASE });
-    v.push(Material { name: "Limestone", color: [208, 202, 182], rho: 2700.0, weight: 2700.0, cp: 880.0, k: 1.3, desc: "calcium carbonate: fizzes carbon dioxide in acid; above ~830 °C it gives off carbon dioxide and turns to quicklime; melted with ore, a flux", ..BASE });
+    v.push(Material { name: "Limestone", group: G::Ores, color: [208, 202, 182], rho: 2700.0, weight: 2700.0, cp: 880.0, k: 1.3, desc: "calcium carbonate: fizzes carbon dioxide in acid; above ~830 °C it gives off carbon dioxide and turns to quicklime; melted with ore, a flux", ..BASE });
     v.push(Material { name: "Quicklime", kind: K::Powder, group: G::Hidden, color: [240, 238, 228], rho: 3340.0, weight: 1100.0, cp: 750.0, k: 0.3, eps: 0.9, up: tr(2886.0, MELT, 900e3), desc: "calcium oxide, burnt limestone: with water it slakes, getting hot enough to boil it", ..BASE });
     assert_eq!(v.len() - 1, QUICKLIME as usize);
     // ---- Gas reactions and electrolysis (see `electro`) ----
@@ -1344,10 +1351,10 @@ fn build() -> Vec<Material> {
     v.push(Material { k: 30.0, ..dev("Cathode (−)", [80, 110, 210], Device::Electrode, 30.0, false, "put it and an anode in the same liquid: hydrogen bubbles off it (salt water turning to lye round it); a metal's salt plates its metal on; molten salt gives sodium") });
     assert_eq!(v.len() - 1, CATHODE as usize);
     // ---- Ores and smelting (see `ore`) ----
-    v.push(Material { up: None, ..oxide("Malachite", [40, 150, 90], 4000.0, 0.0, "green copper ore (a carbonate): heated past ~350 °C it gives off carbon dioxide and steam, leaving black copper oxide; on hot charcoal or coke, copper; acid fizzes it into copper's salt") });
+    v.push(Material { up: None, group: G::Ores, ..oxide("Malachite", [40, 150, 90], 4000.0, 0.0, "green copper ore (a carbonate): heated past ~350 °C it gives off carbon dioxide and steam, leaving black copper oxide; on hot charcoal or coke, copper; acid fizzes it into copper's salt") });
     v.push(Material { group: G::Hidden, ..oxide("Copper oxide", [36, 34, 34], 6310.0, 1599.0, "black: what malachite leaves heated, and hot copper's scale; on hot charcoal or coke (from ~800 °C) it gives the copper back; acid dissolves it, blue") });
-    v.push(oxide("Cassiterite", [92, 62, 44], 6950.0, 1900.0, "tin ore (SnO₂): on hot charcoal or coke (from ~1000 °C) it gives tin, running out molten"));
-    v.push(Material { up: None, ..oxide("Calamine", [214, 204, 176], 4400.0, 0.0, "zinc ore (a carbonate): on hot charcoal or coke (from ~900 °C) the zinc comes off as vapour, zinc boiling cooler than it's freed: catch it on something cold") });
+    v.push(Material { group: G::Ores, ..oxide("Cassiterite", [92, 62, 44], 6950.0, 1900.0, "tin ore (SnO₂): on hot charcoal or coke (from ~1000 °C) it gives tin, running out molten") });
+    v.push(Material { up: None, group: G::Ores, ..oxide("Calamine", [214, 204, 176], 4400.0, 0.0, "zinc ore (a carbonate): on hot charcoal or coke (from ~900 °C) the zinc comes off as vapour, zinc boiling cooler than it's freed: catch it on something cold") });
     v.push(Material { name: "Slag", color: [70, 72, 78], rho: 2900.0, weight: 2900.0, cp: 900.0, k: 1.0, up: tr(1450.0, MOLTEN_SLAG, 300e3), desc: "glassy rock: what sand and the like melt into with a flux (lime, or iron oxide), far cooler than alone", ..BASE });
     v.push(Material { name: "Molten slag", kind: K::Liquid, group: G::Hidden, color: [120, 60, 30], rho: 2700.0, weight: 2700.0, cp: 1100.0, k: 1.2, down: tr(1450.0, SLAG, 300e3), flow: Flow::Visc { mu: 500.0, tref: 1600.0, b: 20000.0 }, desc: "light: floats on molten metal, carrying the rock off it", ..BASE });
     assert_eq!(v.len() - 1, MOLTEN_SLAG as usize);
@@ -1356,11 +1363,15 @@ fn build() -> Vec<Material> {
     assert_eq!(v.len() - 1, OXIDE as usize);
     // ---- More reactions (see `reactions`) ----
     v.push(Material { rho: 789.0, k: 0.025, molar: 0.028, burn: flash(burn(880.0, 10.1e6, 0.57, 4e-5, CO2, 0.0), 20.0), ..gas("Carbon monoxide", [200, 200, 212], 1.17, 1040.0, "from carbon short of air, carbon dioxide over hot carbon, or steam over it (with hydrogen: water gas): burns blue to carbon dioxide; takes the oxygen from hot iron and copper ore it flows through, as in a blast furnace") });
-    v.push(Material { name: "Sulfur", kind: K::Powder, group: G::Solids, color: [232, 212, 60], rho: 2070.0, weight: 1240.0, cp: 710.0, k: 0.2, burn: burn(520.0, 9.3e6, 1.0, 2e-5, SO2, 0.0), desc: "yellow: burns with a blue flame to sulfur dioxide. Mixed with charcoal and solar salt (saltpetre) and lit: gunpowder", ..BASE });
+    v.push(Material { name: "Sulfur", kind: K::Powder, group: G::Ores, color: [232, 212, 60], rho: 2070.0, weight: 1240.0, cp: 710.0, k: 0.2, burn: burn(520.0, 9.3e6, 1.0, 2e-5, SO2, 0.0), desc: "yellow: burns with a blue flame to sulfur dioxide. Mixed with charcoal and solar salt (saltpetre) and lit: gunpowder", ..BASE });
     v.push(Material { rho: 1460.0, k: 0.009, molar: 0.064, ..gas("Sulfur dioxide", [222, 222, 196], 2.62, 620.0, "choking, heavy: from burning sulfur; in water, a weak acid (acid rain). With air over hot platinum or vanadium (~430-630 °C) it turns to trioxide, which water takes up as strong sulfuric acid") });
     v.push(Material { weight: 1410.0, group: G::Hidden, ..watery("Nitric acid", [232, 222, 168], "painted at 68 %: dissolves copper and silver with brown fumes, which hydrochloric acid can't; mixed with hydrochloric acid (aqua regia), even gold and platinum. Strong, it leaves iron and aluminium alone (passivated). With glycerol: nitroglycerin (keep it cold)") });
     v.push(Material { rho: 1440.0, k: 0.014, molar: 0.046, ..gas("Nitrogen dioxide", [160, 74, 32], 1.88, 800.0, "brown, choking: from nitric acid on metals, and ammonia burnt over hot platinum; dissolves in water into nitric acid") });
     assert_eq!(v.len() - 1, NO2 as usize);
+    // ---- Ores (see `minerals`) ----
+    v.push(Material { name: "Ore", group: G::Ores, color: [112, 106, 98], rho: 3200.0, weight: 3200.0, cp: 800.0, k: 1.5, desc: "rock with a mineral in it: pick the element (or several, or random) and how rich. Crush it (the crush tool) to free the mineral's grains from the gravel, then work them: acid, lye, roasting in air, charcoal, electrolysis", ..BASE });
+    v.push(Material { name: "Crushed", kind: K::Powder, group: G::Hidden, color: [150, 150, 150], rho: 3000.0, weight: 1800.0, cp: 600.0, k: 0.3, eps: 0.6, desc: "a solid crushed to powder: press it (right-click with the crush tool) to make it solid again; heated, it melts as the solid does", ..BASE });
+    assert_eq!(v.len() - 1, CRUSHED as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);
@@ -1451,10 +1462,11 @@ pub fn molten_of(m: Mat) -> Mat {
 }
 
 /// The palette groups, in order.
-pub const GROUPS: [(Group, &str); 10] = [
+pub const GROUPS: [(Group, &str); 11] = [
     (Group::Solids, "Solids"),
     (Group::Metals, "Metals"),
     (Group::Alloys, "Alloys"),
+    (Group::Ores, "Ores"),
     (Group::Liquids, "Liquids"),
     (Group::Gases, "Gases"),
     (Group::Fuels, "Fuels"),
@@ -1465,7 +1477,10 @@ pub const GROUPS: [(Group, &str); 10] = [
 ];
 
 pub fn in_group(g: Group) -> Vec<Mat> {
-    (0..count() as Mat).filter(|&m| get(m).group == g).collect()
+    // (Ore first among the ores: the one with the picker.)
+    let mut v: Vec<Mat> = (0..count() as Mat).filter(|&m| get(m).group == g).collect();
+    v.sort_by_key(|&m| m != ORE);
+    v
 }
 
 /// The temperature a material is painted at (molten things come out
@@ -1504,6 +1519,7 @@ mod tests {
         assert_eq!(get(SPARK).name, "Spark plug");
         assert_eq!(get(AIR_FILTER).name, "Air filter");
         assert_eq!(get(CHECK_OPEN).name, "One-way valve (open)");
-        assert!(count() < 255);
+        // (Ids are a byte, and saves check them against count() as a byte.)
+        assert!(count() <= 255);
     }
 }

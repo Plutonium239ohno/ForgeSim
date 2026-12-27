@@ -13,6 +13,7 @@ pub mod solution;
 pub mod acid;
 pub mod electro;
 pub mod ore;
+pub mod minerals;
 pub mod reactions;
 pub mod salts;
 pub mod heat;

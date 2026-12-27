@@ -14,6 +14,11 @@ pub fn changed(w: &mut World, i: usize, from: Mat) {
     let old = w.aux[i];
     match (from, to) {
         (ROCK_VAPOUR, MELT) | (MELT, ROCK_VAPOUR) => return,
+        (CRUSHED, MELT) => {
+            let (src, a) = crate::minerals::crushed_from(old);
+            w.aux[i] = crate::ore::melt_aux(src, a);
+            return;
+        }
         (_, MELT) => {
             w.aux[i] = crate::ore::melt_aux(from, old);
             return;

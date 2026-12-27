@@ -255,6 +255,38 @@ and liquid propane boils and burns on the right.
   is freed: catch it on something cold). Sand fluxed with lime or iron
   oxide melts into slag far below sand's own melting point, and the slag
   floats off the molten metal.
+- **Ores** (their own tab): one Ore material, rock with a mineral through
+  it. Pick the element (or several, for a mixed vein, or Random for a
+  mystery rock), which of its minerals if you like, and the grade (how
+  much of the rock is mineral). 35 minerals: native copper, gold, silver,
+  platinum and bismuth; galena, sphalerite, cinnabar, covellite, acanthite,
+  millerite, molybdenite, stibnite and other sulfides; hematite, magnetite,
+  cassiterite, pyrolusite, rutile, eskolaite, tungstite; malachite,
+  siderite, cerussite, smithsonite, magnesite; bauxite; halite, sylvite,
+  gypsum, niter; native sulfur; diamond. Hover a cell to see what it is.
+  - **Crush it** (the crush tool, K) to free the mineral: each ore cell
+    becomes a cell of the mineral's grains or of gravel, as often as the
+    grade says, so nothing is made or lost. The grains are heavier than
+    the gravel. The crush tool turns any solid into its powder (metals
+    with no powder of their own too) and, right-click, presses powders
+    back to solid.
+  - **Then extract it** with what's already here:
+    - Sulfides roast in hot air (keep them hot, with air coming to them)
+      to the oxide, giving off sulfur dioxide; cinnabar gives mercury
+      vapour (condense it), acanthite silver. The oxide on hot charcoal
+      gives the metal (lead, zinc as vapour, nickel...). The sulfur dioxide
+      can go on to sulfuric acid.
+    - Carbonates and oxides dissolve in acid into the metal's salt; plate
+      it out by electrolysis or drop in iron or zinc for it.
+    - Bauxite dissolves in lye (aluminate), leaving the gravel; a little
+      acid brings the hydroxide back out, heat makes it alumina, and molten
+      alumina electrolysis gives aluminium.
+    - Native gold dissolves in aqua regia (zinc brings it back out), or
+      melts out of the gravel.
+    - Halite, sylvite and niter dissolve in water: boil the brine down.
+    - Rutile holds its oxygen too tightly for charcoal, and eskolaite and
+      pyrolusite need it white hot (~1200 °C): aluminium powder takes it
+      (a thermite).
 - **Lime**: limestone above ~830 °C gives off carbon dioxide and turns to
   quicklime, which slakes with water, hot enough to boil it.
 - **Solutions**: salt, sugar and metal salts dissolve in water, up to
@@ -436,7 +468,7 @@ The saves have a window of their own (**Ctrl+O**, or Saves in the menu): a name 
 | Space / F | pause / one step | O | paint over things |
 | - = | slower / faster | F3 | frame rate |
 | X H C | erase, heat, cool | Ctrl+Q | quit |
-| P | pressure: left pumps gas in, right takes it out | | |
+| P | pressure: left pumps gas in, right takes it out | K | crush: left crushes to powder, right presses solid |
 | M, Shift+M | make it move (piston) / fix it | J | mechanics (Tab: mode) |
 | W | wires: link sensors to devices | | |
 | Z | zoom window | Ctrl+A | select everything |

@@ -397,7 +397,7 @@ async fn main() {
         let ambient = w.settings.ambient;
         let brush = |app: &App, right: bool| -> Brush {
             if right && app.right != EMPTY {
-                Brush { mat: app.right, aux: 0, replace: app.replace, patchy: false, temp: None, fuel: 1.0 }
+                Brush { mat: app.right, aux: 0, replace: app.replace, patchy: false, temp: None, fuel: 1.0, ore: 0 }
             } else if right || app.mode == Mode::Erase {
                 Brush::erase()
             } else {
@@ -428,7 +428,7 @@ async fn main() {
                         ambient
                     });
                 }
-                Brush { mat: m, aux, replace: app.replace, patchy: false, temp, fuel }
+                Brush { mat: m, aux, replace: app.replace, patchy: false, temp, fuel, ore: app.ore_mask() }
             }
         };
         let selecting = sel.active(&app);
@@ -731,7 +731,9 @@ async fn main() {
         let painting = in_world && (left || right) && drag_from.is_none() && !selecting && !axles && !wires && !measuring && !(ctrl && shift) && !(alt && !app.menu);
         if painting {
             let from = last_cell.unwrap_or(gcell);
-            if pressure_mode {
+            if app.mode == Mode::Crush {
+                w.crush_pen(gcell.x, gcell.y, app.pen(), right, get_frame_time().min(0.05));
+            } else if pressure_mode {
                 let sign = if right { -1.0 } else { 1.0 };
                 w.pressure_pen(gcell.x, gcell.y, app.pen(), sign * app.pressure_rate, get_frame_time().min(0.05));
             } else if heat_mode && !right {
@@ -944,6 +946,7 @@ async fn main() {
                     Mode::Heat => Color::new(1.0, 0.5, 0.3, 0.8),
                     Mode::Cool => Color::new(0.4, 0.7, 1.0, 0.8),
                     Mode::Pressure => Color::new(0.75, 0.9, 0.75, 0.85),
+                    Mode::Crush => Color::new(0.85, 0.8, 0.7, 0.85),
                     Mode::Erase => Color::new(1.0, 0.4, 0.4, 0.7),
                     Mode::Axle | Mode::Wire => Color::new(1.0, 0.85, 0.35, 0.9),
                     Mode::Paint => Color::from_rgba(k[0].max(90), k[1].max(90), k[2].max(90), 220),
@@ -1311,7 +1314,7 @@ async fn main() {
                     app.open = if app.open == Some(k) { None } else { Some(k) };
                 }
             }
-            for (key, m) in [(KeyCode::X, Mode::Erase), (KeyCode::H, Mode::Heat), (KeyCode::C, Mode::Cool), (KeyCode::P, Mode::Pressure)] {
+            for (key, m) in [(KeyCode::X, Mode::Erase), (KeyCode::H, Mode::Heat), (KeyCode::C, Mode::Cool), (KeyCode::P, Mode::Pressure), (KeyCode::K, Mode::Crush)] {
                 if is_key_pressed(key) && !(sel_on && key == KeyCode::H) {
                     app.mode = if app.mode == m { Mode::Paint } else { m };
                 }

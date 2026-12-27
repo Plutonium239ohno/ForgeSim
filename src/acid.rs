@@ -650,7 +650,7 @@ fn metal_gone(w: &mut World, j: usize, _t: f32) {
 }
 
 /// Oxygen (moles, a m³ of the cell) in air or oxygen cell j.
-fn oxygen_at(w: &World, j: usize) -> f32 {
+pub(crate) fn oxygen_at(w: &World, j: usize) -> f32 {
     match w.mat[j] {
         OXYGEN => w.gd[j].max(0.0) * MOL_PER_GD,
         EMPTY => w.air_o2(j) * w.gd[j].max(0.0) * MOL_PER_GD,
@@ -659,7 +659,7 @@ fn oxygen_at(w: &World, j: usize) -> f32 {
 }
 
 /// Takes `mol` of oxygen from cell j.
-fn take_oxygen(w: &mut World, j: usize, mol: f32) {
+pub(crate) fn take_oxygen(w: &mut World, j: usize, mol: f32) {
     let gd = w.gd[j].max(1e-6);
     if w.mat[j] == OXYGEN {
         w.gd[j] = (gd - mol / MOL_PER_GD).max(0.0);
