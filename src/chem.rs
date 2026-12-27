@@ -9,6 +9,22 @@ use crate::world::World;
 /// condensing (from `from`): set up its per-material extra.
 pub fn changed(w: &mut World, i: usize, from: Mat) {
     let to = w.mat[i];
+    // A melted oxide or ceramic remembers what it was, through boiling and
+    // back, and freezes back to it.
+    let old = w.aux[i];
+    match (from, to) {
+        (ROCK_VAPOUR, MELT) | (MELT, ROCK_VAPOUR) => return,
+        (_, MELT) => {
+            w.aux[i] = crate::ore::melt_aux(from, old);
+            return;
+        }
+        (MELT, _) => {
+            // (`transitions` sent it to what it was.)
+            w.aux[i] = crate::ore::melt_frozen_aux(old);
+            return;
+        }
+        _ => {}
+    }
     // A solution boiled or frozen off: what was in it stays behind.
     if crate::solution::is_solution(from) && !crate::solution::is_solution(to) {
         crate::solution::dried(w, i, from);
@@ -41,7 +57,7 @@ pub fn changed(w: &mut World, i: usize, from: Mat) {
 }
 
 /// Mass fractions of the metals in a (molten) metal or alloy cell.
-fn fractions(w: &World, i: usize) -> [f32; NMETALS] {
+pub(crate) fn fractions(w: &World, i: usize) -> [f32; NMETALS] {
     let mut f = [0.0; NMETALS];
     let m = w.mat[i];
     if mat::is_alloy(m) {
@@ -153,6 +169,8 @@ pub fn step(w: &mut World, dh: f32) {
             return;
         }
         match m {
+            // ---- Thermites: a metal taking a less reactive one's oxygen ----
+            _ if crate::ore::is_oxide(m) && crate::ore::thermite(w, i) => {}
             // ---- Cracking: heavy oil breaks into lighter above ~450 °C ----
             // Tar into heavy oil vapour (and coke), each fraction into the
             // next lighter, gasoline into cracked gas (propane, methane,
@@ -222,13 +240,25 @@ pub fn step(w: &mut World, dh: f32) {
                     let used = 0.2f32.min(w.fuel[i]);
                     let heat = per_kg * used * w.mass(i);
                     let tj = w.t[j].max(373.15);
-                    w.set(j, HYDROGEN, tj);
+                    // Hydrogen off, and the hydroxide made: lye in the
+                    // water (sodium's, potassium's, lithium's dissolve),
+                    // calcium's settling out as slaked lime.
+                    let calcium = mat::get(m).metal.is_some_and(|k| METALS[k].symbol == "Ca");
+                    if w.rng.chance(0.5) || calcium {
+                        w.set(j, HYDROGEN, tj);
+                    } else {
+                        w.set_aux(j, LYE, tj, crate::solution::with_amount(LYE, 0, 0.5));
+                    }
                     let ci = w.cap(i);
                     w.t[i] += heat / ci;
                     w.fuel[i] -= used;
                     if w.fuel[i] <= 0.01 {
                         let t = w.t[i];
-                        w.set(i, ASH, t);
+                        if calcium {
+                            w.set_aux(i, HYDROXIDE, t, crate::solution::metal_code(mat::OLD_METALS + 2));
+                        } else {
+                            w.set_aux(i, LYE, t.min(373.0), crate::solution::with_amount(LYE, 0, 1.0));
+                        }
                         break;
                     }
                 }
@@ -307,11 +337,13 @@ fn react(w: &mut World, i: usize, m: Mat, x: usize, y: usize, dh: f32, blasts: &
             w.mark(i);
             let rate = 0.01 * ((t - 1100.0) / 300.0).min(2.0);
             if w.rng.chance((rate * dh).min(1.0)) {
-                // Taking the oxygen away costs heat.
+                // Taking the oxygen away costs heat; the carbon goes off
+                // with it as carbon dioxide.
                 let tn = t - 150.0;
                 w.set(i, if tn > 1811.0 { MOLTEN_IRON } else { IRON }, tn);
                 if w.rng.chance(0.5) {
-                    w.clear_cell(c);
+                    let tc = w.t[c];
+                    w.set(c, CO2, tc);
                 }
             }
         }

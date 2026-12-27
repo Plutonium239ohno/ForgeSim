@@ -84,7 +84,7 @@ pub fn reactivity(k: usize) -> Reactivity {
 /// The metal in cell j, if it's a metal (solid, powder or molten).
 pub fn metal_in(w: &World, j: usize) -> Option<usize> {
     let x = mat::get(w.mat[j]);
-    if x.kind == Kind::Gas { None } else { x.metal }
+    if x.kind == Kind::Gas { None } else { mat::metal_or_powder(w.mat[j]) }
 }
 
 /// Cells that react here (acids, lye, salts' solutions, lime).

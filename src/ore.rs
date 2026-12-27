@@ -7,15 +7,417 @@
 //!   than it's freed); the carbon goes off as carbon dioxide.
 //! - Sand (and ash) with a flux, lime or iron oxide, melts into slag far
 //!   cooler than alone; slag is light, floating off molten metal.
+//! - Thermites: a metal (powder, or molten) touching the oxide of a metal
+//!   that holds its oxygen less tightly takes it, once hot enough: rust and
+//!   aluminium give iron and alumina, white hot. Any pair will do that the
+//!   affinities allow (copper oxide and aluminium, fiercer; rust and
+//!   magnesium...), with the heat of the difference.
+//! - Oxides melt into a melt that freezes back to what it was (see
+//!   `melt_frozen`).
 
 use crate::mat::*;
+use crate::solution::{metal_code, metal_of};
 use crate::world::World;
+
+/// How tightly a metal holds oxygen: its oxide's heat of formation, a mole
+/// of oxygen (kJ). Higher takes oxygen from lower.
+pub fn affinity(k: usize) -> f32 {
+    match METALS[k].symbol {
+        "Ca" => 635.0,
+        "Be" => 609.0,
+        "Mg" => 601.0,
+        "Li" => 598.0,
+        "Al" => 559.0,
+        "Zr" => 550.0,
+        "U" => 540.0,
+        "Ti" => 472.0,
+        "Ta" => 410.0,
+        "Na" => 418.0,
+        "Nb" => 380.0,
+        "V" => 390.0,
+        "Mn" => 385.0,
+        "Cr" => 377.0,
+        "K" => 361.0,
+        "Zn" => 350.0,
+        "Ga" => 360.0,
+        "In" => 310.0,
+        "Sn" => 290.0,
+        "Fe" => 272.0,
+        "Mo" => 248.0,
+        "W" => 280.0,
+        "Cd" => 258.0,
+        "Ni" => 240.0,
+        "Co" => 238.0,
+        "Sb" => 240.0,
+        "Bi" => 191.0,
+        "Pb" => 219.0,
+        "Cu" => 157.0,
+        "Hg" => 90.0,
+        "Pd" => 85.0,
+        "Ag" => 31.0,
+        "Pt" | "Ir" => 40.0,
+        "Au" => 0.0,
+        _ => 300.0,
+    }
+}
+
+/// The metal an oxide cell holds.
+pub fn oxide_metal(w: &World, i: usize) -> Option<usize> {
+    let (m, aux) = solid_of(w, i);
+    Some(match m {
+        HEMATITE | MAGNETITE | WUSTITE => 0,
+        COPPER_OXIDE => 1,
+        CASSITERITE => metal("Sn"),
+        ALUMINA => metal("Al"),
+        QUICKLIME => metal("Ca"),
+        OXIDE => metal_of(aux),
+        _ => return None,
+    })
+}
+
+/// What cell i is, a melt as what melted (and its extra).
+fn solid_of(w: &World, i: usize) -> (Mat, u16) {
+    if w.mat[i] == MELT { (melt_source(w.aux[i]), melt_frozen_aux(w.aux[i])) } else { (w.mat[i], w.aux[i]) }
+}
+
+/// Moles of oxygen in a cell (a m³) of oxide m.
+fn oxygen_in(m: Mat) -> f32 {
+    match m {
+        HEMATITE => 98_000.0,
+        MAGNETITE => 89_000.0,
+        WUSTITE => 80_000.0,
+        COPPER_OXIDE => 79_000.0,
+        CASSITERITE => 92_000.0,
+        ALUMINA => 116_000.0,
+        QUICKLIME => 59_600.0,
+        _ => 80_000.0,
+    }
+}
+
+/// What metal k burns or is oxidised to: (material, extra).
+pub fn oxide_of(k: usize) -> (Mat, u16) {
+    match METALS[k].symbol {
+        "Fe" => (WUSTITE, 0),
+        "Cu" => (COPPER_OXIDE, 0),
+        "Sn" => (CASSITERITE, 0),
+        "Al" => (ALUMINA, 0),
+        "Ca" => (QUICKLIME, 0),
+        _ => (OXIDE, metal_code(k)),
+    }
+}
+
+/// A metal oxide's melting point (K).
+pub fn oxide_melt(k: usize) -> f32 {
+    match METALS[k].symbol {
+        "Mg" => 3098.0,
+        "Be" => 2780.0,
+        "Zr" => 2988.0,
+        "Cr" => 2708.0,
+        "Zn" => 2247.0,
+        "Ni" => 2228.0,
+        "Ti" => 2116.0,
+        "Co" => 2103.0,
+        "Mn" => 2115.0,
+        "Li" => 1711.0,
+        "Na" => 1405.0,
+        "K" => 1013.0,
+        "Pb" => 1161.0,
+        "Bi" => 1090.0,
+        "Sb" => 929.0,
+        "Mo" => 1068.0,
+        "W" => 1746.0,
+        _ => 2000.0,
+    }
+}
+
+pub fn oxide_name(aux: u16) -> String {
+    let k = metal_of(aux);
+    match METALS[k].symbol {
+        "Mg" => "Magnesia (magnesium oxide)".into(),
+        "Ti" => "Titania (titanium oxide)".into(),
+        "Zn" => "Zinc oxide".into(),
+        _ => format!("{} oxide", METALS[k].name),
+    }
+}
+
+pub fn oxide_color(aux: u16) -> [u8; 3] {
+    match METALS[metal_of(aux)].symbol {
+        "Ni" => [60, 110, 60],
+        "Co" => [40, 50, 120],
+        "Cr" => [70, 120, 60],
+        "Mn" => [50, 40, 40],
+        "Pb" => [210, 160, 60],
+        "W" | "Mo" => [200, 200, 120],
+        _ => [236, 236, 230],
+    }
+}
+
+// ---- Melts: an oxide or ceramic melted remembers what it was ----
+
+/// What melt `aux` came from (the material), and for a metal oxide its
+/// metal's code.
+fn melt_source(aux: u16) -> Mat {
+    (aux & 0xFF) as Mat
+}
+
+/// What a melt freezes to: what it was (dust fused solid: brick dust to
+/// firebrick; insulation, its pores gone, to firebrick too).
+pub fn melt_frozen(aux: u16) -> Mat {
+    let src = melt_source(aux);
+    match src {
+        INSULATION => BRICK,
+        _ => match unpowdered(src) {
+            Some(INSULATION) => BRICK,
+            Some(m) => m,
+            None => src,
+        },
+    }
+}
+
+/// The extra a frozen melt keeps (a metal oxide's metal).
+pub fn melt_frozen_aux(aux: u16) -> u16 {
+    if melt_source(aux) == OXIDE { aux & !0x3FF } else { 0 }
+}
+
+/// A melt's extra, from what melted (and that cell's extra).
+pub fn melt_aux(from: Mat, aux: u16) -> u16 {
+    from as u16 | if from == OXIDE { aux & !0x3FF } else { 0 }
+}
+
+/// Melting (and freezing) point and latent heat of what melted.
+pub fn melt_point(aux: u16) -> (f32, f32) {
+    let src = melt_source(aux);
+    if src == OXIDE {
+        return (oxide_melt(metal_of(aux)), 450e3);
+    }
+    get(src).up.map(|u| (u.t, u.latent)).unwrap_or((1450.0, 400e3))
+}
+
+pub fn melt_name(aux: u16) -> String {
+    let src = melt_source(aux);
+    let what = if src == OXIDE { oxide_name(aux) } else { get(src).name.to_string() };
+    let mut c = what.chars();
+    let first = c.next().map(|f| f.to_lowercase().collect::<String>()).unwrap_or_default();
+    format!("Molten {first}{}", c.as_str())
+}
+
+pub fn melt_color(aux: u16) -> [u8; 3] {
+    let src = melt_source(aux);
+    let c = if src == OXIDE { oxide_color(aux) } else { get(src).color };
+    // Its own colour, glowing.
+    [(c[0] as f32 * 0.4 + 150.0) as u8, (c[1] as f32 * 0.4 + 50.0) as u8, (c[2] as f32 * 0.3 + 20.0) as u8]
+}
+
+pub fn melt_weight(aux: u16) -> f32 {
+    let src = melt_source(aux);
+    0.9 * if src == OXIDE { 3600.0 } else { get(src).rho }
+}
+
+// ---- Thermites ----
+
+/// Is m an oxide that a more reactive metal can take the oxygen from?
+pub fn is_oxide(m: Mat) -> bool {
+    matches!(m, HEMATITE | MAGNETITE | WUSTITE | COPPER_OXIDE | CASSITERITE | ALUMINA | QUICKLIME | OXIDE | MELT)
+}
+
+/// Oxygen atoms a metal atom takes, burnt (Al₂O₃: 1.5; MgO: 1; Na₂O:
+/// 0.5).
+fn oxygen_per_atom(k: usize) -> f32 {
+    match METALS[k].symbol {
+        "Li" | "Na" | "K" | "Cu" | "Ag" => 0.5,
+        "Al" | "Cr" | "Ga" | "In" | "Bi" | "Sb" => 1.5,
+        "Ti" | "Zr" | "Sn" | "Mo" | "W" | "Nb" | "Ta" | "U" => 2.0,
+        "V" => 2.5,
+        _ => 1.0,
+    }
+}
+
+/// Oxygen atoms a metal atom holds in oxide m (rust, Fe₂O₃: 1.5).
+fn oxygen_per_metal(m: Mat, k: usize) -> f32 {
+    match m {
+        HEMATITE | ALUMINA => 1.5,
+        MAGNETITE => 4.0 / 3.0,
+        WUSTITE | COPPER_OXIDE | QUICKLIME => 1.0,
+        CASSITERITE => 2.0,
+        _ => oxygen_per_atom(k),
+    }
+}
+
+/// Moles of metal k in a cell (a m³) of it.
+fn moles(k: usize) -> f32 {
+    METALS[k].rho / METAL_BOIL[k].2
+}
+
+/// Oxide cell i and a molten alloy j holding a metal that takes its
+/// oxygen: that metal leaves the alloy, becoming oxide where the oxide
+/// was, and the metal freed goes into the alloy in its place.
+fn alloy_thermite(w: &mut World, i: usize, j: usize, ko: usize, was: Mat) -> bool {
+    let mut f = crate::chem::fractions(w, j);
+    let ao = affinity(ko);
+    let Some(kr) = (0..NMETALS).filter(|&k| f[k] > 0.03 && affinity(k) - ao >= 60.0).max_by(|&a, &b| affinity(a).total_cmp(&affinity(b))) else { return false };
+    if w.t[i].max(w.t[j]) < ignites(kr) {
+        return false;
+    }
+    w.mark(i);
+    if !w.rng.chance(0.35) {
+        return true;
+    }
+    let o = oxygen_in(was);
+    let used = o / oxygen_per_atom(kr) / moles(kr);
+    if f[kr] < used && !w.rng.chance(f[kr] / used) {
+        return true;
+    }
+    let freed = o / oxygen_per_metal(was, ko) / moles(ko);
+    f[kr] = (f[kr] - used).max(0.0);
+    f[ko] += freed;
+    let sum: f32 = f.iter().sum();
+    for v in f.iter_mut() {
+        *v /= sum;
+    }
+    let comp = crate::alloy::quantize(&f, w.rng.f32());
+    let q = (affinity(kr) - ao) * 1e3 * o * VOL;
+    let (ci, cj) = (w.cap(i), w.cap(j));
+    let tn = ((w.t[i] * ci + w.t[j] * cj + q) / (ci + cj)).min(3000.0);
+    let (om, oa) = oxide_of(kr);
+    w.set_aux(i, om, tn, oa);
+    match crate::alloy::pure(&comp) {
+        Some(k) => w.set(j, metal_at(k, tn), tn),
+        None => {
+            let id = w.alloys.id(comp);
+            w.mat[j] = MOLTEN_ALLOY;
+            w.aux[j] = id;
+            w.t[j] = tn;
+        }
+    }
+    w.mark(j);
+    true
+}
+
+/// How hot a thermite with metal k (as the one taking the oxygen) has to
+/// get to go.
+fn ignites(k: usize) -> f32 {
+    match METALS[k].symbol {
+        "Al" => 1470.0,
+        "Mg" | "Li" | "Ca" | "Na" | "K" => 1000.0,
+        _ => 1250.0,
+    }
+}
+
+/// Oxide cell i with a metal beside it that takes its oxygen: the metal
+/// comes out (molten, mostly: white hot), the other turns to its oxide.
+/// True if it went (or is about to).
+pub fn thermite(w: &mut World, i: usize) -> bool {
+    let t = w.t[i];
+    // (Lit from a hot spot: the metal beside it may be the hot one.)
+    if t < 500.0 {
+        return false;
+    }
+    let (x, y) = (i % w.w, i / w.w);
+    let Some(ko) = oxide_metal(w, i) else { return false };
+    // A metal beside it (a powder, all surface, or molten) that takes its
+    // oxygen, hot enough (either of them) to go.
+    let r = w.rng.below(4);
+    let found = (0..4).find_map(|n| {
+        let (dx, dy) = N4[(r + n) % 4];
+        let j = w.nb(x, y, dx, dy)?;
+        let xj = get(w.mat[j]);
+        let kr = metal_or_powder(w.mat[j]).filter(|_| matches!(xj.kind, Kind::Powder | Kind::Liquid))?;
+        let gain = affinity(kr) - affinity(ko);
+        (gain >= 60.0 && t.max(w.t[j]) >= ignites(kr)).then_some((j, kr, gain))
+    });
+    let Some((j, kr, gain)) = found else {
+        // A molten alloy beside it with such a metal in it.
+        let was = solid_of(w, i).0;
+        let r = w.rng.below(4);
+        for n in 0..4 {
+            let (dx, dy) = N4[(r + n) % 4];
+            if let Some(j) = w.nb(x, y, dx, dy)
+                && w.mat[j] == MOLTEN_ALLOY
+                && alloy_thermite(w, i, j, ko, was)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    w.mark(i);
+    if !w.rng.chance(0.35) {
+        return true;
+    }
+    let was = solid_of(w, i).0;
+    let q = gain * 1e3 * oxygen_in(was) * VOL;
+    let (ci, cj) = (w.cap(i), w.cap(j));
+    // (Real thermites reach ~3000 K: past that, the products boil, carrying
+    // the heat off.)
+    let tn = ((t * ci + w.t[j] * cj + q) / (ci + cj)).min(3000.0);
+    w.set(i, metal_at(ko, tn), tn);
+    // The metal used: the moles of it the oxygen takes, of what its cell
+    // held (a cell of aluminium does ~1.5 of rust; of magnesium, ~0.7).
+    let used = oxygen_in(was) / oxygen_per_atom(kr) / (METALS[kr].rho / METAL_BOIL[kr].2);
+    w.fuel[j] -= used;
+    if w.fuel[j] <= 0.02 {
+        let (om, oa) = oxide_of(kr);
+        w.set_aux(j, om, tn, oa);
+    } else {
+        w.t[j] = tn;
+        w.mark(j);
+    }
+    // White hot: it sets off what's round it, throwing sparks.
+    for c in [i, j] {
+        let (cx, cy) = (c % w.w, c / w.w);
+        for (dx, dy) in N4 {
+            if let Some(k) = w.nb(cx, cy, dx, dy) {
+                let mk = w.mat[k];
+                if is_oxide(mk) || metal_or_powder(mk).is_some() && get(mk).kind == Kind::Powder {
+                    w.t[k] = w.t[k].max(1800.0f32.min(tn));
+                    w.mark(k);
+                } else if mk == EMPTY && w.rng.chance(0.2) {
+                    w.set(k, FIRE, 2500.0);
+                }
+            }
+        }
+    }
+    true
+}
+
+/// A metal oxide (of its own: magnesia, zinc oxide...) on hot carbon: the
+/// metals carbon can free (holding oxygen less than ~400 kJ a mole) come
+/// out, the hotter the tighter they hold it.
+fn carbon_frees(w: &mut World, i: usize, dh: f32) -> bool {
+    let k = metal_of(w.aux[i]);
+    let a = affinity(k);
+    if a > 400.0 {
+        return false;
+    }
+    let from = 900.0 + (a - 150.0).max(0.0) * 2.5;
+    let t = w.t[i];
+    if t < from {
+        return false;
+    }
+    let (x, y) = (i % w.w, i / w.w);
+    let (dx, dy) = N4[w.rng.below(4)];
+    let Some(c) = w.nb(x, y, dx, dy) else { return true };
+    if !is_carbon(w.mat[c]) {
+        return true;
+    }
+    w.mark(i);
+    if !w.rng.chance((0.02 * dh).min(1.0)) {
+        return true;
+    }
+    let tn = t - 120.0;
+    w.set(i, metal_at(k, tn), tn);
+    let tc = w.t[c];
+    if w.rng.chance(0.5) {
+        w.set(c, CO2, tc);
+    }
+    true
+}
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 /// Ores and what flux reacts here.
 pub fn reacts(m: Mat) -> bool {
-    matches!(m, MALACHITE | COPPER_OXIDE | CASSITERITE | CALAMINE | SAND)
+    matches!(m, MALACHITE | COPPER_OXIDE | CASSITERITE | CALAMINE | SAND | OXIDE)
 }
 
 fn metal(symbol: &str) -> usize {
@@ -54,6 +456,9 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
     }
     if m == SAND {
         return flux(w, i, x, y, dh);
+    }
+    if m == OXIDE {
+        return carbon_frees(w, i, dh);
     }
     // Reduced on hot carbon: from what temperature, and to what metal.
     let (from, k) = match m {

@@ -416,6 +416,12 @@ pub const CASSITERITE: Mat = ACETONE + 28;
 pub const CALAMINE: Mat = ACETONE + 29;
 pub const SLAG: Mat = ACETONE + 30;
 pub const MOLTEN_SLAG: Mat = ACETONE + 31;
+/// A melted oxide or ceramic that remembers what it was (in its extra:
+/// the material, and for a metal oxide its metal), freezing back to it.
+pub const MELT: Mat = ACETONE + 32;
+/// A metal's oxide (the metal in its extra, as a salt's): magnesia, lime's
+/// cousins, titania... what metals burn to that have no oxide of their own.
+pub const OXIDE: Mat = ACETONE + 33;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -519,6 +525,12 @@ pub fn powdered(m: Mat) -> Option<Mat> {
 }
 
 /// What a powder is the powdered form of.
+/// The metal m is: solid, molten, vapour or powdered (a powder's own
+/// `metal` is None, so powders don't mix and alloy as metals do).
+pub fn metal_or_powder(m: Mat) -> Option<usize> {
+    get(m).metal.or_else(|| unpowdered(m).and_then(|b| get(b).metal)).or_else(|| (0..NMETALS).find(|&k| metal_vapour(k) == m))
+}
+
 pub fn unpowdered(m: Mat) -> Option<Mat> {
     (m >= POWDER0 && ((m - POWDER0) as usize) < POWDERABLE.len()).then(|| POWDERABLE[(m - POWDER0) as usize].0)
 }
@@ -578,8 +590,8 @@ pub static METALS: [Metal; NMETALS] = [
     Metal { name: "Iron", molten: "Molten iron", symbol: "Fe", color: [92, 94, 100], rho: 7870.0, cp: 450.0, k: 80.0, cp_l: 820.0, k_l: 35.0, rho_l: 7000.0, melt: 1811.0, latent: 247e3, eps: 0.7, burn: None, visc: 6.0, desc: "glows red from ~525 °C, melts at 1538 °C" },
     Metal { name: "Copper", molten: "Molten copper", symbol: "Cu", color: [184, 115, 60], rho: 8960.0, cp: 385.0, k: 400.0, cp_l: 530.0, k_l: 165.0, rho_l: 8000.0, melt: 1358.0, latent: 205e3, eps: 0.5, burn: None, visc: 4.0, desc: "conducts heat superbly; melts at 1085 °C" },
     Metal { name: "Aluminium", molten: "Molten aluminium", symbol: "Al", color: [192, 197, 207], rho: 2700.0, cp: 900.0, k: 237.0, cp_l: 1180.0, k_l: 90.0, rho_l: 2375.0, melt: 933.0, latent: 397e3, eps: 0.2, burn: None, visc: 1.3, desc: "light; melts at 660 °C without glowing" },
-    Metal { name: "Lithium", molten: "Molten lithium", symbol: "Li", color: [206, 206, 214], rho: 534.0, cp: 3580.0, k: 85.0, cp_l: 4380.0, k_l: 45.0, rho_l: 512.0, melt: 454.0, latent: 432e3, eps: 0.3, burn: burn(460.0, 43e6, 1.15, 4e-6, ASH, 0.01), visc: 0.6, desc: "floats on water and fizzes in it (hydrogen); burns once molten" },
-    Metal { name: "Magnesium", molten: "Molten magnesium", symbol: "Mg", color: [200, 200, 206], rho: 1740.0, cp: 1020.0, k: 156.0, cp_l: 1360.0, k_l: 80.0, rho_l: 1580.0, melt: 923.0, latent: 368e3, eps: 0.3, burn: burn(900.0, 24.7e6, 0.66, 1e-5, ASH, 0.0), visc: 1.25, desc: "burns blinding white from ~630 °C" },
+    Metal { name: "Lithium", molten: "Molten lithium", symbol: "Li", color: [206, 206, 214], rho: 534.0, cp: 3580.0, k: 85.0, cp_l: 4380.0, k_l: 45.0, rho_l: 512.0, melt: 454.0, latent: 432e3, eps: 0.3, burn: burn(460.0, 43e6, 1.15, 4e-6, OXIDE, 0.01), visc: 0.6, desc: "floats on water and fizzes in it (hydrogen); burns once molten" },
+    Metal { name: "Magnesium", molten: "Molten magnesium", symbol: "Mg", color: [200, 200, 206], rho: 1740.0, cp: 1020.0, k: 156.0, cp_l: 1360.0, k_l: 80.0, rho_l: 1580.0, melt: 923.0, latent: 368e3, eps: 0.3, burn: burn(900.0, 24.7e6, 0.66, 1e-5, OXIDE, 0.0), visc: 1.25, desc: "burns blinding white from ~630 °C" },
     Metal { name: "Tin", molten: "Molten tin", symbol: "Sn", color: [200, 200, 190], rho: 7310.0, cp: 228.0, k: 67.0, cp_l: 270.0, k_l: 30.0, rho_l: 6990.0, melt: 505.0, latent: 59e3, eps: 0.3, burn: None, visc: 1.9, desc: "melts at 232 °C; with copper: bronze" },
     Metal { name: "Lead", molten: "Molten lead", symbol: "Pb", color: [100, 105, 116], rho: 11340.0, cp: 129.0, k: 35.0, cp_l: 150.0, k_l: 16.0, rho_l: 10660.0, melt: 601.0, latent: 23e3, eps: 0.3, burn: None, visc: 2.6, desc: "very heavy; melts at 327 °C" },
     Metal { name: "Zinc", molten: "Molten zinc", symbol: "Zn", color: [172, 177, 182], rho: 7140.0, cp: 388.0, k: 116.0, cp_l: 480.0, k_l: 50.0, rho_l: 6570.0, melt: 693.0, latent: 113e3, eps: 0.3, burn: None, visc: 3.9, desc: "melts at 420 °C; with copper: brass" },
@@ -590,9 +602,9 @@ pub static METALS: [Metal; NMETALS] = [
     Metal { name: "Tungsten", molten: "Molten tungsten", symbol: "W", color: [122, 122, 128], rho: 19300.0, cp: 132.0, k: 173.0, cp_l: 260.0, k_l: 70.0, rho_l: 17600.0, melt: 3695.0, latent: 285e3, eps: 0.4, burn: None, visc: 7.0, desc: "the highest melting point of any metal: 3422 °C" },
     Metal { name: "Mercury", molten: "Mercury", symbol: "Hg", color: [180, 184, 192], rho: 13530.0, cp: 140.0, k: 8.3, cp_l: 140.0, k_l: 8.3, rho_l: 13530.0, melt: 234.0, latent: 11e3, eps: 0.1, burn: None, visc: 1.5, desc: "liquid at room temperature; freezes at −39 °C" },
     // ---- (Second block: ids after PORT) ----
-    Metal { name: "Sodium", molten: "Molten sodium", symbol: "Na", color: [204, 204, 196], rho: 968.0, cp: 1228.0, k: 142.0, cp_l: 1380.0, k_l: 87.0, rho_l: 927.0, melt: 370.9, latent: 113e3, eps: 0.3, burn: burn(400.0, 9.1e6, 0.35, 5e-6, ASH, 0.01), visc: 0.68, desc: "soft and light: fizzes hard in water (hydrogen); melts at 98 °C" },
-    Metal { name: "Potassium", molten: "Molten potassium", symbol: "K", color: [196, 200, 206], rho: 862.0, cp: 757.0, k: 102.0, cp_l: 820.0, k_l: 54.0, rho_l: 828.0, melt: 336.5, latent: 59.6e3, eps: 0.3, burn: burn(370.0, 7.4e6, 0.2, 6e-6, ASH, 0.01), visc: 0.54, desc: "violent in water: its hydrogen catches fire; melts at 63 °C" },
-    Metal { name: "Calcium", molten: "Molten calcium", symbol: "Ca", color: [214, 214, 206], rho: 1550.0, cp: 647.0, k: 201.0, cp_l: 775.0, k_l: 80.0, rho_l: 1378.0, melt: 1115.0, latent: 213e3, eps: 0.3, burn: burn(1000.0, 15.8e6, 0.4, 6e-6, ASH, 0.0), visc: 1.2, desc: "bubbles slowly in water; burns orange-red; melts at 842 °C" },
+    Metal { name: "Sodium", molten: "Molten sodium", symbol: "Na", color: [204, 204, 196], rho: 968.0, cp: 1228.0, k: 142.0, cp_l: 1380.0, k_l: 87.0, rho_l: 927.0, melt: 370.9, latent: 113e3, eps: 0.3, burn: burn(400.0, 9.1e6, 0.35, 5e-6, OXIDE, 0.01), visc: 0.68, desc: "soft and light: fizzes hard in water (hydrogen); melts at 98 °C" },
+    Metal { name: "Potassium", molten: "Molten potassium", symbol: "K", color: [196, 200, 206], rho: 862.0, cp: 757.0, k: 102.0, cp_l: 820.0, k_l: 54.0, rho_l: 828.0, melt: 336.5, latent: 59.6e3, eps: 0.3, burn: burn(370.0, 7.4e6, 0.2, 6e-6, OXIDE, 0.01), visc: 0.54, desc: "violent in water: its hydrogen catches fire; melts at 63 °C" },
+    Metal { name: "Calcium", molten: "Molten calcium", symbol: "Ca", color: [214, 214, 206], rho: 1550.0, cp: 647.0, k: 201.0, cp_l: 775.0, k_l: 80.0, rho_l: 1378.0, melt: 1115.0, latent: 213e3, eps: 0.3, burn: burn(1000.0, 15.8e6, 0.4, 6e-6, QUICKLIME, 0.0), visc: 1.2, desc: "bubbles slowly in water; burns orange-red; melts at 842 °C" },
     Metal { name: "Beryllium", molten: "Molten beryllium", symbol: "Be", color: [170, 176, 180], rho: 1850.0, cp: 1825.0, k: 200.0, cp_l: 3230.0, k_l: 100.0, rho_l: 1690.0, melt: 1560.0, latent: 1356e3, eps: 0.4, burn: None, visc: 2.0, desc: "very light and stiff, a huge heat capacity; melts at 1287 °C" },
     Metal { name: "Chromium", molten: "Molten chromium", symbol: "Cr", color: [176, 182, 192], rho: 7190.0, cp: 449.0, k: 94.0, cp_l: 940.0, k_l: 35.0, rho_l: 6300.0, melt: 2180.0, latent: 404e3, eps: 0.3, burn: None, visc: 5.7, desc: "hard and shiny; with iron and nickel: stainless steel; melts at 1907 °C" },
     Metal { name: "Manganese", molten: "Molten manganese", symbol: "Mn", color: [164, 154, 154], rho: 7210.0, cp: 479.0, k: 7.8, cp_l: 840.0, k_l: 22.0, rho_l: 5950.0, melt: 1519.0, latent: 235e3, eps: 0.5, burn: None, visc: 5.0, desc: "brittle, conducts heat badly; melts at 1246 °C" },
@@ -728,6 +740,9 @@ fn metal_vapour_mat(k: usize) -> Material {
         down: tr(boil, metal_molten(k), lv),
         molar,
         desc,
+        // Magnesium (and the alkali metals, calcium) burn as vapour, in a
+        // blinding flame, to a white smoke of their oxide.
+        burn: m.burn.filter(|b| b.ash == OXIDE || b.ash == QUICKLIME),
         ..BASE
     }
 }
@@ -742,8 +757,8 @@ fn build() -> Vec<Material> {
     };
     add(EMPTY, Material { name: "Empty", kind: K::Empty, group: G::Hidden, color: [0, 0, 0], rho: 0.0, weight: 0.0, k: 0.0, eps: 0.0, ..BASE });
     add(STONE, Material { name: "Stone", color: [112, 112, 118], rho: 2700.0, weight: 2700.0, cp: 790.0, k: 2.8, up: tr(1500.0, LAVA, 400e3), desc: "granite: melts to lava at ~1230 °C", ..BASE });
-    add(BRICK, Material { name: "Firebrick", color: [158, 72, 52], rho: 2000.0, weight: 2000.0, cp: 900.0, k: 1.0, up: tr(2050.0, LAVA, 400e3), desc: "high-duty fireclay: takes furnace heat (melts ~1780 °C), conducts it slowly", ..BASE });
-    add(INSULATION, Material { name: "Insulation", color: [214, 206, 180], rho: 300.0, weight: 300.0, cp: 1000.0, k: 0.08, up: tr(1700.0, LAVA, 300e3), desc: "insulating firebrick: holds heat in", ..BASE });
+    add(BRICK, Material { name: "Firebrick", color: [158, 72, 52], rho: 2000.0, weight: 2000.0, cp: 900.0, k: 1.0, up: tr(2050.0, MELT, 400e3), desc: "high-duty fireclay: takes furnace heat (melts ~1780 °C), conducts it slowly", ..BASE });
+    add(INSULATION, Material { name: "Insulation", color: [214, 206, 180], rho: 300.0, weight: 300.0, cp: 1000.0, k: 0.08, up: tr(1700.0, MELT, 300e3), desc: "insulating firebrick: holds heat in", ..BASE });
     add(GLASS, Material { name: "Glass", color: [170, 205, 215], rho: 2500.0, weight: 2500.0, cp: 840.0, k: 1.0, up: tr(1000.0, MOLTEN_GLASS, 1e3), desc: "softens above ~730 °C", ..BASE });
     add(ICE, Material { name: "Ice", color: [190, 225, 245], rho: 1000.0, weight: 917.0, cp: 2100.0, k: 2.2, up: tr(273.15, WATER, 334e3), desc: "melts at 0 °C", ..BASE });
     add(DIAMOND, Material {
@@ -759,7 +774,7 @@ fn build() -> Vec<Material> {
         ..BASE
     });
     add(SAND, Material { name: "Sand", kind: K::Powder, group: G::Solids, color: [218, 192, 128], rho: 1600.0, weight: 1600.0, cp: 830.0, k: 0.3, up: tr(1986.0, MOLTEN_GLASS, 156e3), desc: "silica: melts into glass at ~1710 °C", ..BASE });
-    add(ASH, Material { name: "Ash", kind: K::Powder, group: G::Solids, color: [168, 164, 158], rho: 600.0, weight: 600.0, cp: 800.0, k: 0.1, up: tr(1700.0, LAVA, 300e3), desc: "fuses into slag at ~1430 °C", ..BASE });
+    add(ASH, Material { name: "Ash", kind: K::Powder, group: G::Solids, color: [168, 164, 158], rho: 600.0, weight: 600.0, cp: 800.0, k: 0.1, up: tr(1700.0, MOLTEN_SLAG, 300e3), desc: "fuses into slag at ~1430 °C", ..BASE });
     add(COKE, Material {
         name: "Coke",
         kind: K::Powder,
@@ -974,11 +989,11 @@ fn build() -> Vec<Material> {
         weight: rho * 0.6,
         cp: 650.0,
         k: 0.4,
-        up: tr(melt, LAVA, 450e3),
+        up: tr(melt, MELT, 450e3),
         desc,
         ..BASE
     };
-    add(HEMATITE, oxide("Rust", [150, 62, 34], 5240.0, 1838.0, "hematite, Fe₂O₃: iron rusts in wet air; on hot charcoal or coke it gives the iron back (a bloomery)"));
+    add(HEMATITE, oxide("Rust", [150, 62, 34], 5240.0, 1838.0, "hematite, Fe₂O₃: iron rusts in wet air; on hot charcoal or coke it gives the iron back (a bloomery); mixed with aluminium powder and lit (~1200 °C), a thermite"));
     add(MAGNETITE, oxide("Magnetite", [40, 38, 40], 5170.0, 1870.0, "Fe₃O₄, black iron ore; reduces to iron on hot charcoal or coke"));
     add(WUSTITE, oxide("Scale", [66, 60, 58], 5700.0, 1650.0, "FeO: the black scale hot iron grows in air"));
     add(ALUMINA, Material { k: 0.6, cp: 880.0, ..oxide("Alumina", [236, 234, 228], 3950.0, 2345.0, "Al₂O₃: what aluminium burns to; melts at 2072 °C") });
@@ -1026,7 +1041,7 @@ fn build() -> Vec<Material> {
     add(GUNPOWDER, Material { name: "Gunpowder", kind: K::Powder, group: G::Explosives, color: [52, 52, 58], rho: 1700.0, weight: 1000.0, cp: 1000.0, k: 0.2, desc: "carries its own oxygen: flashes through in an instant from ~330 °C", ..BASE });
     add(TNT, Material { name: "TNT", group: G::Explosives, color: [196, 160, 80], rho: 1650.0, weight: 1650.0, cp: 1380.0, k: 0.26, desc: "detonates at ~300 °C, or when a blast reaches it", ..BASE });
     add(NITRO, Material { name: "Nitroglycerin", kind: K::Liquid, group: G::Explosives, color: [220, 216, 160], rho: 1600.0, weight: 1600.0, cp: 1200.0, k: 0.2, flow: Flow::Visc { mu: 36.0, tref: 293.0, b: 3000.0 }, desc: "a touchy liquid: detonates at ~200 °C", ..BASE });
-    add(THERMITE, Material { name: "Thermite", kind: K::Powder, group: G::Explosives, color: [120, 96, 92], rho: 4100.0, weight: 2400.0, cp: 750.0, k: 0.3, desc: "aluminium and rust: once lit (~1200 °C) it burns at ~2500 °C with no air, leaving molten iron", ..BASE });
+    add(THERMITE, Material { name: "Thermite", kind: K::Powder, group: G::Hidden, color: [120, 96, 92], rho: 4100.0, weight: 2400.0, cp: 750.0, k: 0.3, desc: "aluminium and rust, premixed (from older saves: now mix rust and aluminium powder yourself): once lit (~1200 °C) it burns at ~2500 °C with no air, leaving molten iron", ..BASE });
     add(FUSE, Material { name: "Fuse", group: G::Explosives, color: [150, 110, 70], rho: 900.0, weight: 900.0, cp: 1300.0, k: 0.2, desc: "burns along at a steady pace, with or without air: light one end", ..BASE });
     // ---- Powders of the solids ----
     for (k, &(base, name)) in POWDERABLE.iter().enumerate() {
@@ -1036,9 +1051,9 @@ fn build() -> Vec<Material> {
         let burn = match metal {
             Some(0) => burn(1100.0, 7.4e6, 0.43, 3e-6, HEMATITE, 0.0),
             Some(2) => burn(1000.0, 31e6, 0.89, 1e-5, ALUMINA, 0.0),
-            Some(3) => burn(450.0, 43e6, 1.15, 1.5e-5, ASH, 0.01),
-            Some(4) => burn(750.0, 24.7e6, 0.66, 3e-5, ASH, 0.0),
-            Some(11) => burn(1000.0, 19.7e6, 0.67, 8e-6, ALUMINA, 0.0),
+            Some(3) => burn(450.0, 43e6, 1.15, 1.5e-5, OXIDE, 0.01),
+            Some(4) => burn(750.0, 24.7e6, 0.66, 3e-5, OXIDE, 0.0),
+            Some(11) => burn(1000.0, 19.7e6, 0.67, 8e-6, OXIDE, 0.0),
             _ => b.burn.map(|mut x| {
                 x.rate *= 4.0;
                 x
@@ -1311,7 +1326,7 @@ fn build() -> Vec<Material> {
     v.push(Material { weight: 1520.0, ..watery("Lye", [205, 212, 235], "sodium hydroxide in water (painted at 50 %): with an acid, neutralises into salt water, hot; drops a metal's hydroxide out of its salt's solution; eats aluminium and zinc, fizzing hydrogen") });
     v.push(Material { name: "Copper hydroxide", kind: K::Powder, group: G::Hidden, color: [90, 150, 230], rho: 3370.0, weight: 1200.0, cp: 900.0, k: 0.3, eps: 0.9, desc: "what lye drops out of a metal's salt: copper's is blue, iron's rust brown, nickel's green; calcium's (slaked lime) white. Acid dissolves it again", ..BASE });
     v.push(Material { name: "Limestone", color: [208, 202, 182], rho: 2700.0, weight: 2700.0, cp: 880.0, k: 1.3, desc: "calcium carbonate: fizzes carbon dioxide in acid; above ~830 °C it gives off carbon dioxide and turns to quicklime; melted with ore, a flux", ..BASE });
-    v.push(Material { name: "Quicklime", kind: K::Powder, group: G::Solids, color: [240, 238, 228], rho: 3340.0, weight: 1100.0, cp: 750.0, k: 0.3, eps: 0.9, up: tr(2886.0, LAVA, 900e3), desc: "calcium oxide, burnt limestone: with water it slakes, getting hot enough to boil it", ..BASE });
+    v.push(Material { name: "Quicklime", kind: K::Powder, group: G::Solids, color: [240, 238, 228], rho: 3340.0, weight: 1100.0, cp: 750.0, k: 0.3, eps: 0.9, up: tr(2886.0, MELT, 900e3), desc: "calcium oxide, burnt limestone: with water it slakes, getting hot enough to boil it", ..BASE });
     assert_eq!(v.len() - 1, QUICKLIME as usize);
     // ---- Gas reactions and electrolysis (see `electro`) ----
     v.push(Material { rho: 1560.0, k: 0.009, molar: 0.0709, ..gas("Chlorine", [200, 220, 90], 2.45, 480.0, "yellow-green and heavy: from salt water at an anode. With hydrogen, lit (a spark, a flame, heat), it flashes to hydrogen chloride; it burns sodium to salt, and hot metals to their salts") });
@@ -1329,10 +1344,14 @@ fn build() -> Vec<Material> {
     v.push(Material { name: "Slag", color: [70, 72, 78], rho: 2900.0, weight: 2900.0, cp: 900.0, k: 1.0, up: tr(1450.0, MOLTEN_SLAG, 300e3), desc: "glassy rock: what sand and the like melt into with a flux (lime, or iron oxide), far cooler than alone", ..BASE });
     v.push(Material { name: "Molten slag", kind: K::Liquid, group: G::Hidden, color: [120, 60, 30], rho: 2700.0, weight: 2700.0, cp: 1100.0, k: 1.2, down: tr(1450.0, SLAG, 300e3), flow: Flow::Visc { mu: 500.0, tref: 1600.0, b: 20000.0 }, desc: "light: floats on molten metal, carrying the rock off it", ..BASE });
     assert_eq!(v.len() - 1, MOLTEN_SLAG as usize);
+    v.push(Material { name: "Melt", kind: K::Liquid, group: G::Hidden, color: [150, 64, 30], rho: 3000.0, weight: 3000.0, cp: 1000.0, k: 1.5, down: tr(1450.0, STONE, 400e3), flow: Flow::Visc { mu: 2.0, tref: 2000.0, b: 15000.0 }, desc: "melted oxide or ceramic: freezes back to what it was", ..BASE });
+    v.push(Material { group: G::Hidden, ..oxide("Metal oxide", [236, 236, 230], 3600.0, 2500.0, "what a metal burns to: magnesium's, lithium's, sodium's, titanium's... white. Carbon gives back the ones it can (zinc, nickel); a more reactive metal any (a thermite)") });
+    assert_eq!(v.len() - 1, OXIDE as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);
     v[LAVA as usize].up = rock_up;
+    v[MELT as usize].up = rock_up;
     v[LAVA as usize].molar = 0.06;
     v[MOLTEN_GLASS as usize].up = tr(3223.0, SILICA_VAPOUR, 8.7e6);
     v[MOLTEN_GLASS as usize].molar = 0.06;

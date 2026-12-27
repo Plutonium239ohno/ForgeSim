@@ -348,6 +348,10 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
                     leave_gas(w, i, t.min(flame_limit(amb_o2)), k.cg);
                 }
                 w.mat[i] = EMPTY;
+            } else if b.ash == mat::OXIDE {
+                // A metal burnt: its own oxide.
+                let k = mat::metal_or_powder(w.mat[i]).unwrap_or(0);
+                w.set_aux(i, mat::OXIDE, t, crate::solution::metal_code(k));
             } else {
                 w.set(i, b.ash, t);
             }

@@ -1122,6 +1122,7 @@ impl World {
             mat::ALLOY => self.alloys.get(self.aux[i]).rho,
             mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).weight_l,
             m if crate::solution::is_solution(m) => crate::solution::weight(m, self.aux[i]),
+            mat::MELT => crate::ore::melt_weight(self.aux[i]),
             _ => mat::get(m).weight,
         }
     }
@@ -1134,6 +1135,8 @@ impl World {
             mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).color.map(|c| (c as f32 * 0.7) as u8),
             mat::METAL_SALT => crate::solution::crystal_color(self.aux[i]),
             mat::HYDROXIDE => crate::acid::hydroxide_color(self.aux[i]),
+            mat::MELT => crate::ore::melt_color(self.aux[i]),
+            mat::OXIDE => crate::ore::oxide_color(self.aux[i]),
             m if crate::solution::is_solution(m) => crate::solution::color(m, self.aux[i]),
             _ => mat::get(m).color,
         }
@@ -1148,6 +1151,8 @@ impl World {
             mat::OIL_VAPOUR => ["Gasoline vapour", "Kerosene vapour", "Diesel vapour"][(self.aux[i] as usize).min(2)].to_string(),
             mat::METAL_SALT => crate::solution::metal_salt_name(self.aux[i]),
             mat::HYDROXIDE => crate::acid::hydroxide_name(self.aux[i]),
+            mat::MELT => crate::ore::melt_name(self.aux[i]),
+            mat::OXIDE => crate::ore::oxide_name(self.aux[i]),
             m if crate::solution::is_solution(m) => crate::solution::name(m, self.aux[i], self.t[i]),
             _ => mat::get(m).name.to_string(),
         }
@@ -1170,6 +1175,17 @@ impl World {
                 (up, Some(Transition { t: a.melt, to: mat::ALLOY, latent: a.latent }))
             }
             m if crate::solution::is_solution(m) => crate::solution::transitions(m, self.aux[i], self.pressure_at(i)),
+            // A melt freezes back to what it was.
+            mat::MELT => {
+                let (t, latent) = crate::ore::melt_point(self.aux[i]);
+                (x.up, Some(Transition { t, to: crate::ore::melt_frozen(self.aux[i]), latent }))
+            }
+            mat::OXIDE => {
+                let t = crate::ore::oxide_melt(crate::solution::metal_of(self.aux[i]));
+                (Some(Transition { t, to: mat::MELT, latent: 450e3 }), None)
+            }
+            // Rock vapour from a melt condenses back to it.
+            mat::ROCK_VAPOUR if self.aux[i] != 0 => (None, x.down.map(|d| Transition { to: mat::MELT, ..d })),
             mat::OIL_VAPOUR => {
                 let g = (self.aux[i] as usize).min(2);
                 let (t, to, molar) = [(400.0, mat::GASOLINE, 0.1), (500.0, mat::KEROSENE, 0.17), (600.0, mat::DIESEL, 0.2)][g];

@@ -238,7 +238,8 @@ and liquid propane boils and burns on the right.
   Heavy oil cracks into lighter oil, coke and gas (propane, methane,
   hydrogen). The vapour fills its vessel and is too rich to burn there.
 - Iron rusts in water and scales in hot air; rust on hot charcoal gives the
-  iron back (a bloomery). Thermite burns white hot without air.
+  iron back (a bloomery). Mix rust and aluminium powder and light it: a
+  thermite, white hot without air (see Thermites below).
 - Gunpowder, TNT and nitroglycerin: detonations shatter brittle solids and
   throw loose things.
 
@@ -410,11 +411,23 @@ The saves have a window of their own (**Ctrl+O**, or Saves in the menu): a name 
 - **Lithium** fizzes in water (hydrogen, heat); magnesium burns.
 - **Powders** of every solid (gravel, snow, sawdust, metal powders...):
   they pour, and melt into the same liquid. Fine metal powders burn
-  (iron to rust, aluminium to alumina).
+  (iron to rust, aluminium to alumina, magnesium to magnesia: each to its
+  own oxide). Magnesium and the alkali metals burn as vapour, leaving a
+  white smoke of oxide.
 - **Iron oxides**: iron rusts in water (fastest at the waterline) and grows
   scale when hot in air; rust and magnetite on hot charcoal or coke give
-  the iron back (a bloomery). Thermite: aluminium and rust, burning white
-  hot without air and leaving molten iron.
+  the iron back (a bloomery).
+- **Thermites**: a metal powder (or molten metal) touching the oxide of a
+  metal that holds its oxygen less tightly takes it, once lit: rust and
+  aluminium powder give molten iron and alumina at ~3000 °C, with no air.
+  Any pair the chemistry allows works, with the heat of the difference:
+  copper oxide and aluminium (hot enough to boil the copper), rust and
+  magnesium. Amounts go by the mole: a cell of aluminium does about one and
+  a half of rust, and what's left over dissolves into the iron.
+- **Melting and freezing back**: oxides and ceramics melt into a melt that
+  remembers what it was and freezes back to it (molten rust to rust; brick
+  dust fuses into firebrick). Only stone melts into lava; ash fuses into
+  slag.
 - **Gases**: oxygen (fire burns hotter in it), nitrogen and liquid nitrogen,
   CO₂ (sinks, smothers fire) and dry ice, methane, propane (pools low),
   helium. Gases rise or sink by their density and temperature.
@@ -425,7 +438,7 @@ The saves have a window of their own (**Ctrl+O**, or Saves in the menu): a name 
   fridge.
 - **Explosives**: gunpowder (flashes through), TNT and nitroglycerin
   (detonate: a fireball, brittle solids shattered to powder, loose things
-  thrown, other charges set off), thermite, and fuse.
+  thrown, other charges set off), and fuse.
 - **Devices** (fans and pumps show arrows): heaters and coolers (held at a set temperature), spawners,
   drains, fans and pumps (with a
   direction; a line of pumps is a pipe), turbines (power from gas flow),
