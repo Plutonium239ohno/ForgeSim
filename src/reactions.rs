@@ -78,10 +78,10 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
     let t = w.t[i];
     match m {
         NITROGEN => haber(w, i, t, dt),
-        AMMONIA => ammonia(w, i, t, dt),
+        AMMONIA => dissolves(w, i, m, dt) || ammonia(w, i, t, dt),
         NO2 | SO2 => dissolves(w, i, m, dt) || (m == SO2 && contact(w, i)),
         CO => carbon_monoxide(w, i, t),
-        CO2 => carbon_dioxide(w, i, t),
+        CO2 => dissolves(w, i, m, dt) || carbon_dioxide(w, i, t),
         STEAM => water_gas(w, i, t),
         SULFUR => gunpowder(w, i, t),
         _ => false,
@@ -153,36 +153,18 @@ fn ammonia(w: &mut World, i: usize, t: f32, dt: f32) -> bool {
     false
 }
 
-/// Nitrogen dioxide or sulfur dioxide (or trioxide) into water beside it:
-/// acid (nitric; weak sulfurous, near enough sulfuric; trioxide, strong).
-fn dissolves(w: &mut World, i: usize, m: Mat, dt: f32) -> bool {
+/// A gas into the liquid beside it (see `acid::absorb`): nitrogen dioxide
+/// into water as nitric acid, sulfur trioxide as sulfuric, the dioxide as
+/// sulfurous; carbon dioxide and ammonia as their solutions or into bases
+/// and acids.
+fn dissolves(w: &mut World, i: usize, _m: Mat, dt: f32) -> bool {
     let (x, y) = (i % w.w, i / w.w);
     let (dx, dy) = N4[w.rng.below(4)];
     let Some(j) = w.nb(x, y, dx, dy) else { return false };
-    let n = w.mat[j];
-    let (acid, ions) = if m == NO2 { (NITRIC, 15_000.0) } else { (SULFURIC, 36_000.0) };
-    if !(n == WATER || n == acid) {
+    if mat::get(w.mat[j]).kind != Kind::Liquid {
         return false;
     }
-    w.mark(i);
-    if !w.rng.chance((4.0 * dt).min(1.0)) {
-        return true;
-    }
-    let trioxide = m == SO2 && w.aux[i] == 1;
-    // Acid made, as a share of the concentrated: (3 NO₂ + H₂O → 2 HNO₃ +
-    // NO; SO₃ + H₂O → H₂SO₄, two H⁺ a mole.) Sulfur dioxide alone makes a
-    // weak acid only (up to ~6 %).
-    let per = if m == NO2 { 2.0 / 3.0 } else { 2.0 };
-    let add = gas_mol(w, i) * per / ions;
-    let a = if n == acid { crate::solution::amount(acid, w.aux[j]) } else { 0.0 };
-    let most = if m == SO2 && !trioxide { 0.06 } else { 1.0 };
-    if a + add > most {
-        return true;
-    }
-    let tj = w.t[j];
-    w.set_aux(j, acid, tj + 2.0, crate::solution::with_amount(acid, 0, a + add));
-    w.clear_cell(i);
-    true
+    crate::acid::absorb(w, i, j, dt)
 }
 
 /// 2 SO₂ + O₂ → 2 SO₃ over hot platinum or vanadium, with air.
@@ -302,6 +284,11 @@ fn water_gas(w: &mut World, i: usize, t: f32) -> bool {
     true
 }
 
+/// Sodium or potassium nitrate.
+fn is_saltpetre(p: crate::salts::Pair) -> bool {
+    p.a == crate::salts::an::NITRATE && matches!(p.c, crate::salts::Cat::M(k, _) if matches!(METALS[k].symbol, "Na" | "K"))
+}
+
 /// Sulfur lit beside charcoal and saltpetre (solar salt): the three go off
 /// together, as gunpowder.
 fn gunpowder(w: &mut World, i: usize, t: f32) -> bool {
@@ -315,7 +302,7 @@ fn gunpowder(w: &mut World, i: usize, t: f32) -> bool {
     let s: Vec<usize> = N8
         .iter()
         .filter_map(|&(dx, dy)| w.nb(x, y, dx, dy))
-        .filter(|&j| w.mat[j] == SALT || (w.mat[j] == METAL_SALT && crate::solution::anion_of(w.aux[j]) == crate::solution::NITRATE && matches!(METALS[crate::solution::metal_of(w.aux[j])].symbol, "Na" | "K")))
+        .filter(|&j| w.mat[j] == SALT || (w.mat[j] == METAL_SALT && is_saltpetre(crate::salts::decode(w.aux[j]))))
         .collect();
     if c.is_empty() || s.is_empty() {
         return false;

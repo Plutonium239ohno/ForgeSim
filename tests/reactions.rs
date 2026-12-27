@@ -24,11 +24,12 @@ fn fill(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, t: f3
     }
 }
 
-fn pour(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, aux: u16) {
+fn pour(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, (aux, fuel): (u16, f32)) {
     for y in y0..y1 {
         for x in x0..x1 {
             let i = w.idx(x, y);
             w.set_aux(i, m, 293.0, aux);
+            w.fuel[i] = fuel;
         }
     }
 }
@@ -126,7 +127,7 @@ fn nitric_acid_takes_copper_but_not_gold_unless_with_hydrochloric() {
     let au = metal_solid(metal("Au"));
     let mut w = world(60, 60, Atmosphere::Air);
     tank(&mut w, 10, 20, 50, 50);
-    pour(&mut w, 10, 30, 50, 50, NITRIC, solution::painted(NITRIC, 0.5));
+    pour(&mut w, 10, 30, 50, 50, NITRIC, solution::painted(NITRIC, 0, 0.5));
     fill(&mut w, 15, 45, 20, 50, cu, 293.0);
     fill(&mut w, 40, 45, 45, 50, au, 293.0);
     run(&mut w, 60 * 10);
@@ -144,9 +145,9 @@ fn nitric_acid_takes_copper_but_not_gold_unless_with_hydrochloric() {
         for x in 10..50 {
             let i = w.idx(x, y);
             if (x + y) % 2 == 0 {
-                w.set_aux(i, NITRIC, 293.0, solution::painted(NITRIC, 0.6));
+                solution::paint(&mut w, i, NITRIC, 0, 0.6, 293.0);
             } else {
-                w.set_aux(i, HCL, 293.0, solution::painted(HCL, 0.9));
+                solution::paint(&mut w, i, HCL, 0, 0.9, 293.0);
             }
         }
     }
@@ -162,7 +163,7 @@ fn strong_nitric_acid_leaves_iron_alone_dilute_eats_it() {
     for (s, eaten) in [(1.0, false), (0.3, true)] {
         let mut w = world(60, 60, Atmosphere::Air);
         tank(&mut w, 10, 20, 50, 50);
-        pour(&mut w, 10, 30, 50, 50, NITRIC, solution::painted(NITRIC, s));
+        pour(&mut w, 10, 30, 50, 50, NITRIC, solution::painted(NITRIC, 0, s));
         fill(&mut w, 25, 45, 30, 50, fe, 293.0);
         run(&mut w, 60 * 8);
         let left: f32 = (0..w.mat.len()).filter(|&i| w.mat[i] == fe).map(|i| w.fuel[i]).sum();
@@ -174,7 +175,7 @@ fn strong_nitric_acid_leaves_iron_alone_dilute_eats_it() {
 fn nitric_acid_and_glycerol_make_nitroglycerin() {
     let mut w = world(60, 60, Atmosphere::Air);
     tank(&mut w, 10, 20, 50, 50);
-    pour(&mut w, 10, 40, 50, 50, NITRIC, solution::painted(NITRIC, 1.0));
+    pour(&mut w, 10, 40, 50, 50, NITRIC, solution::painted(NITRIC, 0, 1.0));
     fill(&mut w, 10, 37, 50, 40, GLYCEROL, 280.0);
     // (Kept cold, in an ice bath under it.)
     for _ in 0..60 * 4 {
@@ -209,10 +210,13 @@ fn sulfur_burns_to_sulfur_dioxide_which_makes_weak_acid() {
     fill(&mut w, 10, 40, 50, 50, WATER, 293.0);
     fill(&mut w, 10, 25, 50, 40, SO2, 293.0);
     run(&mut w, 60 * 8);
-    let n = w.count(SULFURIC);
+    // Sulfur dioxide alone makes sulfurous acid (weak: up to ~3 eq/L),
+    // not sulfuric.
+    let sulfurous = |i: usize| solution::pair_of(w.mat[i], w.aux[i]).is_some_and(|p| forge_sim::salts::name(p) == "Sulfurous acid");
+    let n = (0..w.mat.len()).filter(|&i| sulfurous(i)).count();
     assert!(n > 10, "acid rain: {n}");
-    let most = (0..w.mat.len()).filter(|&i| w.mat[i] == SULFURIC).map(|i| solution::amount(SULFURIC, w.aux[i])).fold(0.0f32, f32::max);
-    assert!(most <= 0.061, "weak: {:.1} %", most * 98.0);
+    let most = (0..w.mat.len()).filter(|&i| sulfurous(i)).map(|i| w.fuel[i]).fold(0.0f32, f32::max);
+    assert!(most <= 3.1, "weak: {most:.2} eq/L");
 }
 
 #[test]
@@ -348,7 +352,7 @@ fn iron_powder_rusts_in_water() {
 
 /// The metal salt solutions in the world, by name.
 fn salts(w: &World) -> Vec<String> {
-    let mut v: Vec<String> = (0..w.mat.len()).filter(|&i| w.mat[i] == METAL_SALT_SOL).map(|i| solution::metal_salt_name(w.aux[i])).collect();
+    let mut v: Vec<String> = (0..w.mat.len()).filter(|&i| w.mat[i] == METAL_SALT_SOL).map(|i| forge_sim::salts::name(forge_sim::salts::decode(w.aux[i]))).collect();
     v.sort();
     v.dedup();
     v
@@ -358,7 +362,7 @@ fn salts(w: &World) -> Vec<String> {
 fn copper_in_nitric_acid_gives_copper_nitrate_not_sulfate() {
     let mut w = world(60, 60, Atmosphere::Air);
     tank(&mut w, 10, 20, 50, 50);
-    pour(&mut w, 10, 30, 50, 50, NITRIC, solution::painted(NITRIC, 0.5));
+    pour(&mut w, 10, 30, 50, 50, NITRIC, solution::painted(NITRIC, 0, 0.5));
     fill(&mut w, 15, 45, 25, 50, metal_solid(1), 293.0);
     run(&mut w, 60 * 8);
     assert_eq!(salts(&w), vec!["Copper nitrate".to_string()]);
@@ -369,7 +373,7 @@ fn each_acid_gives_its_own_salt() {
     for (acid, s, want) in [(HCL, 0.9, "Copper chloride"), (SULFURIC, 0.3, "Copper sulfate"), (NITRIC, 0.5, "Copper nitrate")] {
         let mut w = world(60, 60, Atmosphere::Air);
         tank(&mut w, 10, 20, 50, 50);
-        pour(&mut w, 10, 30, 50, 50, acid, solution::painted(acid, s));
+        pour(&mut w, 10, 30, 50, 50, acid, solution::painted(acid, 0, s));
         fill(&mut w, 15, 45, 25, 50, COPPER_OXIDE, 293.0);
         run(&mut w, 60 * 6);
         assert_eq!(salts(&w), vec![want.to_string()], "copper oxide in {}", get(acid).name);
@@ -380,8 +384,8 @@ fn each_acid_gives_its_own_salt() {
 fn sulfuric_acid_and_lye_give_sodium_sulfate_not_salt_water() {
     let mut w = world(60, 60, Atmosphere::Air);
     tank(&mut w, 10, 20, 50, 50);
-    pour(&mut w, 10, 40, 50, 50, SULFURIC, solution::painted(SULFURIC, 0.2));
-    pour(&mut w, 10, 30, 50, 40, LYE, solution::painted(LYE, 0.4));
+    pour(&mut w, 10, 40, 50, 50, SULFURIC, solution::painted(SULFURIC, 0, 0.2));
+    pour(&mut w, 10, 30, 50, 40, LYE, solution::painted(LYE, 0, 0.4));
     run(&mut w, 60 * 4);
     assert_eq!(w.count(SALT_WATER), 0, "no common salt from sulfuric acid");
     assert_eq!(salts(&w), vec!["Sodium sulfate".to_string()]);
@@ -391,8 +395,8 @@ fn sulfuric_acid_and_lye_give_sodium_sulfate_not_salt_water() {
 fn lye_on_copper_sulfate_leaves_sodium_sulfate() {
     let mut w = world(60, 60, Atmosphere::Air);
     tank(&mut w, 10, 20, 50, 50);
-    pour(&mut w, 10, 40, 50, 50, METAL_SALT_SOL, solution::painted(METAL_SALT_SOL, 1.0));
-    pour(&mut w, 10, 34, 50, 40, LYE, solution::painted(LYE, 0.3));
+    pour(&mut w, 10, 40, 50, 50, METAL_SALT_SOL, solution::painted(METAL_SALT_SOL, 0, 1.0));
+    pour(&mut w, 10, 34, 50, 40, LYE, solution::painted(LYE, 0, 0.3));
     run(&mut w, 60 * 4);
     assert!(w.count(HYDROXIDE) > 0, "copper hydroxide: {}", w.count(HYDROXIDE));
     assert_eq!(w.count(SALT_WATER), 0, "no common salt from a sulfate");

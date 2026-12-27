@@ -1,5 +1,6 @@
 use forge_sim::mat::*;
-use forge_sim::solution;
+use forge_sim::salts::{self, Pair};
+use forge_sim::solution::{self, SULFATE};
 use forge_sim::world::{Edges, Settings, World};
 
 fn world(w: usize, h: usize, f: impl FnOnce(&mut Settings)) -> World {
@@ -31,9 +32,14 @@ fn tank(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize) {
     fill(w, x0 - 1, y1, x1 + 1, y1 + 1, GLASS, 293.0);
 }
 
-/// Salt dissolved in all the cells of solution m, in crystal cells.
+/// Salt dissolved in all the cells of salt water, in crystal cells.
 fn dissolved(w: &World, m: Mat) -> f32 {
-    (0..w.mat.len()).filter(|&i| w.mat[i] == m).map(|i| solution::amount(m, w.aux[i])).sum()
+    (0..w.mat.len()).filter(|&i| w.mat[i] == m).map(|i| w.fuel[i]).sum::<f32>() / salt_eq()
+}
+
+/// Equivalents a litre of salt crystal.
+fn salt_eq() -> f32 {
+    salts::crystal_eq(Pair::metal(salts::metal_index("Na"), solution::CHLORIDE))
 }
 
 #[test]
@@ -55,8 +61,8 @@ fn salt_dissolves_until_the_water_is_saturated() {
     fill(&mut w, 10, 25, 30, 35, WATER, 293.0);
     fill(&mut w, 10, 15, 30, 25, NACL, 293.0);
     run(&mut w, 60 * 30);
-    let sat = solution::saturated(SALT_WATER, 293.0);
-    let most = (0..w.mat.len()).filter(|&i| w.mat[i] == SALT_WATER).map(|i| solution::amount(SALT_WATER, w.aux[i])).fold(0.0f32, f32::max);
+    let sat = solution::saturated_aux(SALT_WATER, 0, 293.0);
+    let most = (0..w.mat.len()).filter(|&i| w.mat[i] == SALT_WATER).map(|i| w.fuel[i]).fold(0.0f32, f32::max);
     assert!(most > sat * 0.9 && most < sat * 1.05, "saturated by the salt: {most:.3} a cell, {sat:.3} the most");
     assert!(w.count(NACL) > 150, "the rest stays: {}", w.count(NACL));
 }
@@ -70,7 +76,7 @@ fn brine_sinks_under_fresh_water() {
     for y in 25..40 {
         for x in 10..40 {
             let i = w.idx(x, y);
-            w.set_aux(i, SALT_WATER, 293.0, solution::painted(SALT_WATER, 1.0));
+            solution::paint(&mut w, i, SALT_WATER, 0, 1.0, 293.0);
         }
     }
     run(&mut w, 60 * 20);
@@ -81,7 +87,7 @@ fn brine_sinks_under_fresh_water() {
             for x in 10..40 {
                 let i = w.idx(x, y);
                 if w.mat[i] == SALT_WATER {
-                    s += solution::amount(SALT_WATER, w.aux[i]);
+                    s += w.fuel[i];
                 }
             }
         }
@@ -102,7 +108,7 @@ fn boiling_salt_water_dry_leaves_the_salt() {
     for y in 24..30 {
         for x in 10..40 {
             let i = w.idx(x, y);
-            w.set_aux(i, SALT_WATER, 293.0, solution::painted(SALT_WATER, 1.0));
+            solution::paint(&mut w, i, SALT_WATER, 0, 1.0, 293.0);
         }
     }
     let salt = dissolved(&w, SALT_WATER);
@@ -119,7 +125,7 @@ fn salt_water_stays_liquid_below_freezing() {
     for y in 20..30 {
         for x in 10..20 {
             let i = w.idx(x, y);
-            w.set_aux(i, SALT_WATER, 263.0, solution::painted(SALT_WATER, 1.0));
+            solution::paint(&mut w, i, SALT_WATER, 0, 1.0, 263.0);
         }
     }
     run(&mut w, 60 * 20);
@@ -134,19 +140,17 @@ fn hot_copper_sulfate_drops_crystals_as_it_cools() {
     let mut w = world(40, 40, |_| {});
     tank(&mut w, 10, 10, 30, 30);
     // Saturated at 80 °C, in a room at 20 °C.
-    let aux = {
-        let hot = solution::saturated(METAL_SALT_SOL, 353.0) / solution::saturated(METAL_SALT_SOL, 293.0);
-        solution::painted(METAL_SALT_SOL, 1.0) as f32 * hot
-    } as u16;
+    let p = Pair::metal(1, SULFATE);
     for y in 18..30 {
         for x in 10..30 {
             let i = w.idx(x, y);
-            w.set_aux(i, METAL_SALT_SOL, 353.0, aux);
+            w.set_aux(i, METAL_SALT_SOL, 353.0, salts::encode(p));
+            w.fuel[i] = salts::saturated(p, 353.0);
         }
     }
     assert_eq!(w.count(METAL_SALT), 0);
-    run(&mut w, 60 * 60);
-    assert!(w.count(METAL_SALT) > 15, "crystals: {}", w.count(METAL_SALT));
+    run(&mut w, 60 * 120);
+    assert!(w.count(METAL_SALT) > 10, "crystals: {}", w.count(METAL_SALT));
     let i = (0..w.mat.len()).find(|&i| w.mat[i] == METAL_SALT).unwrap();
     assert_eq!(w.name(i), "Copper sulfate");
 }

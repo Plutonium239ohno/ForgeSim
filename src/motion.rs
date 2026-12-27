@@ -28,7 +28,7 @@ pub(crate) fn fluidity(w: &World, i: usize) -> f32 {
         // Glass: ~0 at its softening point (1000 K), runny by ~1800 K.
         Flow::Glass => (((t - 1000.0) / 800.0).clamp(0.0, 1.0)).powi(3) * 0.6 + 0.002,
         Flow::Visc { mu, tref, b } => {
-            let thick = if crate::solution::is_solution(m) { crate::solution::thickness(m, w.aux[i]) } else { 1.0 };
+            let thick = if crate::solution::is_solution(m) { crate::solution::thickness(m, w.aux[i], w.fuel[i]) } else { 1.0 };
             from_viscosity(thick * mu * (b * (1.0 / t.max(1.0) - 1.0 / tref)).clamp(-30.0, 30.0).exp())
         }
         Flow::Metal => {

@@ -105,7 +105,8 @@ pub struct App {
     pub clock_s: f32,
     /// How strong a painted solution is (of saturated, at room temperature).
     pub strength: f32,
-    /// A painted metal salt: which metal (in `salts::metals()`), which acid.
+    /// A painted metal salt: which cation (in `salts::cations()`), which
+    /// anion.
     pub salt_metal: f32,
     pub salt_acid: u16,
     /// The layer a painted port sends to (0: the world).
@@ -178,7 +179,7 @@ impl App {
             flow_set: 20.0,
             clock_s: 1.0,
             strength: 1.0,
-            salt_metal: forge_sim::salts::metals().iter().position(|&k| k == 1).unwrap_or(0) as f32,
+            salt_metal: forge_sim::salts::cations().iter().position(|&c| c == forge_sim::salts::Cat::M(1, false)).unwrap_or(0) as f32,
             salt_acid: forge_sim::solution::SULFATE,
             port_to: 1.0,
             cooler_t: 253.15,
@@ -270,18 +271,20 @@ impl App {
             // In steps (60 a second).
             mat::CLOCK => (self.clock_s * 60.0).round().clamp(2.0, 30000.0) as u16,
             mat::PORT => self.port_to.round().clamp(0.0, 3.0) as u16,
-            mat::METAL_SALT => self.salt_code(),
-            mat::METAL_SALT_SOL => forge_sim::solution::painted_code(mat::METAL_SALT_SOL, self.salt_code(), self.strength),
-            m if forge_sim::solution::is_solution(m) => forge_sim::solution::painted(m, self.strength),
+            mat::METAL_SALT | mat::METAL_SALT_SOL => self.salt_code(),
             _ => 0,
         }
     }
 
-    /// The metal salt picked (metal and acid).
+    /// The metal salt picked (cation and anion).
     pub fn salt_code(&self) -> u16 {
-        let ks = forge_sim::salts::metals();
-        let k = ks[(self.salt_metal.round() as usize).min(ks.len() - 1)];
-        forge_sim::solution::salt_code(k, self.salt_acid)
+        forge_sim::salts::encode(self.salt_pair())
+    }
+
+    pub fn salt_pair(&self) -> forge_sim::salts::Pair {
+        let cs = forge_sim::salts::cations();
+        let c = cs[(self.salt_metal.round() as usize).min(cs.len() - 1)];
+        forge_sim::salts::Pair::new(c, self.salt_acid)
     }
 
     pub fn open_menu(&mut self, tab: Option<Tab>) {
@@ -877,7 +880,7 @@ fn group_y(g: usize) -> f32 {
 const TOOLS_END: f32 = 6.0 + 30.0 + 8.0 + 6.0 * (BTN + 2.0) + 10.0;
 
 /// The metal salt picker's height.
-const SALT_H: f32 = 31.0 + 24.0 + 18.0;
+const SALT_H: f32 = 31.0 + 48.0 + 18.0;
 
 /// How tall the options under a category's list are.
 fn options_h(app: &App, g: Group) -> f32 {
@@ -1199,26 +1202,31 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         app.vapour = false;
     }
     if matches!(app.material, mat::METAL_SALT | mat::METAL_SALT_SOL) && mat::get(app.material).group == g {
-        use forge_sim::solution::{CHLORIDE, NITRATE, SULFATE};
-        let ks = forge_sim::salts::metals();
-        let names: Vec<&str> = ks.iter().map(|&k| mat::METALS[k].name).collect();
-        let n = ks.len() as f32 - 1.0;
-        c.slider("Metal", &mut app.salt_metal, 0.0, n, false, |v| names[(v.round() as usize).min(names.len() - 1)].to_string());
-        let k = ks[(app.salt_metal.round() as usize).min(ks.len() - 1)];
-        let acids = [SULFATE, CHLORIDE, NITRATE];
-        // (Sodium's chloride is Salt.)
-        let real = |a: u16| forge_sim::salts::info(k, a).is_some();
+        use forge_sim::salts::{self, an, Kind, Pair};
+        let cs = salts::cations();
+        let names: Vec<String> = cs.iter().map(|&c| salts::cat_label(c)).collect();
+        let n = cs.len() as f32 - 1.0;
+        c.slider("Metal", &mut app.salt_metal, 0.0, n, false, move |v| names[(v.round() as usize).min(names.len() - 1)].clone());
+        let cat = cs[(app.salt_metal.round() as usize).min(cs.len() - 1)];
+        let anions = [an::SULFATE, an::CHLORIDE, an::NITRATE, an::HYDROXIDE, an::CARBONATE, an::NITRITE, an::SULFITE];
+        // (Crystals need a salt; a solution may be ammonia water.)
+        let crystal = app.material == mat::METAL_SALT;
+        let real = |a: u16| match salts::kind(Pair::new(cat, a)) {
+            Some(Kind::Salt(_)) => true,
+            Some(Kind::Volatile { .. }) => !crystal,
+            _ => false,
+        };
         if !real(app.salt_acid) {
-            app.salt_acid = acids.into_iter().find(|&a| real(a)).unwrap_or(SULFATE);
+            app.salt_acid = anions.into_iter().find(|&a| real(a)).unwrap_or(an::SULFATE);
         }
-        let labels: Vec<&str> = acids.iter().zip(["Sulfate", "Chloride", "Nitrate"]).map(|(&a, l)| if real(a) { l } else { "—" }).collect();
-        let on = acids.iter().position(|&a| a == app.salt_acid).unwrap_or(0);
-        if let Some(p) = c.chips(&labels, Some(on), 3, 20.0)
-            && real(acids[p])
+        let labels: Vec<&str> = anions.iter().zip(["SO₄", "Cl", "NO₃", "OH", "CO₃", "NO₂", "SO₃"]).map(|(&a, l)| if real(a) { l } else { "—" }).collect();
+        let on = anions.iter().position(|&a| a == app.salt_acid).unwrap_or(0);
+        if let Some(p) = c.chips(&labels, Some(on), 4, 20.0)
+            && real(anions[p])
         {
-            app.salt_acid = acids[p];
+            app.salt_acid = anions[p];
         }
-        let name = forge_sim::solution::metal_salt_name(forge_sim::solution::salt_code(k, app.salt_acid));
+        let name = salts::name(Pair::new(cat, app.salt_acid));
         c.text(&name, c.x, c.y + 2.0, FS_S, col::FAINT);
         c.y += 18.0;
     }

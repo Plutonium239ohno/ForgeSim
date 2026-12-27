@@ -107,18 +107,15 @@ pub(super) fn take_setting(app: &mut App, w: &World, i: usize) {
     let m = w.mat[i];
     // A solution: its strength (of saturated, at room temperature).
     if forge_sim::solution::is_solution(m) {
-        app.strength = (forge_sim::solution::amount(m, w.aux[i]) / forge_sim::solution::saturated_aux(m, w.aux[i], 293.0)).clamp(0.05, 1.0);
+        app.strength = (w.fuel[i] / forge_sim::solution::saturated_aux(m, w.aux[i], 293.0).max(1e-6)).clamp(0.05, 1.0);
     }
-    // A metal salt: which metal's, of which acid.
-    if matches!(m, mat::METAL_SALT | mat::METAL_SALT_SOL) {
-        let k = forge_sim::solution::metal_of(w.aux[i]);
-        if let Some(p) = forge_sim::salts::metals().iter().position(|&x| x == k) {
-            app.salt_metal = p as f32;
+    // A salt (crystals or solution): its cation and anion.
+    let pair = forge_sim::solution::pair_of(m, w.aux[i]).filter(|_| m == mat::METAL_SALT_SOL).or_else(|| forge_sim::salts::crystal_pair(m, w.aux[i]).filter(|_| m == mat::METAL_SALT));
+    if let Some(p) = pair {
+        if let Some(k) = forge_sim::salts::cations().iter().position(|&c| c == p.c) {
+            app.salt_metal = k as f32;
         }
-        let a = forge_sim::solution::anion_of(w.aux[i]);
-        if a != forge_sim::solution::ATE {
-            app.salt_acid = a;
-        }
+        app.salt_acid = p.a;
     }
     // An alloy: exactly its make-up (a mix of your own too).
     if matches!(m, mat::ALLOY | mat::MOLTEN_ALLOY) {

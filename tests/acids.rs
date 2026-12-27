@@ -1,5 +1,6 @@
 use forge_sim::mat::*;
-use forge_sim::solution;
+use forge_sim::salts::{self, Pair};
+use forge_sim::solution::{self, SULFATE};
 use forge_sim::world::{Edges, Settings, World};
 
 fn world(w: usize, h: usize) -> World {
@@ -28,9 +29,16 @@ fn pour(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, s: f3
     for y in y0..y1 {
         for x in x0..x1 {
             let i = w.idx(x, y);
-            w.set_aux(i, m, 293.0, solution::painted(m, s));
+            solution::paint(w, i, m, 0, s, 293.0);
         }
     }
+}
+
+/// Copper sulfate solution holding `cells` cells of its crystals a cell.
+fn cuso4(w: &mut World, i: usize, cells: f32) {
+    let p = Pair::metal(1, SULFATE);
+    w.set_aux(i, METAL_SALT_SOL, 293.0, salts::encode(p));
+    w.fuel[i] = cells * salts::crystal_eq(p);
 }
 
 fn tank(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize) {
@@ -84,14 +92,15 @@ fn lye_drops_blue_copper_hydroxide() {
     for y in 35..50 {
         for x in 10..50 {
             let i = w.idx(x, y);
-            let aux = solution::with_amount(METAL_SALT_SOL, solution::metal_code(1), 0.1);
-            w.set_aux(i, METAL_SALT_SOL, 293.0, aux);
+            cuso4(&mut w, i, 0.1);
         }
     }
     pour(&mut w, 10, 30, 50, 35, LYE, 0.5);
     run(&mut w, 60 * 15);
+    // By the mole: the copper in 600 cells of the sulfate (~1100 eq) is
+    // ~16 cells of the hydroxide.
     let n = w.count(HYDROXIDE);
-    assert!(n > 20, "copper hydroxide: {n}");
+    assert!((8..=24).contains(&n), "copper hydroxide: {n}");
     let i = (0..w.mat.len()).find(|&i| w.mat[i] == HYDROXIDE).unwrap();
     assert_eq!(w.name(i), "Copper hydroxide");
 }
@@ -103,16 +112,25 @@ fn iron_in_copper_sulfate_comes_out_coppered() {
     for y in 30..50 {
         for x in 10..50 {
             let i = w.idx(x, y);
-            let aux = solution::with_amount(METAL_SALT_SOL, solution::metal_code(1), 0.12);
-            w.set_aux(i, METAL_SALT_SOL, 293.0, aux);
+            cuso4(&mut w, i, 0.12);
         }
     }
     fill(&mut w, 28, 30, 31, 50, metal_solid(0), 293.0);
-    run(&mut w, 60 * 20);
+    let cu_eq = |w: &World| -> f32 { (0..w.mat.len()).filter(|&i| solution::pair_of(w.mat[i], w.aux[i]).is_some_and(|p| p.c == salts::Cat::M(1, false))).map(|i| w.fuel[i]).sum() };
+    let fe: f32 = 60.0;
+    let before = cu_eq(&w);
+    run(&mut w, 60 * 60);
+    // Copper comes out as iron goes in, charge for charge: a thin coat
+    // (a cell of iron is ~130 cells of this solution's copper).
+    let iron_eq: f32 = (0..w.mat.len()).filter(|&i| solution::pair_of(w.mat[i], w.aux[i]).is_some_and(|p| matches!(p.c, salts::Cat::M(0, _)))).map(|i| w.fuel[i]).sum();
+    let gone = before - cu_eq(&w);
+    let fe_left: f32 = (0..w.mat.len()).filter(|&i| w.mat[i] == metal_solid(0)).map(|i| w.fuel[i]).sum();
+    assert!(gone > 300.0, "copper out of solution: {gone:.0} eq");
+    assert!((iron_eq - gone).abs() < gone * 0.15, "iron's salt {iron_eq:.0} eq for {gone:.0} of copper");
+    let fe_eq = (fe - fe_left) * 7874.0 / 0.05585 * 2.0 / 1000.0;
+    assert!((fe_eq - gone).abs() < gone * 0.15, "iron eaten {fe_eq:.0} eq");
     let cu = w.count(metal_solid(1));
-    assert!(cu > 6, "copper on the nail: {cu}");
-    let iron_salt = (0..w.mat.len()).filter(|&i| w.mat[i] == METAL_SALT_SOL && solution::metal_of(w.aux[i]) == 0).count();
-    assert!(iron_salt > 0, "iron's salt in solution now");
+    assert!(cu >= 1, "copper on the nail: {cu}");
 }
 
 #[test]

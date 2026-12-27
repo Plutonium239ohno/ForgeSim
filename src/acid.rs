@@ -1,44 +1,46 @@
-//! Acids and bases (and lime): hydrochloric and sulfuric acid, lye.
+//! Acids, bases and salts reacting (and lime), by their ions.
 //!
-//! Amounts go by moles: a cell of concentrated acid holds IONS of H⁺ (or
-//! OH⁻) per m³, and what it reacts with is used up by the mole (a cell of
-//! iron takes some 23 cells of strong hydrochloric acid to dissolve).
+//! Every solution is a pair of ions (see `salts`) and an amount in
+//! equivalents a litre, so reactions go by the mole: a cell of iron takes
+//! some 23 cells of strong hydrochloric acid to dissolve, a cell of acid
+//! neutralises as much lye as holds the same charge.
 //!
-//! - Acid eats a metal above hydrogen in the reactivity series (not
-//!   copper, silver, gold, platinum...), fizzing hydrogen, giving the
-//!   metal's salt in solution and heat (magnesium a lot, iron a little).
-//! - Lye eats aluminium and zinc the same way.
-//! - Acid and lye neutralise into salt water, hot.
-//! - Lye drops a metal's hydroxide out of its salt's solution (copper's
-//!   blue, iron's rust brown, nickel's green); acid dissolves it back.
-//! - Acid fizzes carbon dioxide off limestone, and dissolves rust, lime.
-//! - Strong sulfuric acid chars sugar, wood and sawdust.
+//! - Two solutions meeting swap partners where one of the new pairs can't
+//!   stay as it is in water: H⁺ and OH⁻ make water (neutralising, hot); an
+//!   insoluble pair comes out as crystals (silver chloride from silver
+//!   nitrate and salt water, blue copper hydroxide from copper sulfate and
+//!   lye, chalk from lime water and soda); a weak, volatile one gives off
+//!   its gas (carbon dioxide from acid on soda, ammonia from lye on
+//!   ammonium salts). What's left over (the spectator ions, as their own
+//!   salt; the reactant there was more of) stays in solution.
+//! - Acid eats a metal above hydrogen in the reactivity series, fizzing
+//!   hydrogen, giving its salt (iron(II), from iron); nitric acid takes
+//!   copper and silver too, giving off nitrogen dioxide (and iron(III));
+//!   aqua regia gold and platinum. Lye eats aluminium and zinc the same
+//!   way, to aluminate and zincate.
 //! - A metal more reactive than the one in a salt's solution takes its
 //!   place: the less reactive one comes out (an iron nail in copper
-//!   sulfate comes out coppered).
+//!   sulfate comes out coppered). Iron(III) eats copper (etching).
+//! - Acid dissolves oxides, hydroxides and carbonates (fizzing), lye
+//!   aluminium and zinc hydroxide (to aluminate, zincate).
+//! - Iron(II) and chromium(II) solutions (and sulfites) take oxygen from
+//!   the air at their surface, going to iron(III) (yellow-brown, some rust
+//!   coming out), chromium(III), sulfate: as fast as the air brings it.
+//! - Strong sulfuric acid chars sugar, wood and sawdust.
 //! - Limestone above ~830 °C gives off carbon dioxide, leaving quicklime;
 //!   quicklime and water slake into slaked lime, hot enough to boil it.
 
 use crate::mat::{self, *};
-use crate::solution::{self, amount, anion_of, metal_code, metal_of, salt_code};
+use crate::salts::{self, an, Cat, Kind, Pair, MOL_PER_GD};
+use crate::solution::{self, ions_at, write, LEAST};
 use crate::world::World;
-
-/// H⁺ (or OH⁻) a m³ of the concentrated holds (mol).
-pub(crate) fn ions(m: Mat) -> f32 {
-    match m {
-        HCL => 12_000.0,
-        SULFURIC => 36_000.0,
-        NITRIC => 15_000.0,
-        _ => 19_000.0,
-    }
-}
 
 /// Neutralisation: heat per mole of H⁺ (J).
 const NEUTRAL_HEAT: f32 = 57e3;
 
 /// A metal and acid: its place in the reactivity series (hydrogen 4),
 /// how fast strong acid takes it (a contact a second), heat a mole (J),
-/// ions a mole takes (its valence).
+/// ions a mole takes (its usual valence).
 pub struct Reactivity {
     pub series: f32,
     pub rate: f32,
@@ -72,7 +74,7 @@ pub fn reactivity(k: usize) -> Reactivity {
         "Hg" => (2.2, 0.0, 0.0, 2.0),
         "Ag" => (2.0, 0.0, 0.0, 1.0),
         "Pd" => (1.5, 0.0, 0.0, 2.0),
-        "Pt" => (1.2, 0.0, 0.0, 2.0),
+        "Pt" => (1.2, 0.0, 0.0, 4.0),
         "Au" => (1.0, 0.0, 0.0, 3.0),
         // (Passivated, or barely: titanium, tungsten, tantalum...)
         _ => (3.8, 0.0, 0.0, 2.0),
@@ -83,12 +85,14 @@ pub fn reactivity(k: usize) -> Reactivity {
 /// The metal in cell j, if it's a metal (solid, powder or molten).
 pub fn metal_in(w: &World, j: usize) -> Option<usize> {
     let x = mat::get(w.mat[j]);
-    if x.kind == Kind::Gas { None } else { mat::metal_or_powder(w.mat[j]) }
+    if x.kind == Kind_::Gas { None } else { mat::metal_or_powder(w.mat[j]) }
 }
 
-/// Cells that react here (acids, lye, salts' solutions, lime).
+use crate::mat::Kind as Kind_;
+
+/// Cells that react here (solutions, lime, hydroxides in air).
 pub fn reacts(m: Mat) -> bool {
-    matches!(m, HCL | SULFURIC | NITRIC | LYE | METAL_SALT_SOL | QUICKLIME | LIMESTONE | COKE | CHARCOAL)
+    matches!(m, HCL | SULFURIC | NITRIC | LYE | METAL_SALT_SOL | SALT_WATER | QUICKLIME | LIMESTONE | COKE | CHARCOAL | HYDROXIDE)
 }
 
 fn charrable(w: &World, j: usize) -> bool {
@@ -102,16 +106,18 @@ const SOAK: u16 = 16;
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
+fn sym(k: usize) -> &'static str {
+    METALS[k].symbol
+}
+
 /// Cell i's reactions this step (with a neighbour picked at random).
 /// False if nothing reacts (it gets on with dissolving and mixing).
 pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
     // (Reactions in real time, as dissolving; heating and cooling in
-    // heat time.)
-    let dt = dh / w.settings.heat_speed.max(1.0);
+    // heat time. Contacts a second, of the four sides: one picked a step.)
+    let dt = dh / w.settings.heat_speed.max(1.0) * 4.0;
     let m = w.mat[i];
     let (x, y) = (i % w.w, i / w.w);
-    // (Contacts a second, of the four sides: one picked a step.)
-    let dt = dt * 4.0;
     if m == LIMESTONE {
         burn_lime(w, i, x, y, dh);
         return true;
@@ -142,97 +148,218 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
     }
     let (dx, dy) = N4[w.rng.below(4)];
     let Some(j) = w.nb(x, y, dx, dy) else { return false };
-    let n = w.mat[j];
-    let acid = matches!(m, HCL | SULFURIC | NITRIC);
-    let s = if solution::is_solution(m) { amount(m, w.aux[i]) } else { 0.0 };
-    match (m, n) {
-        (QUICKLIME, WATER) => slake(w, i, j, dt),
-        (HCL | SULFURIC | NITRIC, LYE) => neutralise(w, i, j, dt),
-        (LYE, HCL | SULFURIC | NITRIC) => neutralise(w, j, i, dt),
-        // Nitric and hydrochloric acid mix into aqua regia.
-        (NITRIC, HCL) => aqua_regia(w, i, j, dt),
-        (HCL, NITRIC) => aqua_regia(w, j, i, dt),
-        // Nitric acid and glycerol: nitroglycerin, and heat: warm, it
-        // goes off.
-        (NITRIC, GLYCEROL) if s > 0.5 => nitrate(w, i, j, dt),
-        (HCL | SULFURIC | NITRIC, LIMESTONE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 27_000.0, CALCIUM_K, 15e3, Some(CO2)),
-        (HCL | SULFURIC | NITRIC, HEMATITE | MAGNETITE | WUSTITE) => dissolve(w, i, j, s, 0.3 * s * dt, 3.0, 33_000.0, 0, 30e3, None),
-        // Malachite fizzes (Cu₂CO₃(OH)₂, two coppers a formula); copper
-        // oxide goes quietly; calamine (ZnCO₃) fizzes.
-        (HCL | SULFURIC | NITRIC, MALACHITE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 36_000.0, 1, 30e3, Some(CO2)),
-        (HCL | SULFURIC | NITRIC, COPPER_OXIDE) => dissolve(w, i, j, s, 0.6 * s * dt, 2.0, 79_000.0, 1, 60e3, None),
-        (HCL | SULFURIC | NITRIC, CALAMINE) => dissolve(w, i, j, s, 1.0 * s * dt, 2.0, 35_000.0, zinc(), 20e3, Some(CO2)),
-        (HCL | SULFURIC | NITRIC, QUICKLIME) => dissolve(w, i, j, s, 3.0 * s * dt, 2.0, 59_600.0, CALCIUM_K, 190e3, None),
-        (HCL | SULFURIC | NITRIC, HYDROXIDE) => {
-            let k = metal_of(w.aux[j]);
-            dissolve(w, i, j, s, 2.0 * s * dt, 2.0, 30_000.0, k, 60e3, None)
+    let n_m = w.mat[j];
+    if m == HYDROXIDE {
+        return rust_hydroxide(w, i, j, dt);
+    }
+    if m == QUICKLIME {
+        return n_m == WATER && slake(w, i, j, dt);
+    }
+    let Some((p, n)) = ions_at(w, i) else { return false };
+    if let Some((q, nq)) = ions_at(w, j)
+        && q != p
+        && meet(w, i, j, (p, n), (q, nq), dt)
+    {
+        return true;
+    }
+    // Nitric acid and glycerol: nitroglycerin, and heat: warm, it goes
+    // off.
+    if p == Pair::new(Cat::H, an::NITRATE) && n_m == GLYCEROL && n > 7.5 {
+        return nitrate(w, i, j, dt);
+    }
+    // Strong sulfuric acid chars sugar and wood.
+    if p == Pair::new(Cat::H, an::SULFATE) && n > 0.7 * 36.8 && charrable(w, j) {
+        return char(w, i, j, dt);
+    }
+    if let Some((sp, e, rate)) = solid_pair(w, j)
+        && eat(w, i, j, (p, n), (sp, e, rate), dt)
+    {
+        return true;
+    }
+    if metal_in(w, j).is_some() && on_metal(w, i, j, (p, n), dt) {
+        return true;
+    }
+    if oxidise(w, i, j, (p, n), dt) {
+        return true;
+    }
+    // A solution beside water or another solution mixes in, by trading
+    // places now and then: so the salt solution an acid makes doesn't
+    // wall it off from what it's eating.
+    if (n_m == WATER || ions_at(w, j).is_some_and(|(q, _)| q != p)) && w.body[j] == 0 {
+        w.mark(i);
+        if w.rng.chance((3.0 * dt).min(1.0)) {
+            w.swap_cells(i, j);
+            w.mark(j);
         }
-        (SULFURIC, SUGAR | WOOD) if s > 0.7 => char(w, i, j, dt),
-        (SULFURIC, _) if s > 0.7 && Some(n) == powdered(WOOD) => char(w, i, j, dt),
-        (LYE, METAL_SALT_SOL) => precipitate(w, i, j, dt),
-        (METAL_SALT_SOL, SALT_WATER | METAL_SALT_SOL | HCL | SULFURIC | NITRIC) if exchange(w, i, j, dt) => true,
-        (METAL_SALT_SOL, _) if metal_in(w, j).is_some() => displace(w, i, j, dt),
-        _ if (acid || m == LYE) && metal_in(w, j).is_some() => {
-            let k = metal_in(w, j).unwrap_or(0);
-            let r = reactivity(k);
-            let by_lye = matches!(METALS[k].symbol, "Al" | "Zn");
-            let sym = METALS[k].symbol;
-            // Nitric acid oxidises: it takes copper, silver, mercury too
-            // (giving off brown nitrogen dioxide, not hydrogen); strong,
-            // it leaves iron, aluminium and chromium alone (a skin of
-            // oxide); with hydrochloric acid beside it (aqua regia), gold
-            // and the platinum metals.
-            let aqua = m == NITRIC && matches!(sym, "Au" | "Pt" | "Pd" | "Ir") && w.aux[i] & solution::AQUA != 0;
-            let passive = m == NITRIC && s > 0.6 && matches!(sym, "Fe" | "Al" | "Cr");
-            let nitric_takes = m == NITRIC && !passive && (r.series > 1.9 || aqua);
-            let rate = if m == NITRIC { r.rate.max(if aqua { 0.15 } else { 0.5 }) } else { r.rate };
-            if nitric_takes || (acid && m != NITRIC && r.series > 4.0 && r.rate > 0.0) || (m == LYE && by_lye) {
-                // (A powder, all surface, goes faster; a cell of metal,
-                // 20-odd cells of acid's work, goes in some seconds.)
-                let fine = if mat::get(n).kind == Kind::Powder { 4.0 } else { 1.0 } * 3.0;
-                let molar = METAL_BOIL[k].2;
-                let per_cell = METALS[k].rho / molar;
-                // (Nitric acid's nitrate takes some of the acid as gas:
-                // half again as much acid a mole of metal.)
-                let (valence, gas) = if m == NITRIC { (r.valence * 2.0, NO2) } else { (r.valence, HYDROGEN) };
-                let heat = if m == NITRIC { r.heat.max(60e3) } else { r.heat };
-                dissolve(w, i, j, s, rate * fine * s * dt, valence, per_cell, k, heat, Some(gas))
-            } else {
-                false
-            }
-        }
-        // Acid in other water (a metal's salt in it, or plain) mixes in,
-        // by trading places now and then: so the salt solution an acid
-        // makes doesn't wall it off from what it's eating.
-        _ if solution::is_solution(m) && m != n && (n == WATER || solution::is_solution(n)) && w.body[j] == 0 => {
-            w.mark(i);
-            if w.rng.chance((3.0 * dt).min(1.0)) {
-                w.swap_cells(i, j);
-                w.mark(j);
-            }
-            true
-        }
-        _ => false,
+        return true;
+    }
+    false
+}
+
+/// Can't stay as it is: water, a weak (volatile) acid or base, an
+/// insoluble salt at these amounts, or a pair that falls apart.
+fn sink(k: Kind, p: Pair, n: f32, t: f32) -> bool {
+    match k {
+        Kind::Water | Kind::Hydrolyses { .. } | Kind::Volatile { .. } => true,
+        Kind::Salt(_) => salts::saturated(p, t) < 0.25 * n,
+        Kind::Acid { .. } => false,
     }
 }
 
-fn zinc() -> usize {
-    METALS.iter().position(|m| m.symbol == "Zn").unwrap_or(0)
+/// Solutions i (ions p, n eq/L) and j (q, nq) meeting: their ions swap
+/// partners if one of the new pairs is a sink. True if they do (or will).
+fn meet(w: &mut World, i: usize, j: usize, (p, n1): (Pair, f32), (q, n2): (Pair, f32), dt: f32) -> bool {
+    if p.c == Cat::H && q.c == Cat::H {
+        // Nitric and hydrochloric acid mix into aqua regia.
+        let pair = [p.a, q.a];
+        if pair.contains(&an::NITRATE) && pair.contains(&an::CHLORIDE) {
+            return aqua_regia(w, i, j, n1, n2, dt);
+        }
+        return false;
+    }
+    if p.c == q.c || p.a == q.a {
+        return false;
+    }
+    let pa = salts::with_metal(Pair::new(p.c, q.a));
+    let pb = salts::with_metal(Pair::new(q.c, p.a));
+    let (Some(ka), Some(kb)) = (salts::kind(pa), salts::kind(pb)) else { return false };
+    let n = n1.min(n2);
+    let t = 0.5 * (w.t[i] + w.t[j]);
+    if !(sink(ka, pa, n, t) || sink(kb, pb, n, t)) {
+        return false;
+    }
+    w.mark(i);
+    let water = matches!(ka, Kind::Water) || matches!(kb, Kind::Water);
+    if !w.rng.chance(((if water { 8.0 } else { 4.0 }) * dt).min(1.0)) {
+        return true;
+    }
+    let mut sols: Vec<(Pair, f32)> = Vec::new();
+    let mut crystals: Vec<(Mat, u16, f32)> = Vec::new();
+    let mut gases: Vec<(Mat, f32)> = Vec::new();
+    let mut heat = 0.0;
+    // What's left of the one there was more of stays where it was.
+    let left = if n1 > n2 + LEAST {
+        Some((p, n1 - n))
+    } else if n2 > n1 + LEAST {
+        Some((q, n2 - n))
+    } else {
+        None
+    };
+    for (pp, kk) in [(pa, ka), (pb, kb)] {
+        match kk {
+            Kind::Water => heat += NEUTRAL_HEAT * n * 1000.0 * VOL,
+            Kind::Hydrolyses { c, per_eq, gas } => {
+                let hp = Pair::new(c, an::HYDROXIDE);
+                let (hm, ha) = salts::crystal_mat(hp);
+                crystals.push((hm, ha, n * per_eq * 1000.0 / salts::cat_mol_per_cell(hp)));
+                if let Some((g, pe)) = gas {
+                    gases.push((g, n * pe * 1000.0));
+                }
+            }
+            _ => sols.push((pp, n)),
+        }
+    }
+    if let Some(l) = left {
+        // (First: it keeps its own cell if it can.)
+        sols.insert(0, l);
+    }
+    let first = if left.is_some_and(|(lp, _)| lp == q) { j } else { i };
+    let second = if first == i { j } else { i };
+    if !place(w, &[first, second], &sols, &crystals) {
+        return true;
+    }
+    if heat > 0.0 {
+        let c = w.cap(i) + w.cap(j);
+        w.t[i] += heat / c;
+        w.t[j] += heat / c;
+    }
+    let tg = w.t[i];
+    for (g, mol) in gases {
+        if !salts::put_gas(w, i, false, g, mol, tg) {
+            salts::put_gas(w, j, false, g, mol, tg);
+        }
+    }
+    true
 }
 
-/// Nitric acid cell n and hydrochloric h, mixing: both aqua regia (nitric
-/// acid with hydrochloric in it), their strength shared.
-fn aqua_regia(w: &mut World, n: usize, h: usize, dt: f32) -> bool {
-    w.mark(n);
+/// Puts solutions and crystals (cells of them: by chance) into cells i
+/// and j, and (if there are more than two things) into the water or the
+/// same solution beside them. False (and nothing done) if there's nowhere
+/// for them all.
+fn place(w: &mut World, cells: &[usize], sols: &[(Pair, f32)], crystals: &[(Mat, u16, f32)]) -> bool {
+    let mut cr: Vec<(Mat, u16)> = Vec::new();
+    for &(m, a, cells_of) in crystals {
+        if w.rng.chance(cells_of.min(1.0)) {
+            cr.push((m, a));
+        }
+    }
+    let mut sols: Vec<(Pair, f32)> = sols.to_vec();
+    // Homes beside them for what doesn't fit.
+    let mut homes: Vec<(usize, Pair, f32)> = Vec::new();
+    while sols.len() + cr.len() > cells.len() {
+        // Something beside them to take one: the same solution (the
+        // leftover's own, most likely) or water, the weakest first.
+        let mut order: Vec<usize> = (0..sols.len()).collect();
+        order.sort_by(|&a, &b| sols[a].1.total_cmp(&sols[b].1));
+        let mut found = None;
+        'look: for &k in &order {
+            let sp = salts::with_metal(sols[k].0);
+            for &c in cells {
+                let (x, y) = (c % w.w, c / w.w);
+                for (dx, dy) in N4 {
+                    let Some(h) = w.nb(x, y, dx, dy) else { continue };
+                    if cells.contains(&h) || homes.iter().any(|x| x.0 == h) || w.body[h] != 0 {
+                        continue;
+                    }
+                    if w.mat[h] == WATER {
+                        found = Some((k, h, 0.0));
+                        break 'look;
+                    }
+                    if let Some((hp, hn)) = ions_at(w, h)
+                        && hp == sp
+                    {
+                        found = Some((k, h, hn));
+                        break 'look;
+                    }
+                }
+            }
+        }
+        let Some((k, h, hn)) = found else { return false };
+        homes.push((h, sols[k].0, hn + sols[k].1));
+        sols.remove(k);
+    }
+    for (h, hp, hn) in homes {
+        write(w, h, hp, hn);
+    }
+    let mut it = cells.iter();
+    for (sp, sn) in sols {
+        if let Some(&c) = it.next() {
+            write(w, c, sp, sn);
+        }
+    }
+    for (m, a) in cr {
+        if let Some(&c) = it.next() {
+            let t = w.t[c];
+            w.set_aux(c, m, t, a);
+        }
+    }
+    for &c in it {
+        write(w, c, Pair::new(Cat::H, an::HYDROXIDE), 0.0);
+    }
+    true
+}
+
+/// Nitric acid cell and hydrochloric, mixing: both aqua regia, their
+/// strengths (and amounts) shared.
+fn aqua_regia(w: &mut World, i: usize, j: usize, n1: f32, n2: f32, dt: f32) -> bool {
+    w.mark(i);
     if !w.rng.chance((3.0 * dt).min(1.0)) {
         return true;
     }
-    let a = (amount(NITRIC, w.aux[n]) + amount(HCL, w.aux[h])) * 0.5;
-    let aux = solution::with_amount(NITRIC, solution::AQUA, a);
-    w.aux[n] = aux;
-    w.mat[h] = NITRIC;
-    w.aux[h] = aux;
-    w.mark(h);
+    let a = 0.5 * (n1 + n2);
+    let p = Pair::new(Cat::H, an::AQUA);
+    write(w, i, p, a);
+    write(w, j, p, a);
     true
 }
 
@@ -246,226 +373,386 @@ fn nitrate(w: &mut World, i: usize, j: usize, dt: f32) -> bool {
     }
     let t = w.t[j] + 30.0;
     w.set(j, NITRO, t);
-    let s = amount(NITRIC, w.aux[i]);
-    solution::set_amount(w, i, s - 0.3);
+    // (Three nitric acids a glycerol: ~4.5 eq/L of a cell's worth.)
+    let n = w.fuel[i];
+    write(w, i, Pair::new(Cat::H, an::NITRATE), n - 4.5);
     w.t[i] += 30.0;
     true
 }
 
-/// Calcium's index in METALS.
-const CALCIUM_K: usize = mat::OLD_METALS + 2;
-
-/// Acid (or lye) cell i takes what's in cell j: `valence` ions a mole of
-/// it, `per_cell` moles of it a m³ of the cell, giving metal k's salt in
-/// solution, `heat` a mole of it, and gas (a bubble now and then, and when
-/// j is used up). Happens at chance `p`; true if it could (kept awake).
-#[allow(clippy::too_many_arguments)]
-fn dissolve(w: &mut World, i: usize, j: usize, s: f32, p: f32, valence: f32, per_cell: f32, k: usize, heat: f32, gas: Option<Mat>) -> bool {
-    w.mark(i);
-    if s <= 0.0 || !w.rng.chance(p.min(1.0)) {
-        return true;
-    }
-    let m = w.mat[i];
-    // The moles of j this cell's acid takes (a m³).
-    let took = ions(m) * s / valence;
-    w.fuel[j] -= took / per_cell;
-    let q = heat * took * VOL;
-    let t = w.t[i] + q / w.cap(i).max(1e-9);
-    // The acid becomes the salt's solution (too much for it to hold comes
-    // out as crystals).
-    // The salt of the acid that made it: hydrochloric acid's a chloride,
-    // sulfuric's a sulfate, nitric's a nitrate (aqua regia's, a chloride);
-    // lye's an aluminate or zincate. (A metal's oxide or hydroxide of a
-    // higher valence than its ions here takes more acid a mole: the
-    // metal's share of it is what's counted.)
-    let anion = solution::anion_from(m, w.aux[i]);
-    let mol = if valence > reactivity(k).valence && gas.is_none() { took * reactivity(k).valence / valence } else { took };
-    let (sm, sa) = solution::salt_solution(k, anion, mol);
-    w.mat[i] = sm;
-    w.aux[i] = sa;
-    w.t[i] = t;
-    w.mark(j);
-    let (tj, used_up) = (w.t[j], w.fuel[j] <= 1e-3);
-    if let Some(g) = gas {
-        if used_up {
-            // Its room goes to the gas: a bubble.
-            w.set(j, g, t.max(tj));
-            return true;
-        }
-        if w.rng.chance(0.5) {
-            // A bubble from the acid's cell: what it held goes to the
-            // liquid beside it.
-            let sm = w.mat[i];
-            solution::dried(w, i, sm);
-            w.set(i, g, t);
-            return true;
-        }
-    } else if used_up {
-        w.clear_cell(j);
-    }
-    true
-}
-
-/// Acid cell a and lye cell b neutralise as far as they can, into the
-/// sodium salt of the acid (hydrochloric: common salt, salt water;
-/// sulfuric: sodium sulfate; nitric: sodium nitrate) and heat.
-fn neutralise(w: &mut World, a: usize, b: usize, dt: f32) -> bool {
-    w.mark(a);
-    if !w.rng.chance((8.0 * dt).min(1.0)) {
-        return true;
-    }
-    let (ma, mb) = (w.mat[a], w.mat[b]);
-    let (ha, hb) = (ions(ma) * amount(ma, w.aux[a]), ions(mb) * amount(mb, w.aux[b]));
-    let n = ha.min(hb);
-    let q = NEUTRAL_HEAT * n * VOL;
-    let c = w.cap(a) + w.cap(b);
-    let (ta, tb) = (w.t[a] + q / c, w.t[b] + q / c);
-    let (used, left) = if ha <= hb { (a, b) } else { (b, a) };
-    let lm = w.mat[left];
-    let rest = (ha.max(hb) - n) / ions(lm);
-    let acid = if ma == LYE { mb } else { ma };
-    let acid_aux = if ma == LYE { w.aux[b] } else { w.aux[a] };
-    let anion = solution::anion_from(acid, acid_aux);
-    // (n moles of sodium: Na₂SO₄, NaNO₃, NaCl.)
-    (w.mat[used], w.aux[used]) = solution::salt_solution(OLD_METALS, anion, n);
-    solution::set_amount(w, left, rest);
-    w.t[a] = ta;
-    w.t[b] = tb;
-    w.mark(b);
-    true
-}
-
-/// Lye cell l and metal salt solution cell c: the metal's hydroxide comes
-/// out (as far as the lye goes), leaving the sodium salt of its acid
-/// (copper sulfate: sodium sulfate; copper chloride: salt water).
-fn precipitate(w: &mut World, l: usize, c: usize, dt: f32) -> bool {
-    let k = metal_of(w.aux[c]);
-    let anion = anion_of(w.aux[c]);
-    // Sodium, potassium and lithium hydroxides are lye themselves; an
-    // aluminate or zincate is what lye makes, and stays in it.
-    if matches!(METALS[k].symbol, "Na" | "K" | "Li") || anion == solution::ATE {
-        return false;
-    }
-    w.mark(l);
-    if !w.rng.chance((6.0 * dt).min(1.0)) {
-        return true;
-    }
-    let have = solution::salt_mol(w.aux[c]);
-    let v = reactivity(k).valence;
-    let oh = ions(LYE) * amount(LYE, w.aux[l]);
-    let n = have.min(oh / v);
-    if n <= 0.0 {
-        return true;
-    }
-    let t = w.t[c];
-    if w.rng.chance(n / have) {
-        w.set_aux(c, HYDROXIDE, t, metal_code(k));
-    } else {
-        let a = amount(METAL_SALT_SOL, w.aux[c]);
-        solution::set_amount(w, c, a * (1.0 - n / have));
-    }
-    let rest = (oh - v * n) / ions(LYE);
-    if rest < 0.01 {
-        // v·n sodium ions, as the sodium salt of the same acid.
-        (w.mat[l], w.aux[l]) = solution::salt_solution(OLD_METALS, anion, v * n);
-    } else {
-        solution::set_amount(w, l, rest);
-    }
-    w.mark(c);
-    true
-}
-
-/// The acid part of solution cell j, what it's paired with (a metal, or
-/// hydrogen: None), and its charge (equivalents, a m³).
-fn anion_in(w: &World, j: usize) -> Option<(u16, Option<usize>, f32)> {
-    let (m, aux) = (w.mat[j], w.aux[j]);
+/// A solid that acid (or lye) takes apart by its ions: what pair it is,
+/// equivalents a litre of it, how fast.
+fn solid_pair(w: &mut World, j: usize) -> Option<(Pair, f32, f32)> {
+    let m = w.mat[j];
+    let ca = Cat::M(salts::metal_index("Ca"), false);
+    let fe = salts::metal_index("Fe");
     Some(match m {
-        SALT_WATER => (solution::CHLORIDE, Some(OLD_METALS), amount(m, aux) * 2160.0 / 0.0584),
-        METAL_SALT_SOL => {
-            let k = metal_of(aux);
-            (anion_of(aux), Some(k), solution::salt_mol(aux) * reactivity(k).valence)
+        LIMESTONE => (Pair::new(ca, an::CARBONATE), 54.0, 1.0),
+        CALAMINE => (Pair::metal(salts::metal_index("Zn"), an::CARBONATE), 70.0, 1.0),
+        // (Cu₂CO₃(OH)₂: half carbonate, half hydroxide.)
+        MALACHITE => (Pair::metal(1, if w.rng.chance(0.5) { an::CARBONATE } else { an::HYDROXIDE }), 144.0, 1.0),
+        COPPER_OXIDE => (Pair::metal(1, an::OXIDE), 158.0, 0.6),
+        QUICKLIME => (Pair::new(ca, an::OXIDE), 119.0, 3.0),
+        HEMATITE => (Pair::new(Cat::M(fe, true), an::OXIDE), 196.0, 0.3),
+        // (Fe₃O₄: one iron(II) to two iron(III).)
+        MAGNETITE => (Pair::new(Cat::M(fe, w.rng.chance(2.0 / 3.0)), an::OXIDE), 178.0, 0.3),
+        WUSTITE => (Pair::new(Cat::M(fe, false), an::OXIDE), 160.0, 0.3),
+        OXIDE => {
+            let k = solution::metal_of(w.aux[j]);
+            // (Chromium's green oxide shrugs acid off.)
+            if sym(k) == "Cr" {
+                return None;
+            }
+            (Pair::new(Cat::M(k, salts::has_high(k)), an::OXIDE), 160.0, 0.3)
         }
-        NITRIC if aux & solution::AQUA != 0 => return None,
-        HCL | SULFURIC | NITRIC => (solution::anion_from(m, aux), None, ions(m) * amount(m, aux)),
-        _ => return None,
+        _ => {
+            let p = salts::crystal_pair(m, w.aux[j])?;
+            (p, salts::crystal_eq(p), 2.0)
+        }
     })
 }
 
-/// Metal salt solution c beside solution j with another acid part, whose
-/// salt with c's metal won't stay dissolved (silver and chloride, lead and
-/// sulfate, calcium and sulfate...): it comes out as crystals, and j is
-/// left with c's acid part (salt water and silver nitrate: silver
-/// chloride, and sodium nitrate). By chance, by the mole.
-fn exchange(w: &mut World, c: usize, j: usize, dt: f32) -> bool {
-    let (k, a) = (metal_of(w.aux[c]), anion_of(w.aux[c]));
-    let Some((b, with, eq_b)) = anion_in(w, j) else { return false };
-    if b == a || with == Some(k) {
+/// Solution i (p at n) on solid j (pair sp, e eq/L): acid on an oxide,
+/// hydroxide or carbonate (water, or a fizz of gas, and the metal's
+/// salt); lye on aluminium or zinc hydroxide (aluminate, zincate).
+fn eat(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), (sp, e, rate): (Pair, f32, f32), dt: f32) -> bool {
+    if p.c == sp.c || n < LEAST {
         return false;
     }
-    if crate::salts::info(k, b).is_none() {
-        return false;
-    }
-    let v = reactivity(k).valence;
-    let mol = solution::salt_mol(w.aux[c]);
-    let eq_m = mol * v;
-    // As cells of the new salt's crystals, and what water holds of them.
-    let as_cells = mol / crate::salts::metal_mol_per_cell(k, b);
-    let t = w.t[c];
-    if crate::salts::saturated(k, b, t) > 0.5 * as_cells || eq_m <= 0.0 || eq_b <= 0.0 {
-        return false;
-    }
-    w.mark(c);
-    if !w.rng.chance((4.0 * dt).min(1.0)) {
+    // What the solution becomes, and what goes off (water, gas).
+    let (to, ka, eq_per) = if p.a == an::HYDROXIDE && sp.a == an::HYDROXIDE {
+        // Amphoteric: Al(OH)₃ + OH⁻ → Al(OH)₄⁻, Zn(OH)₂ + 2 OH⁻ → Zn(OH)₄²⁻.
+        let Cat::M(k, _) = sp.c else { return false };
+        let a = match sym(k) {
+            "Al" => an::ALUMINATE,
+            "Zn" => an::ZINCATE,
+            _ => return false,
+        };
+        let to = Pair::new(p.c, a);
+        if salts::kind(to).is_none() {
+            return false;
+        }
+        (to, None, 1.0)
+    } else {
+        let pa = Pair::new(p.c, sp.a);
+        let pb = salts::with_metal(Pair::new(sp.c, p.a));
+        let (Some(ka), Some(_)) = (salts::kind(pa), salts::kind(pb)) else { return false };
+        if !matches!(ka, Kind::Water | Kind::Volatile { .. }) {
+            return false;
+        }
+        (pb, Some(ka), 1.0)
+    };
+    w.mark(i);
+    let strength = (n / 12.0).min(1.5);
+    if !w.rng.chance((rate * strength * dt).min(1.0)) {
         return true;
     }
-    let n = eq_m.min(eq_b);
-    let tj = w.t[j];
-    // j's acid part swapped for c's (all of it, by chance).
-    if w.rng.chance(n / eq_b) {
-        match with {
-            Some(kw) => {
-                let (m2, a2) = solution::salt_solution(kw, a, eq_b / reactivity(kw).valence);
-                w.set_aux(j, m2, tj, a2);
-            }
-            None => {
-                let acid = solution::acid_of(a);
-                w.set_aux(j, acid, tj, solution::with_amount(acid, 0, eq_b / ions(acid)));
-            }
+    let have = w.fuel[j].max(0.0) * e;
+    let used = n.min(have) * eq_per;
+    w.fuel[j] -= used / e;
+    let gone = w.fuel[j] <= 1e-3;
+    let mut gas = None;
+    match ka {
+        Some(Kind::Water) => {
+            let q = NEUTRAL_HEAT * used * 1000.0 * VOL;
+            w.t[i] += q / w.cap(i).max(1e-9);
+        }
+        Some(Kind::Volatile { gas: g, per_eq, .. }) => gas = Some((g, used * per_eq * 1000.0)),
+        _ => {}
+    }
+    write(w, i, to, used);
+    let t = w.t[i];
+    if gone {
+        // Its room goes to what's left of the solution, or the gas.
+        if n - used > LEAST {
+            let tj = w.t[j];
+            w.set(j, WATER, tj);
+            write(w, j, p, n - used);
+        } else if let Some((g, mol)) = gas.take() {
+            w.clear_cell(j);
+            salts::put_gas(w, j, true, g, mol, t);
+        } else {
+            w.clear_cell(j);
         }
     }
-    // c's metal comes out with it (all of it, by chance).
-    if w.rng.chance(n / eq_m) {
-        w.set_aux(c, METAL_SALT, t, salt_code(k, b));
-        w.fuel[c] = as_cells.min(1.0);
+    if let Some((g, mol)) = gas {
+        bubble(w, i, g, mol, t);
     }
-    w.mark(j);
     true
 }
 
-/// A metal in cell j more reactive than the one in salt solution c takes
-/// its place: j becomes the less reactive metal (come out of solution),
-/// the solution now of j's.
-fn displace(w: &mut World, c: usize, j: usize, dt: f32) -> bool {
-    let (kc, kj) = (metal_of(w.aux[c]), metal_in(w, j).unwrap_or(0));
-    if kc == kj || reactivity(kj).series < reactivity(kc).series + 0.3 {
+/// Gas made in liquid cell i: into the open beside it, or up through the
+/// liquid to the surface (the liquid stays: a bubble only passes through).
+fn bubble(w: &mut World, i: usize, g: Mat, mol: f32, t: f32) {
+    salts::put_gas(w, i, false, g, mol, t);
+}
+
+/// Solution i (p at n) on metal j: acid dissolving it; nitric acid, aqua
+/// regia; lye on aluminium and zinc; a more reactive metal taking another's
+/// place; iron(III) eating metals.
+fn on_metal(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> bool {
+    let Some(k) = metal_in(w, j) else { return false };
+    let r = reactivity(k);
+    let s = sym(k);
+    let fine = if mat::get(w.mat[j]).kind == Kind_::Powder { 4.0 } else { 1.0 } * 3.0;
+    let per_cell = METALS[k].rho / METAL_BOIL[k].2;
+    let consume = |w: &mut World, mol: f32| {
+        w.fuel[j] -= mol / per_cell;
+        w.mark(j);
+    };
+    match p.c {
+        Cat::H => {
+            let Some(Kind::Acid { cap }) = salts::kind(p) else { return false };
+            let strength = n / cap;
+            let nitric = p.a == an::NITRATE || p.a == an::AQUA;
+            if nitric {
+                // Nitric acid oxidises: it takes copper, silver, mercury
+                // too (giving off brown nitrogen dioxide, not hydrogen);
+                // strong, it leaves iron, aluminium and chromium alone (a
+                // skin of oxide); aqua regia takes gold and the platinum
+                // metals.
+                let noble = matches!(s, "Au" | "Pt" | "Pd" | "Ir");
+                let aqua = p.a == an::AQUA;
+                let passive = p.a == an::NITRATE && strength > 0.6 && matches!(s, "Fe" | "Al" | "Cr");
+                if passive || (noble && !aqua) || (!noble && r.series <= 1.9) {
+                    return false;
+                }
+                let prod = salts::with_metal(Pair::new(Cat::M(k, salts::has_high(k)), p.a));
+                if salts::kind(prod).is_none() {
+                    return false;
+                }
+                let rate = r.rate.max(if noble { 0.15 } else { 0.5 });
+                w.mark(i);
+                if !w.rng.chance((rate * fine * strength * dt).min(1.0)) {
+                    return true;
+                }
+                // Half the acid makes the salt, half goes off as NO₂ (Cu
+                // + 4 HNO₃ → Cu(NO₃)₂ + 2 NO₂ + 2 H₂O).
+                let salt = 0.5 * n;
+                let mol = salt * 1000.0 / salts::charge(prod.c) as f32;
+                consume(w, mol);
+                let q = r.heat.max(60e3) * mol * VOL;
+                w.t[i] += q / w.cap(i).max(1e-9);
+                write(w, i, prod, salt);
+                let t = w.t[i];
+                metal_gone(w, j, t);
+                bubble(w, i, NO2, salt * 1000.0, t);
+                return true;
+            }
+            if r.series <= 4.0 || r.rate <= 0.0 {
+                return false;
+            }
+            let prod = Pair::new(Cat::M(k, false), p.a);
+            if salts::kind(prod).is_none() {
+                return false;
+            }
+            w.mark(i);
+            if !w.rng.chance((r.rate * fine * strength * dt).min(1.0)) {
+                return true;
+            }
+            // M + 2 H⁺ → M²⁺ + H₂.
+            let mol = n * 1000.0 / salts::charge(prod.c) as f32;
+            consume(w, mol);
+            w.t[i] += r.heat * mol * VOL / w.cap(i).max(1e-9);
+            write(w, i, prod, n);
+            let t = w.t[i];
+            metal_gone(w, j, t);
+            bubble(w, i, HYDROGEN, n * 500.0, t);
+            true
+        }
+        Cat::M(kc, high) => {
+            // Lye (or potash) on aluminium and zinc: aluminate, zincate,
+            // and hydrogen.
+            if p.a == an::HYDROXIDE && matches!(s, "Al" | "Zn") {
+                let (a, metal_per_eq, h2_per_eq) = if s == "Al" { (an::ALUMINATE, 1.0, 1.5) } else { (an::ZINCATE, 0.5, 0.5) };
+                let prod = Pair::new(p.c, a);
+                if salts::kind(prod).is_none() {
+                    return false;
+                }
+                w.mark(i);
+                if !w.rng.chance((r.rate * fine * (n / 19.0).min(1.0) * dt).min(1.0)) {
+                    return true;
+                }
+                let mol = n * metal_per_eq * 1000.0;
+                consume(w, mol);
+                w.t[i] += r.heat * 0.5 * mol * VOL / w.cap(i).max(1e-9);
+                write(w, i, prod, n);
+                let t = w.t[i];
+                metal_gone(w, j, t);
+                bubble(w, i, HYDROGEN, n * h2_per_eq * 1000.0, t);
+                return true;
+            }
+            // Iron(III) eats copper and the like (etching circuit boards
+            // with ferric chloride), going to iron(II): 2 Fe³⁺ + Cu → 2
+            // Fe²⁺ + Cu²⁺; on iron, 2 Fe³⁺ + Fe → 3 Fe²⁺.
+            if sym(kc) == "Fe" && high && r.series > 2.5 {
+                let fe2 = Pair::new(Cat::M(kc, false), p.a);
+                let other = Pair::new(Cat::M(k, false), p.a);
+                if k != kc && salts::kind(other).is_none() {
+                    return false;
+                }
+                w.mark(i);
+                if !w.rng.chance((1.0 * fine * (n / 2.0).min(1.0) * dt).min(1.0)) {
+                    return true;
+                }
+                // n/3 moles of iron(III) a litre take n/3 electrons.
+                let mol = n / 3.0 * 1000.0 / salts::charge(Cat::M(k, false)) as f32;
+                consume(w, mol);
+                let into = if k == kc || w.rng.chance(2.0 / 3.0) { fe2 } else { other };
+                write(w, i, into, n);
+                let t = w.t[i];
+                metal_gone(w, j, t);
+                return true;
+            }
+            // A more reactive metal takes the place of the one in the
+            // solution, by the charge: that one comes out where it was.
+            if r.series < reactivity(kc).series + 0.3 || k == kc {
+                return false;
+            }
+            let prod = salts::with_metal(Pair::new(Cat::M(k, false), p.a));
+            if salts::kind(prod).is_none() {
+                return false;
+            }
+            w.mark(i);
+            if !w.rng.chance((0.5 * dt * (n / 0.5).min(1.0)).min(1.0)) {
+                return true;
+            }
+            // The metal that comes out, as cells of it (by chance) where
+            // the solution was, beside the one going in.
+            let mol = n * 1000.0 / salts::charge(prod.c) as f32;
+            let out_mol = n * 1000.0 / salts::charge(p.c) as f32;
+            let jm = w.mat[j];
+            let out = if mat::get(jm).kind == Kind_::Liquid {
+                metal_molten(kc)
+            } else if mat::get(jm).kind == Kind_::Powder {
+                powdered(metal_solid(kc)).unwrap_or(metal_solid(kc))
+            } else {
+                metal_solid(kc)
+            };
+            let cells = out_mol / (METALS[kc].rho / METAL_BOIL[kc].2);
+            if !place(w, &[i], &[(prod, n)], &[(out, 0, cells)]) {
+                return true;
+            }
+            w.fuel[j] -= mol / per_cell;
+            let t = w.t[j];
+            metal_gone(w, j, t);
+            true
+        }
+        Cat::Nh4 => false,
+    }
+}
+
+/// A metal cell eaten away: gone if nothing's left of it.
+fn metal_gone(w: &mut World, j: usize, _t: f32) {
+    if w.fuel[j] <= 1e-3 {
+        w.clear_cell(j);
+    }
+}
+
+/// Oxygen (moles, a m³ of the cell) in air or oxygen cell j.
+fn oxygen_at(w: &World, j: usize) -> f32 {
+    match w.mat[j] {
+        OXYGEN => w.gd[j].max(0.0) * MOL_PER_GD,
+        EMPTY => w.air_o2(j) * w.gd[j].max(0.0) * MOL_PER_GD,
+        _ => 0.0,
+    }
+}
+
+/// Takes `mol` of oxygen from cell j.
+fn take_oxygen(w: &mut World, j: usize, mol: f32) {
+    let gd = w.gd[j].max(1e-6);
+    if w.mat[j] == OXYGEN {
+        w.gd[j] = (gd - mol / MOL_PER_GD).max(0.0);
+        if w.gd[j] < 0.02 {
+            w.clear_cell(j);
+        }
+    } else {
+        w.o2[j] = (w.o2[j] - mol / (gd * MOL_PER_GD)).max(0.0);
+    }
+    w.mark(j);
+}
+
+/// Solution i (p at n) at air j: iron(II), chromium(II), tin(II) and
+/// sulfites taking oxygen from it (all the cell's at once, by chance as far
+/// as the air holds enough), the metal going up a state; what its acid
+/// part can't hold comes out (rust brown iron(III) hydroxide, tin oxide).
+fn oxidise(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> bool {
+    let air = oxygen_at(w, j);
+    if air <= 0.0 {
         return false;
     }
-    w.mark(c);
-    let a = amount(METAL_SALT_SOL, w.aux[c]);
-    if !w.rng.chance((0.5 * dt * (a / 0.1).min(1.0)).min(1.0)) {
+    // (Rate a contact a second; O₂ a litre an equivalent; what comes out.)
+    let (rate, to, o2_per_eq) = match p.c {
+        Cat::M(k, false) if p.a != an::SULFITE && matches!(sym(k), "Fe" | "Cr" | "Sn") => {
+            let r = match sym(k) {
+                "Cr" => 2.0,
+                _ => 0.2,
+            };
+            let o2 = if sym(k) == "Sn" { 0.25 } else { 0.125 };
+            (r, Pair::new(Cat::M(k, true), p.a), o2)
+        }
+        _ if p.a == an::SULFITE => (0.1, Pair::new(p.c, an::SULFATE), 0.25),
+        _ => return false,
+    };
+    if salts::kind(to).is_none() {
+        return false;
+    }
+    w.mark(i);
+    if !w.rng.chance((rate * dt).min(1.0)) {
         return true;
     }
-    // The same charge of the new metal goes in as came out.
-    let eq = solution::salt_mol(w.aux[c]) * reactivity(kc).valence;
-    let anion = anion_of(w.aux[c]);
-    if crate::salts::info(kj, anion).is_none() && !(METALS[kj].symbol == "Na" && anion == solution::CHLORIDE) {
+    let need = n * o2_per_eq * 1000.0;
+    let got = need.min(air);
+    take_oxygen(w, j, got);
+    if !w.rng.chance(got / need.max(1e-9)) {
         return true;
     }
-    let molten = mat::get(w.mat[j]).kind == Kind::Liquid;
-    let out = if molten { metal_molten(kc) } else { metal_solid(kc) };
-    let t = w.t[j];
-    w.set(j, out, t);
-    (w.mat[c], w.aux[c]) = solution::salt_solution(kj, anion, eq / reactivity(kj).valence);
+    let t = w.t[i];
+    write(w, i, to, n);
+    // The metal the acid part no longer holds (Fe²⁺ n/2 a litre to Fe³⁺
+    // n/3: n/6 of it; Sn²⁺ n/2 to Sn⁴⁺ n/4).
+    if let (Cat::M(k, false), true) = (p.c, w.mat[j] == EMPTY) {
+        let (extra, m, aux, per) = match sym(k) {
+            "Sn" => (n / 4.0, CASSITERITE, 0, 46_000.0),
+            _ => {
+                let hp = Pair::new(Cat::M(k, true), an::HYDROXIDE);
+                let (m, a) = salts::crystal_mat(hp);
+                (n / 6.0, m, a, salts::cat_mol_per_cell(hp))
+            }
+        };
+        if w.rng.chance((extra * 1000.0 / per).min(1.0)) {
+            w.set_aux(j, m, t, aux);
+        }
+    }
+    true
+}
+
+/// Iron(II) (and chromium(II)) hydroxide in air: going to iron(III)'s,
+/// rust brown, as the air brings oxygen.
+fn rust_hydroxide(w: &mut World, i: usize, j: usize, dt: f32) -> bool {
+    let p = Pair { a: an::HYDROXIDE, ..salts::decode(w.aux[i]) };
+    let Cat::M(k, false) = p.c else { return false };
+    if !matches!(sym(k), "Fe" | "Cr") {
+        return false;
+    }
+    let air = oxygen_at(w, j);
+    if air <= 0.0 {
+        return false;
+    }
+    w.mark(i);
+    if !w.rng.chance((5.0 * dt).min(1.0)) {
+        return true;
+    }
+    // 4 Fe(OH)₂ + O₂ + 2 H₂O → 4 Fe(OH)₃.
+    let mol = w.fuel[i].max(0.0) * salts::cat_mol_per_cell(p);
+    let need = mol / 4.0;
+    let got = need.min(air);
+    take_oxygen(w, j, got);
+    if w.rng.chance(got / need.max(1e-9)) {
+        let hp = Pair::new(Cat::M(k, true), an::HYDROXIDE);
+        w.aux[i] = salts::encode(hp);
+        w.fuel[i] = mol / salts::cat_mol_per_cell(hp);
+    }
     true
 }
 
@@ -481,8 +768,9 @@ fn char(w: &mut World, i: usize, j: usize, dt: f32) -> bool {
     let ti = w.t[i];
     char_cell(w, j, SOAK);
     w.t[j] = w.t[j].max(ti + 150.0);
-    let s = amount(SULFURIC, w.aux[i]);
-    solution::set_amount(w, i, s - 0.15);
+    // (The water it took up dilutes it.)
+    let n = w.fuel[i];
+    write(w, i, Pair::new(Cat::H, an::SULFATE), n - 0.15 * 36.8);
     w.t[i] += 40.0;
     true
 }
@@ -505,6 +793,14 @@ fn char_cell(w: &mut World, j: usize, soak: u16) {
     }
 }
 
+/// Calcium's index in METALS.
+const CALCIUM_K: usize = mat::OLD_METALS + 2;
+
+/// Slaked lime's extra.
+pub fn slaked_lime() -> u16 {
+    salts::encode(Pair::metal(CALCIUM_K, an::HYDROXIDE))
+}
+
 /// Quicklime and water: slaked lime, and a great deal of heat (65 kJ a
 /// mole: enough to boil the water).
 fn slake(w: &mut World, i: usize, j: usize, dt: f32) -> bool {
@@ -515,7 +811,7 @@ fn slake(w: &mut World, i: usize, j: usize, dt: f32) -> bool {
     let q = 65e3 * 59_600.0 * VOL;
     let (ci, cj) = (w.cap(i), w.cap(j));
     let t = w.t[i] + 0.4 * q / ci;
-    w.set_aux(i, HYDROXIDE, t, metal_code(CALCIUM_K));
+    w.set_aux(i, HYDROXIDE, t, slaked_lime());
     // Some of the water goes into it.
     if w.rng.chance(0.3) {
         w.clear_cell(j);
@@ -553,18 +849,99 @@ fn burn_lime(w: &mut World, i: usize, x: usize, y: usize, dh: f32) {
 
 /// A hydroxide's colour (copper's blue, iron's rust brown...).
 pub fn hydroxide_color(aux: u16) -> [u8; 3] {
-    match METALS[metal_of(aux)].symbol {
-        "Cu" => [90, 150, 230],
-        "Fe" => [165, 85, 40],
-        "Ni" => [120, 200, 120],
-        "Co" => [230, 140, 170],
-        "Cr" => [110, 150, 110],
-        "Mn" => [200, 170, 140],
-        _ => [236, 236, 230],
-    }
+    salts::crystal_color(Pair { a: an::HYDROXIDE, ..salts::decode(aux) }, false)
 }
 
 pub fn hydroxide_name(aux: u16) -> String {
-    let k = metal_of(aux);
-    if k == CALCIUM_K { "Slaked lime".into() } else { format!("{} hydroxide", METALS[k].name) }
+    salts::name(Pair { a: an::HYDROXIDE, ..salts::decode(aux) })
+}
+
+// ---- Gases into solutions ----
+
+/// Gas cell gi meeting liquid j: dissolving (nitrogen dioxide into water
+/// as nitric acid, sulfur trioxide as sulfuric, the dioxide sulfurous;
+/// ammonia as ammonia water, hydrogen chloride as hydrochloric acid) or
+/// reacting (carbon dioxide or sulfur dioxide with a hydroxide's solution:
+/// carbonate, sulfite, lime water going milky; ammonia with an acid: its
+/// ammonium salt). By the mole. True if it did (or will).
+pub fn absorb(w: &mut World, gi: usize, j: usize, dt: f32) -> bool {
+    let g = w.mat[gi];
+    let gmol = w.gd[gi].max(0.0) * MOL_PER_GD;
+    // Equivalents a litre the gas makes: what it dissolves as, and with
+    // what it reacts.
+    let liq = ions_at(w, j);
+    let water = w.mat[j] == WATER;
+    let trioxide = g == SO2 && w.aux[gi] == 1;
+    // (Dissolving as: pair, eq a mole of gas.)
+    let dissolve: Option<(Pair, f32)> = match g {
+        // 3 NO₂ + H₂O → 2 HNO₃ + NO.
+        NO2 => Some((Pair::new(Cat::H, an::NITRATE), 2.0 / 3.0)),
+        SO2 if trioxide => Some((Pair::new(Cat::H, an::SULFATE), 2.0)),
+        SO2 => Some((Pair::new(Cat::H, an::SULFITE), 2.0)),
+        HCL_GAS => Some((Pair::new(Cat::H, an::CHLORIDE), 1.0)),
+        AMMONIA => Some((Pair::new(Cat::Nh4, an::HYDROXIDE), 1.0)),
+        CO2 => Some((Pair::new(Cat::H, an::CARBONATE), 2.0)),
+        _ => None,
+    };
+    let Some((dp, per)) = dissolve else { return false };
+    let t = w.t[j];
+    // Into water, or the same solution with room.
+    if water || liq.is_some_and(|(q, _)| q == dp) {
+        let have = liq.map_or(0.0, |(_, n)| n);
+        let room = salts::saturated(dp, t) - have;
+        if room <= LEAST {
+            return false;
+        }
+        w.mark(gi);
+        if !w.rng.chance((4.0 * dt).min(1.0)) {
+            return true;
+        }
+        let eq = (gmol * per / 1000.0).min(room);
+        if water {
+            let tj = w.t[j];
+            w.set(j, WATER, tj);
+        }
+        write(w, j, dp, have + eq);
+        // (Dissolving lets out heat: ~30-75 kJ a mole; sulfur trioxide
+        // far more.)
+        let heat = if trioxide { 130e3 } else { 40e3 };
+        w.t[j] += heat * eq / per * 1000.0 * VOL / w.cap(j).max(1e-9);
+        use_gas(w, gi, eq / per * 1000.0);
+        return true;
+    }
+    // Reacting: the gas's acid part with a base's OH⁻ (CO₂, SO₂, NO₂, HCl),
+    // or ammonia with an acid's H⁺.
+    let Some((q, n)) = liq else { return false };
+    let to = if g == AMMONIA {
+        (q.c == Cat::H).then(|| Pair::new(Cat::Nh4, q.a))
+    } else {
+        (q.a == an::HYDROXIDE && q.c != Cat::H).then(|| Pair::new(q.c, dp.a))
+    };
+    let Some(to) = to else { return false };
+    if salts::kind(to).is_none() || n < LEAST {
+        return false;
+    }
+    w.mark(gi);
+    if !w.rng.chance((4.0 * dt).min(1.0)) {
+        return true;
+    }
+    // The whole cell's worth (by chance, as far as the gas goes).
+    let eq_gas = gmol * per / 1000.0;
+    let used = n.min(eq_gas);
+    let mol = used / per * 1000.0;
+    use_gas(w, gi, mol);
+    if w.rng.chance(used / n) {
+        write(w, j, to, n);
+        w.t[j] += NEUTRAL_HEAT * 0.8 * n * 1000.0 * VOL / w.cap(j).max(1e-9);
+    }
+    true
+}
+
+/// Takes `mol` (a m³) of gas cell gi's gas.
+fn use_gas(w: &mut World, gi: usize, mol: f32) {
+    w.gd[gi] -= mol / MOL_PER_GD;
+    w.mark(gi);
+    if w.gd[gi] < 0.02 {
+        w.clear_cell(gi);
+    }
 }

@@ -500,14 +500,16 @@ pub struct Brush {
     pub patchy: bool,
     /// Temperature to paint at (None: the material's usual).
     pub temp: Option<f32>,
+    /// What a painted cell's `fuel` starts at (a solution's strength).
+    pub fuel: f32,
 }
 
 impl Brush {
     pub fn of(m: Mat) -> Brush {
-        Brush { mat: m, aux: 0, replace: false, patchy: false, temp: None }
+        Brush { mat: m, aux: 0, replace: false, patchy: false, temp: None, fuel: 1.0 }
     }
     pub fn erase() -> Brush {
-        Brush { mat: EMPTY, aux: 0, replace: true, patchy: false, temp: None }
+        Brush { mat: EMPTY, aux: 0, replace: true, patchy: false, temp: None, fuel: 1.0 }
     }
 }
 
@@ -1135,7 +1137,7 @@ impl World {
         match m {
             mat::ALLOY => self.alloys.get(self.aux[i]).rho,
             mat::MOLTEN_ALLOY => self.alloys.get(self.aux[i]).weight_l,
-            m if crate::solution::is_solution(m) => crate::solution::weight(m, self.aux[i]),
+            m if crate::solution::is_solution(m) => crate::solution::weight(m, self.aux[i], self.fuel[i]),
             mat::MELT => crate::ore::melt_weight(self.aux[i]),
             _ => mat::get(m).weight,
         }
@@ -1151,7 +1153,7 @@ impl World {
             mat::HYDROXIDE => crate::acid::hydroxide_color(self.aux[i]),
             mat::MELT => crate::ore::melt_color(self.aux[i]),
             mat::OXIDE => crate::ore::oxide_color(self.aux[i]),
-            m if crate::solution::is_solution(m) => crate::solution::color(m, self.aux[i]),
+            m if crate::solution::is_solution(m) => crate::solution::color(m, self.aux[i], self.fuel[i]),
             _ => mat::get(m).color,
         }
     }
@@ -1169,7 +1171,7 @@ impl World {
             mat::HYDROXIDE => crate::acid::hydroxide_name(self.aux[i]),
             mat::MELT => crate::ore::melt_name(self.aux[i]),
             mat::OXIDE => crate::ore::oxide_name(self.aux[i]),
-            m if crate::solution::is_solution(m) => crate::solution::name(m, self.aux[i], self.t[i]),
+            m if crate::solution::is_solution(m) => crate::solution::name(m, self.aux[i], self.fuel[i], self.t[i]),
             _ => mat::get(m).name.to_string(),
         }
     }
@@ -1190,7 +1192,7 @@ impl World {
                 let up = self.alloy_boils(i).map(|(k, t, f)| Transition { t, to: mat::metal_vapour(k), latent: mat::METAL_BOIL[k].1 * f });
                 (up, Some(Transition { t: a.melt, to: mat::ALLOY, latent: a.latent }))
             }
-            m if crate::solution::is_solution(m) => crate::solution::transitions(m, self.aux[i], self.pressure_at(i)),
+            m if crate::solution::is_solution(m) => crate::solution::transitions(m, self.aux[i], self.fuel[i], self.pressure_at(i)),
             // A melt freezes back to what it was.
             mat::MELT => {
                 let (t, latent) = crate::ore::melt_point(self.aux[i]);
@@ -1559,6 +1561,7 @@ impl World {
         }
         let temp = b.temp.unwrap_or_else(|| mat::paint_temperature(m, self.settings.ambient));
         self.set_aux(i, m, temp, b.aux);
+        self.fuel[i] = b.fuel;
     }
 
     /// Cells covered by a brush at (cx, cy), and how near its middle.

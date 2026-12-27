@@ -240,26 +240,24 @@ pub fn step(w: &mut World, dh: f32) {
                     }
                     let used = 0.2f32.min(w.fuel[i]);
                     let heat = per_kg * used * w.mass(i);
+                    // Hydrogen off, and the metal's hydroxide in the water
+                    // (2 Na + 2 H₂O → 2 NaOH + H₂): lye for sodium, potash
+                    // lye for potassium, lime water for calcium (most of
+                    // it settling out as slaked lime).
+                    let Some(k) = mat::metal_or_powder(m) else { break };
+                    let p = crate::salts::Pair::metal(k, crate::salts::an::HYDROXIDE);
+                    let mol = used * METALS[k].rho / METAL_BOIL[k].2;
+                    let eq = mol * crate::salts::charge(p.c) as f32 / 1000.0;
                     let tj = w.t[j].max(373.15);
-                    // Hydrogen off, and the hydroxide made: lye in the
-                    // water (sodium's, potassium's, lithium's dissolve),
-                    // calcium's settling out as slaked lime.
-                    let calcium = mat::get(m).metal.is_some_and(|k| METALS[k].symbol == "Ca");
-                    if w.rng.chance(0.5) || calcium {
-                        w.set(j, HYDROGEN, tj);
-                    } else {
-                        w.set_aux(j, LYE, tj, crate::solution::with_amount(LYE, 0, 0.5));
-                    }
+                    w.t[j] = tj;
+                    crate::solution::write(w, j, p, eq);
                     let ci = w.cap(i);
                     w.t[i] += heat / ci;
                     w.fuel[i] -= used;
+                    let ti = w.t[i];
+                    crate::salts::put_gas(w, i, false, HYDROGEN, mol * 500.0, ti);
                     if w.fuel[i] <= 0.01 {
-                        let t = w.t[i];
-                        if calcium {
-                            w.set_aux(i, HYDROXIDE, t, crate::solution::metal_code(mat::OLD_METALS + 2));
-                        } else {
-                            w.set_aux(i, LYE, t.min(373.0), crate::solution::with_amount(LYE, 0, 1.0));
-                        }
+                        w.clear_cell(i);
                         break;
                     }
                 }

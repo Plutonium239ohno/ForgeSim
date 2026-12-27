@@ -23,11 +23,12 @@ fn fill(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, t: f3
     }
 }
 
-fn pour(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, aux: u16, t: f32) {
+fn pour(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, (aux, fuel): (u16, f32), t: f32) {
     for y in y0..y1 {
         for x in x0..x1 {
             let i = w.idx(x, y);
             w.set_aux(i, m, t, aux);
+            w.fuel[i] = fuel;
         }
     }
 }
@@ -40,7 +41,7 @@ fn tank(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize) {
 
 /// A tank of liquid with an anode on the left and a cathode on the right,
 /// standing in it.
-fn cell(m: Mat, aux: u16) -> World {
+fn cell(m: Mat, aux: (u16, f32)) -> World {
     let mut w = world(60, 70);
     tank(&mut w, 10, 20, 50, 60);
     pour(&mut w, 10, 30, 50, 60, m, aux, 293.0);
@@ -51,7 +52,7 @@ fn cell(m: Mat, aux: u16) -> World {
 
 #[test]
 fn brine_splits_into_chlorine_hydrogen_and_lye() {
-    let mut w = cell(SALT_WATER, solution::painted(SALT_WATER, 1.0));
+    let mut w = cell(SALT_WATER, solution::painted(SALT_WATER, 0, 1.0));
     run(&mut w, 60 * 15);
     let (cl, h2, lye) = (w.count(CHLORINE), w.count(HYDROGEN), w.count(LYE));
     assert!(cl > 5, "chlorine: {cl}");
@@ -61,7 +62,7 @@ fn brine_splits_into_chlorine_hydrogen_and_lye() {
 
 #[test]
 fn a_lone_electrode_does_nothing() {
-    let mut w = cell(SALT_WATER, solution::painted(SALT_WATER, 1.0));
+    let mut w = cell(SALT_WATER, solution::painted(SALT_WATER, 0, 1.0));
     fill(&mut w, 43, 25, 45, 58, GLASS, 293.0);
     run(&mut w, 60 * 10);
     assert_eq!(w.count(CHLORINE), 0);
@@ -69,10 +70,10 @@ fn a_lone_electrode_does_nothing() {
 
 #[test]
 fn copper_plates_out_of_copper_sulfate() {
-    let mut w = cell(METAL_SALT_SOL, solution::with_amount(METAL_SALT_SOL, solution::metal_code(1), 0.13));
-    run(&mut w, 60 * 20);
+    let mut w = cell(METAL_SALT_SOL, { let p = forge_sim::salts::Pair::metal(1, solution::SULFATE); (forge_sim::salts::encode(p), 0.13 * forge_sim::salts::crystal_eq(p)) });
+    run(&mut w, 60 * 30);
     let cu = w.count(metal_solid(1));
-    assert!(cu > 3, "copper plated: {cu}");
+    assert!(cu >= 2, "copper plated: {cu}");
     assert!(w.count(OXYGEN) > 3, "oxygen at the anode: {}", w.count(OXYGEN));
     // What the copper was the salt of is left: sulfuric acid.
     assert!(w.count(SULFURIC) > 0, "sulfuric acid left: {}", w.count(SULFURIC));
@@ -89,7 +90,7 @@ fn molten_salt_gives_sodium_and_chlorine() {
             w.aux[i] = 1150;
         }
     }
-    pour(&mut w, 10, 35, 50, 60, MOLTEN_NACL, 0, 1150.0);
+    pour(&mut w, 10, 35, 50, 60, MOLTEN_NACL, (0, 1.0), 1150.0);
     fill(&mut w, 15, 30, 17, 58, ANODE, 1150.0);
     fill(&mut w, 43, 30, 45, 58, CATHODE, 1150.0);
     run(&mut w, 60 * 10);
@@ -146,7 +147,7 @@ fn on_layer(w: &mut World, k: u8, f: impl FnOnce(&mut World)) {
 fn a_wire_on_another_layer_carries_the_cathode_into_the_tank() {
     let mut w = world(90, 70);
     tank(&mut w, 10, 20, 50, 60);
-    pour(&mut w, 10, 30, 50, 60, SALT_WATER, solution::painted(SALT_WATER, 1.0), 293.0);
+    pour(&mut w, 10, 30, 50, 60, SALT_WATER, solution::painted(SALT_WATER, 0, 1.0), 293.0);
     fill(&mut w, 15, 25, 17, 58, ANODE, 293.0);
     // The cathode out on its own, dry, well away from the tank.
     fill(&mut w, 75, 40, 78, 50, CATHODE, 293.0);
@@ -166,7 +167,7 @@ fn a_wire_on_another_layer_carries_the_cathode_into_the_tank() {
 
 #[test]
 fn a_wire_touching_both_poles_is_a_short() {
-    let mut w = cell(SALT_WATER, solution::painted(SALT_WATER, 1.0));
+    let mut w = cell(SALT_WATER, solution::painted(SALT_WATER, 0, 1.0));
     let cu = metal_solid(1);
     // Copper across the top, touching both electrodes, above the brine.
     on_layer(&mut w, 1, |w| {

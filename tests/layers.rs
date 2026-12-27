@@ -18,7 +18,7 @@ fn run(w: &mut World, steps: usize) {
 /// Paint a box on a layer (0: the world), at a temperature.
 fn put(w: &mut World, layer: u8, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, aux: u16, t: Option<f32>) {
     w.edit = layer;
-    let b = Brush { mat: m, aux, replace: true, patchy: false, temp: t };
+    let b = Brush { mat: m, aux, replace: true, patchy: false, temp: t, fuel: 1.0 };
     w.paint_rect((x0 as f32, y0 as f32), (x1 as f32 - 1.0, y1 as f32 - 1.0), &b);
     w.edit = 0;
 }

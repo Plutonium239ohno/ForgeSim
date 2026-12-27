@@ -397,12 +397,20 @@ async fn main() {
         let ambient = w.settings.ambient;
         let brush = |app: &App, right: bool| -> Brush {
             if right && app.right != EMPTY {
-                Brush { mat: app.right, aux: 0, replace: app.replace, patchy: false, temp: None }
+                Brush { mat: app.right, aux: 0, replace: app.replace, patchy: false, temp: None, fuel: 1.0 }
             } else if right || app.mode == Mode::Erase {
                 Brush::erase()
             } else {
-                let m = app.paint_material();
+                let mut m = app.paint_material();
                 let mut aux = app.paint_aux();
+                // A metal salt picked as one with its own material (salt,
+                // lye, slaked lime...): that.
+                if m == mat::METAL_SALT_SOL {
+                    (m, aux) = forge_sim::solution::mat_of(forge_sim::salts::decode(aux));
+                } else if m == mat::METAL_SALT {
+                    (m, aux) = forge_sim::salts::crystal_mat(forge_sim::salts::decode(aux));
+                }
+                let fuel = if forge_sim::solution::is_solution(m) { forge_sim::solution::painted(m, aux, app.strength).1 } else { 1.0 };
                 let mut temp = match m {
                     mat::HEATER | mat::COOLER => Some(aux as f32),
                     _ => None,
@@ -420,7 +428,7 @@ async fn main() {
                         ambient
                     });
                 }
-                Brush { mat: m, aux, replace: app.replace, patchy: false, temp }
+                Brush { mat: m, aux, replace: app.replace, patchy: false, temp, fuel }
             }
         };
         let selecting = sel.active(&app);

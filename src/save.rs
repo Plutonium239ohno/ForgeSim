@@ -8,7 +8,9 @@ use crate::world::{P_RANGE, SOUND_RANGE, Atmosphere, Edges, Gravity, Settings, W
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 6] = b"FORGE3";
+const MAGIC: &[u8; 6] = b"FORGE4";
+/// Before solutions kept their amount in `fuel` (and layers saved it).
+const MAGIC_3: &[u8; 6] = b"FORGE3";
 /// Before metal salts knew their acid.
 const MAGIC_2: &[u8; 6] = b"FORGE2";
 /// Saves from before the second block of metals: alloys hold 14 metals.
@@ -89,7 +91,7 @@ pub fn peek(path: &Path) -> io::Result<Peek> {
     let mut f = std::io::BufReader::new(std::fs::File::open(path)?);
     let mut head = [0u8; 35];
     f.read_exact(&mut head)?;
-    if &head[..6] != MAGIC && &head[..6] != MAGIC_2 && &head[..6] != MAGIC_1 {
+    if ![MAGIC, MAGIC_3, MAGIC_2, MAGIC_1].iter().any(|m| &head[..6] == *m) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save"));
     }
     let u = |k: usize| u32::from_le_bytes(head[k..k + 4].try_into().unwrap()) as usize;
@@ -166,6 +168,7 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             o.extend_from_slice(&a.to_le_bytes());
             o.extend_from_slice(&t.to_le_bytes());
             o.extend_from_slice(&b.to_le_bytes());
+            o.extend_from_slice(&l.fuel[i as usize].to_le_bytes());
         }
     }
     // Virtual wires.
@@ -220,10 +223,12 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?.read_to_end(&mut bytes)?;
     let mut r = Rd(&bytes);
-    let (old, salts_v1) = match r.take(6)? {
-        m if m == MAGIC => (false, false),
-        m if m == MAGIC_2 => (false, true),
-        m if m == MAGIC_1 => (true, true),
+    // (Version: 4 now.)
+    let (old, version) = match r.take(6)? {
+        m if m == MAGIC => (false, 4),
+        m if m == MAGIC_3 => (false, 3),
+        m if m == MAGIC_2 => (false, 2),
+        m if m == MAGIC_1 => (true, 1),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save")),
     };
     let (ww, hh) = (r.u32()? as usize, r.u32()? as usize);
@@ -270,10 +275,13 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
     for (x, c) in w.aux.iter_mut().zip(raw.chunks_exact(2)) {
         *x = u16::from_le_bytes(c.try_into().unwrap());
     }
-    if salts_v1 {
-        for (m, a) in w.mat.iter().zip(w.aux.iter_mut()) {
-            if *m == crate::mat::METAL_SALT_SOL {
-                *a = crate::solution::upgrade_salt_aux(*a);
+    if version < 4 {
+        for i in 0..n {
+            if let Some((a, f)) = crate::solution::upgrade(w.mat[i], w.aux[i], version) {
+                w.aux[i] = a;
+                if let Some(f) = f {
+                    w.fuel[i] = f;
+                }
             }
         }
     }
@@ -306,18 +314,32 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
             for k in 0..nl {
                 let nc = r.u32()? as usize;
                 let mut cells = Vec::with_capacity(nc.min(n));
+                let mut fuels = Vec::with_capacity(nc.min(n));
                 for _ in 0..nc {
                     let i = r.u32()?;
                     let m = r.take(1)?[0];
-                    let a = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
+                    let mut a = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
                     let t = r.f32()?;
                     let b = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
-                    if m < count {
+                    let mut f = if version >= 4 { Some(r.f32()?) } else { None };
+                    if version < 4
+                        && let Some((a2, f2)) = crate::solution::upgrade(m, a, version)
+                    {
+                        a = a2;
+                        f = f2;
+                    }
+                    if m < count && (i as usize) < n {
                         cells.push((i, m, a, t, b));
+                        fuels.push((i as usize, f));
                     }
                 }
                 if let Some(l) = w.layers.get_mut(k) {
                     l.set_cells(&cells, amb);
+                    for (i, f) in fuels {
+                        if let Some(f) = f {
+                            l.fuel[i] = f;
+                        }
+                    }
                 }
             }
             if !r.0.is_empty() {

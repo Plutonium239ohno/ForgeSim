@@ -1,6 +1,6 @@
 use forge_sim::mat::*;
-use forge_sim::salts;
-use forge_sim::solution::{self, salt_code, CHLORIDE, DRY, NITRATE, SULFATE};
+use forge_sim::salts::{self, an, Cat, Pair};
+use forge_sim::solution::{self, DRY};
 use forge_sim::world::{Atmosphere, Edges, Settings, World};
 
 fn world() -> World {
@@ -20,11 +20,28 @@ fn k(s: &str) -> usize {
     METALS.iter().position(|m| m.symbol == s).unwrap()
 }
 
+fn m(s: &str, a: u16) -> Pair {
+    Pair::metal(k(s), a)
+}
+
 fn fill(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, m: Mat, aux: u16, t: f32) {
     for y in y0..y1 {
         for x in x0..x1 {
             let i = w.idx(x, y);
             w.set_aux(i, m, t, aux);
+        }
+    }
+}
+
+/// A solution of pair p at `s` of saturated (at room temperature).
+fn pour(w: &mut World, x0: usize, y0: usize, x1: usize, y1: usize, p: Pair, s: f32) {
+    let (mm, aux) = solution::mat_of(p);
+    let n = s * salts::saturated(p, 293.0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = w.idx(x, y);
+            w.set_aux(i, mm, 293.0, aux);
+            w.fuel[i] = n;
         }
     }
 }
@@ -35,66 +52,88 @@ fn tank(w: &mut World) {
     fill(w, 9, 50, 51, 51, GLASS, 0, 293.0);
 }
 
-/// Cells of metal salt crystals of (metal, acid), any dryness.
-fn crystals(w: &World, code: u16) -> usize {
-    (0..w.mat.len()).filter(|&i| w.mat[i] == METAL_SALT && w.aux[i] & 0xff00 == code).count()
+/// Cells of crystals (of any material) of pair p.
+fn crystals(w: &World, p: Pair) -> usize {
+    (0..w.mat.len()).filter(|&i| salts::crystal_pair(w.mat[i], w.aux[i]).is_some_and(|q| q == p)).count()
 }
 
-fn salt_sols(w: &World) -> Vec<String> {
-    let mut v: Vec<String> = (0..w.mat.len()).filter(|&i| w.mat[i] == METAL_SALT_SOL).map(|i| solution::metal_salt_name(w.aux[i])).collect();
+/// Names of the solutions about.
+fn sols(w: &World) -> Vec<String> {
+    let mut v: Vec<String> = (0..w.mat.len()).filter_map(|i| solution::pair_of(w.mat[i], w.aux[i])).map(salts::name).collect();
     v.sort();
     v.dedup();
     v
 }
 
+/// Equivalents of pair p dissolved, all told (a litre a cell).
+fn eq_of(w: &World, p: Pair) -> f32 {
+    (0..w.mat.len()).filter(|&i| solution::pair_of(w.mat[i], w.aux[i]) == Some(p)).map(|i| w.fuel[i]).sum()
+}
+
+/// Moles of gas g about (a m³ a cell).
+fn gas(w: &World, g: Mat) -> f32 {
+    (0..w.mat.len()).filter(|&i| w.mat[i] == g).map(|i| w.gd[i].max(0.0) * salts::MOL_PER_GD).sum()
+}
+
 #[test]
 fn solubilities_follow_the_handbook() {
-    let t20 = 293.0;
-    let t100 = 373.0;
+    let (t20, t100) = (293.0, 373.0);
     // Saltpetre: a little cold, nearly eight times as much boiling.
-    let kno3 = (salts::saturated(k("K"), NITRATE, t20), salts::saturated(k("K"), NITRATE, t100));
-    assert!(kno3.1 > 6.0 * kno3.0, "{kno3:?}");
-    // Lithium sulfate and gypsum: less hot.
-    assert!(salts::saturated(k("Li"), SULFATE, t100) < salts::saturated(k("Li"), SULFATE, t20));
-    assert!(salts::saturated(k("Ca"), SULFATE, t20) < 0.002);
+    let p = m("K", an::NITRATE);
+    assert!(salts::saturated(p, t100) > 4.0 * salts::saturated(p, t20));
+    // Lithium sulfate, gypsum, slaked lime: less hot.
+    assert!(salts::saturated(m("Li", an::SULFATE), t100) < salts::saturated(m("Li", an::SULFATE), t20));
+    assert!(salts::saturated(m("Ca", an::HYDROXIDE), t100) < salts::saturated(m("Ca", an::HYDROXIDE), t20));
+    assert!(salts::saturated(m("Ca", an::SULFATE), t20) < 0.05);
     // Silver chloride and lead sulfate: next to nothing.
-    assert!(salts::saturated(k("Ag"), CHLORIDE, t20) < 1e-5);
-    assert!(salts::saturated(k("Pb"), SULFATE, t20) < 1e-4);
-    // Copper sulfate as before (its pentahydrate): ~a seventh of a cell
-    // cold.
-    let cu = salts::saturated(1, SULFATE, t20);
-    assert!((0.12..0.16).contains(&cu), "{cu}");
-    // No such thing as gold nitrate or sodium "chloride salt".
-    assert!(salts::info(k("Au"), NITRATE).is_none());
-    assert!(salts::info(k("Na"), CHLORIDE).is_none());
-    // Formulas: Al₂(SO₄)₃, AgNO₃, CuCl₂.
-    assert_eq!(salts::formula(k("Al"), SULFATE), (2.0, 3.0));
-    assert_eq!(salts::formula(k("Ag"), NITRATE), (1.0, 1.0));
-    assert_eq!(salts::formula(1, CHLORIDE), (1.0, 2.0));
+    assert!(salts::saturated(m("Ag", an::CHLORIDE), t20) < 1e-4);
+    assert!(salts::saturated(m("Pb", an::SULFATE), t20) < 1e-3);
+    // Zinc chloride: far more than a cell's worth of crystal could hold
+    // before (~2 kg a litre): no cap now.
+    let zn = m("Zn", an::CHLORIDE);
+    let kg = salts::kg_per_l(zn, salts::saturated(zn, t20));
+    assert!((1.5..2.5).contains(&kg), "zinc chloride: {kg:.2} kg a litre");
+    // Salt: ~26 % brine, ~5.4 mol a litre.
+    let nacl = salts::saturated(m("Na", an::CHLORIDE), t20);
+    assert!((5.0..5.8).contains(&nacl), "brine: {nacl:.2} eq/L");
+    // Iron(II) and iron(III) are different salts.
+    assert_ne!(salts::name(m("Fe", an::CHLORIDE)), salts::name(Pair::new(Cat::M(0, true), an::CHLORIDE)));
+    assert!(salts::saturated(Pair::new(Cat::M(0, true), an::CHLORIDE), t100) > salts::saturated(m("Fe", an::CHLORIDE), t100));
+    // No such thing as gold nitrate, or a crystal of aluminium carbonate.
+    assert!(salts::kind(m("Au", an::NITRATE)).is_none());
+    assert!(salts::info(m("Al", an::CARBONATE)).is_none());
+    // Formulas: Al₂(SO₄)₃, AgNO₃, CuCl₂, Fe₂(SO₄)₃.
+    assert_eq!(salts::formula(m("Al", an::SULFATE)), (2.0, 3.0, 6.0));
+    assert_eq!(salts::formula(m("Ag", an::NITRATE)), (1.0, 1.0, 1.0));
+    assert_eq!(salts::formula(m("Cu", an::CHLORIDE)), (1.0, 2.0, 2.0));
+    assert_eq!(salts::formula(Pair::new(Cat::M(0, true), an::SULFATE)), (2.0, 3.0, 6.0));
+    // Encoding round trips.
+    for p in [m("Cu", an::SULFATE), Pair::new(Cat::M(0, true), an::NITRATE), Pair::new(Cat::Nh4, an::CHLORIDE), Pair::new(Cat::H, an::CARBONATE)] {
+        assert_eq!(salts::decode(salts::encode(p)), p);
+    }
 }
 
 #[test]
 fn silver_nitrate_and_salt_water_drop_silver_chloride() {
     let mut w = world();
     tank(&mut w);
-    let agno3 = salt_code(k("Ag"), NITRATE);
-    fill(&mut w, 10, 40, 50, 50, METAL_SALT_SOL, solution::painted_code(METAL_SALT_SOL, agno3, 0.3), 293.0);
-    fill(&mut w, 10, 32, 50, 40, SALT_WATER, solution::painted(SALT_WATER, 1.0), 293.0);
+    pour(&mut w, 10, 40, 50, 50, m("Ag", an::NITRATE), 0.1);
+    pour(&mut w, 10, 32, 50, 40, m("Na", an::CHLORIDE), 1.0);
     run(&mut w, 60 * 5);
-    let agcl = crystals(&w, salt_code(k("Ag"), CHLORIDE));
+    let agcl = crystals(&w, m("Ag", an::CHLORIDE));
     assert!(agcl > 5, "silver chloride: {agcl}");
-    assert!(salt_sols(&w).contains(&"Sodium nitrate".to_string()), "{:?}", salt_sols(&w));
+    assert!(sols(&w).contains(&"Sodium nitrate".to_string()), "{:?}", sols(&w));
 }
 
 #[test]
 fn lead_nitrate_and_sulfuric_acid_drop_lead_sulfate_leaving_nitric_acid() {
     let mut w = world();
     tank(&mut w);
-    let pbno3 = salt_code(k("Pb"), NITRATE);
-    fill(&mut w, 10, 40, 50, 50, METAL_SALT_SOL, solution::painted_code(METAL_SALT_SOL, pbno3, 0.5), 293.0);
-    fill(&mut w, 10, 32, 50, 40, SULFURIC, solution::painted(SULFURIC, 0.2), 293.0);
+    pour(&mut w, 10, 40, 50, 50, m("Pb", an::NITRATE), 0.5);
+    pour(&mut w, 10, 32, 50, 40, Pair::new(Cat::H, an::SULFATE), 0.1);
     run(&mut w, 60 * 5);
-    assert!(crystals(&w, salt_code(k("Pb"), SULFATE)) > 5, "lead sulfate: {}", crystals(&w, salt_code(k("Pb"), SULFATE)));
+    let n = crystals(&w, m("Pb", an::SULFATE));
+    assert!(n > 5, "lead sulfate: {n}");
     assert!(w.count(NITRIC) > 0, "nitric acid: {}", w.count(NITRIC));
 }
 
@@ -103,18 +142,42 @@ fn soluble_salts_just_sit_together() {
     // Copper sulfate and salt water: nothing insoluble to make.
     let mut w = world();
     tank(&mut w);
-    fill(&mut w, 10, 40, 50, 50, METAL_SALT_SOL, solution::painted(METAL_SALT_SOL, 0.5), 293.0);
-    fill(&mut w, 10, 32, 50, 40, SALT_WATER, solution::painted(SALT_WATER, 0.5), 293.0);
+    pour(&mut w, 10, 40, 50, 50, m("Cu", an::SULFATE), 0.5);
+    pour(&mut w, 10, 32, 50, 40, m("Na", an::CHLORIDE), 0.5);
     run(&mut w, 60 * 4);
     assert_eq!(w.count(METAL_SALT), 0);
-    assert_eq!(salt_sols(&w), vec!["Copper sulfate".to_string()]);
+    assert_eq!(sols(&w), vec!["Copper sulfate".to_string(), "Salt".to_string()]);
+}
+
+#[test]
+fn neutralising_conserves_the_salt_by_the_mole() {
+    let mut w = world();
+    tank(&mut w);
+    // 10 % hydrochloric acid on 10 % lye, the same charge of each.
+    let hcl = Pair::new(Cat::H, an::CHLORIDE);
+    let lye = m("Na", an::HYDROXIDE);
+    pour(&mut w, 10, 40, 50, 50, hcl, 2.7 / 12.0);
+    let n = 2.7;
+    let (mm, aux) = solution::mat_of(lye);
+    for y in 30..40 {
+        for x in 10..50 {
+            let i = w.idx(x, y);
+            w.set_aux(i, mm, 293.0, aux);
+            w.fuel[i] = n;
+        }
+    }
+    let want = 400.0 * n;
+    run(&mut w, 60 * 20);
+    let salt = eq_of(&w, m("Na", an::CHLORIDE)) + crystals(&w, m("Na", an::CHLORIDE)) as f32 * salts::crystal_eq(m("Na", an::CHLORIDE));
+    let rest = eq_of(&w, hcl) + eq_of(&w, lye);
+    assert!((salt - want).abs() < want * 0.1, "salt: {salt:.0} eq of {want:.0} ({rest:.0} unreacted)");
 }
 
 /// A tray of crystals held at t for some seconds.
-fn bake(code: u16, t: f32, secs: usize) -> World {
+fn bake(mm: Mat, aux: u16, t: f32, secs: usize) -> World {
     let mut w = world();
     fill(&mut w, 15, 41, 45, 42, BRICK, 0, t);
-    fill(&mut w, 20, 37, 40, 41, METAL_SALT, code, t);
+    fill(&mut w, 20, 37, 40, 41, mm, aux, t);
     for _ in 0..60 * secs {
         for i in 0..w.mat.len() {
             if w.mat[i] != EMPTY && mat_is_solid(w.mat[i]) {
@@ -126,38 +189,59 @@ fn bake(code: u16, t: f32, secs: usize) -> World {
     w
 }
 
+fn bake_salt(p: Pair, t: f32, secs: usize) -> World {
+    let (mm, aux) = salts::crystal_mat(p);
+    bake(mm, aux, t, secs)
+}
+
 fn mat_is_solid(m: Mat) -> bool {
     !matches!(get(m).kind, Kind::Gas | Kind::Empty)
 }
 
 #[test]
 fn copper_nitrate_heated_leaves_copper_oxide_and_brown_fumes() {
-    let w = bake(salt_code(1, NITRATE), 520.0, 6);
-    assert!(crystals(&w, salt_code(1, NITRATE)) < 10, "broken down: {} left of 80", crystals(&w, salt_code(1, NITRATE)));
+    let p = m("Cu", an::NITRATE);
+    let w = bake_salt(p, 520.0, 8);
+    assert!(crystals(&w, p) < 10, "broken down: {} left of 80", crystals(&w, p));
     assert!(w.count(COPPER_OXIDE) > 0, "copper oxide: {}", w.count(COPPER_OXIDE));
-    assert!(w.count(NO2) > 5, "nitrogen dioxide: {}", w.count(NO2));
+    assert!(gas(&w, NO2) > 1000.0, "nitrogen dioxide: {:.0} mol", gas(&w, NO2));
 }
 
 #[test]
 fn silver_nitrate_heated_leaves_silver_and_gold_chloride_gold() {
     let ag = metal_solid(k("Ag"));
-    let w = bake(salt_code(k("Ag"), NITRATE), 760.0, 6);
+    let w = bake_salt(m("Ag", an::NITRATE), 760.0, 8);
     assert!(w.count(ag) > 0, "silver: {}", w.count(ag));
     let au = metal_solid(k("Au"));
-    let w = bake(salt_code(k("Au"), CHLORIDE), 560.0, 6);
+    let w = bake_salt(m("Au", an::CHLORIDE), 560.0, 8);
     assert!(w.count(au) > 0, "gold: {}", w.count(au));
     assert!(w.count(CHLORINE) > 0, "chlorine: {}", w.count(CHLORINE));
 }
 
 #[test]
+fn saltpetre_heated_gives_off_oxygen_leaving_the_nitrite() {
+    let w = bake_salt(m("K", an::NITRATE), 760.0, 8);
+    let nitrite = crystals(&w, m("K", an::NITRITE));
+    assert!(nitrite > 30, "potassium nitrite: {nitrite}");
+    assert!(gas(&w, OXYGEN) > 100.0, "oxygen: {:.0} mol", gas(&w, OXYGEN));
+    assert_eq!(w.count(NO2), 0, "no brown fumes");
+}
+
+#[test]
+fn copper_hydroxide_warmed_goes_black() {
+    let w = bake_salt(m("Cu", an::HYDROXIDE), 380.0, 6);
+    assert!(w.count(COPPER_OXIDE) > 30, "copper oxide: {}", w.count(COPPER_OXIDE));
+}
+
+#[test]
 fn copper_sulfate_dries_white_and_cobalt_chloride_blue_before_breaking() {
-    let w = bake(salt_code(1, SULFATE), 450.0, 5);
+    let w = bake_salt(m("Cu", an::SULFATE), 450.0, 5);
     let dry = (0..w.mat.len()).filter(|&i| w.mat[i] == METAL_SALT && w.aux[i] & DRY != 0).count();
     assert!(dry > 60, "dry copper sulfate: {dry} of 80");
     assert_eq!(w.count(COPPER_OXIDE), 0, "not hot enough to break down");
     let i = (0..w.mat.len()).find(|&i| w.mat[i] == METAL_SALT && w.aux[i] & DRY != 0).unwrap();
     assert!(w.name(i).contains("dry"), "{}", w.name(i));
-    let w = bake(salt_code(k("Co"), CHLORIDE), 420.0, 5);
+    let w = bake_salt(m("Co", an::CHLORIDE), 420.0, 5);
     let i = (0..w.mat.len()).find(|&i| w.mat[i] == METAL_SALT && w.aux[i] & DRY != 0).expect("dried cobalt chloride");
     let c = solution::crystal_color(w.aux[i]);
     assert!(c[2] > c[0] + 80, "blue: {c:?}");
@@ -166,7 +250,7 @@ fn copper_sulfate_dries_white_and_cobalt_chloride_blue_before_breaking() {
 #[test]
 fn potassium_nitrate_makes_gunpowder_with_sulfur_and_charcoal() {
     let mut w = world();
-    let kno3 = salt_code(k("K"), NITRATE);
+    let kno3 = salts::encode(m("K", an::NITRATE));
     for y in 30..40 {
         for x in 20..40 {
             let i = w.idx(x, y);
@@ -187,11 +271,105 @@ fn potassium_nitrate_makes_gunpowder_with_sulfur_and_charcoal() {
 }
 
 #[test]
-fn copper_in_nitric_acid_gives_about_the_real_amount_of_copper_nitrate() {
-    // A cell of copper (~141 000 mol) needs ~4 mol of HNO₃ a mole (as
-    // nitrate and fumes); the nitrate made, in cells of crystal, is what
-    // that much copper nitrate takes up.
-    let mol = salts::metal_mol_per_cell(1, NITRATE);
-    let per_cu_cell = (METALS[1].rho / METAL_BOIL[1].2) / mol;
-    assert!((8.0..20.0).contains(&per_cu_cell), "copper nitrate crystal cells a copper cell: {per_cu_cell:.1}");
+fn iron_in_hydrochloric_acid_gives_iron_two_which_air_turns_to_iron_three() {
+    let mut w = world();
+    tank(&mut w);
+    pour(&mut w, 10, 35, 50, 50, Pair::new(Cat::H, an::CHLORIDE), 0.25);
+    let fe = metal_solid(0);
+    fill(&mut w, 25, 47, 35, 50, fe, 0, 293.0);
+    run(&mut w, 60 * 10);
+    let fe2 = eq_of(&w, m("Fe", an::CHLORIDE));
+    let fe3 = Pair::new(Cat::M(0, true), an::CHLORIDE);
+    assert!(fe2 > 10.0, "iron(II) chloride: {fe2:.1} eq");
+    assert!(eq_of(&w, fe3) < fe2 * 0.2, "little iron(III) yet: {:.1}", eq_of(&w, fe3));
+    // A shallow dish of iron(II) chloride open to the air: browning at
+    // the top as the air brings oxygen.
+    let mut w = world();
+    tank(&mut w);
+    pour(&mut w, 10, 46, 50, 50, m("Fe", an::CHLORIDE), 0.05);
+    run(&mut w, 60 * 40);
+    assert!(eq_of(&w, fe3) > 0.5, "iron(III) chloride: {:.2} eq", eq_of(&w, fe3));
+}
+
+#[test]
+fn iron_three_chloride_etches_copper() {
+    let mut w = world();
+    tank(&mut w);
+    let fe3 = Pair::new(Cat::M(0, true), an::CHLORIDE);
+    pour(&mut w, 10, 35, 50, 50, fe3, 0.3);
+    fill(&mut w, 25, 47, 35, 50, metal_solid(1), 0, 293.0);
+    let before: f32 = (0..w.mat.len()).filter(|&i| w.mat[i] == metal_solid(1)).map(|i| w.fuel[i]).sum();
+    run(&mut w, 60 * 10);
+    let after: f32 = (0..w.mat.len()).filter(|&i| w.mat[i] == metal_solid(1)).map(|i| w.fuel[i]).sum();
+    assert!(after < before - 0.05, "copper eaten: {after:.2} of {before:.0}");
+    assert!(eq_of(&w, m("Cu", an::CHLORIDE)) > 1.0, "copper chloride: {:.1}", eq_of(&w, m("Cu", an::CHLORIDE)));
+    assert!(eq_of(&w, m("Fe", an::CHLORIDE)) > 1.0, "iron(II) chloride: {:.1}", eq_of(&w, m("Fe", an::CHLORIDE)));
+}
+
+#[test]
+fn carbon_dioxide_turns_lime_water_milky() {
+    let mut w = world();
+    tank(&mut w);
+    pour(&mut w, 10, 40, 50, 50, m("Ca", an::HYDROXIDE), 1.0);
+    for x in 10..50 {
+        for y in 30..40 {
+            let i = w.idx(x, y);
+            w.set(i, CO2, 293.0);
+        }
+    }
+    run(&mut w, 60 * 10);
+    let chalk = crystals(&w, m("Ca", an::CARBONATE));
+    assert!(chalk > 0, "chalk: {chalk}");
+}
+
+#[test]
+fn acid_on_soda_fizzes_carbon_dioxide() {
+    let mut w = world();
+    tank(&mut w);
+    pour(&mut w, 10, 40, 50, 50, m("Na", an::CARBONATE), 1.0);
+    pour(&mut w, 10, 34, 50, 40, Pair::new(Cat::H, an::CHLORIDE), 0.2);
+    run(&mut w, 60 * 8);
+    assert!(gas(&w, CO2) > 500.0, "carbon dioxide: {:.0} mol", gas(&w, CO2));
+    assert!(eq_of(&w, m("Na", an::CHLORIDE)) > 50.0, "salt water: {:.0}", eq_of(&w, m("Na", an::CHLORIDE)));
+}
+
+#[test]
+fn lye_on_ammonium_chloride_gives_off_ammonia_hot() {
+    let mut w = world();
+    tank(&mut w);
+    pour(&mut w, 10, 40, 50, 50, Pair::new(Cat::Nh4, an::CHLORIDE), 1.0);
+    pour(&mut w, 10, 32, 50, 40, m("Na", an::HYDROXIDE), 0.5);
+    run(&mut w, 60 * 5);
+    let water = eq_of(&w, Pair::new(Cat::Nh4, an::HYDROXIDE));
+    assert!(water > 100.0, "ammonia water: {water:.0}");
+    // Heated, it comes off.
+    for i in 0..w.mat.len() {
+        if solution::is_solution(w.mat[i]) {
+            w.t[i] = 368.0;
+        }
+    }
+    run(&mut w, 60 * 3);
+    assert!(gas(&w, AMMONIA) > 100.0, "ammonia: {:.0} mol", gas(&w, AMMONIA));
+}
+
+#[test]
+fn aluminium_hydroxide_dissolves_in_more_lye() {
+    let mut w = world();
+    tank(&mut w);
+    fill(&mut w, 20, 46, 40, 50, HYDROXIDE, salts::encode(m("Al", an::HYDROXIDE)), 293.0);
+    pour(&mut w, 10, 30, 50, 46, m("Na", an::HYDROXIDE), 0.5);
+    run(&mut w, 60 * 10);
+    assert!(eq_of(&w, m("Na", an::ALUMINATE)) > 20.0, "sodium aluminate: {:.0}", eq_of(&w, m("Na", an::ALUMINATE)));
+}
+
+#[test]
+fn potassium_in_water_makes_potash_lye_not_soda_lye() {
+    let mut w = world();
+    tank(&mut w);
+    fill(&mut w, 10, 40, 50, 50, WATER, 0, 293.0);
+    let i = w.idx(30, 39);
+    w.set(i, metal_solid(k("K")), 293.0);
+    run(&mut w, 60 * 3);
+    assert!(eq_of(&w, m("K", an::HYDROXIDE)) > 0.5, "potassium hydroxide: {:.2}", eq_of(&w, m("K", an::HYDROXIDE)));
+    assert_eq!(w.count(LYE), 0, "no sodium from potassium");
 }

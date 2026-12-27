@@ -28,7 +28,8 @@
 use crate::acid::{metal_in, reactivity};
 use crate::mat::{self, *};
 use crate::signals::OFF;
-use crate::solution::{self, amount, anion_of, metal_of, salt_code};
+use crate::salts::{self, an, Cat, Pair};
+use crate::solution::{ions_at, write};
 use crate::world::World;
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
@@ -72,7 +73,7 @@ fn electrolyte(m: Mat, aux: u16) -> f32 {
         // molten cryolite, to work at ~960 °C rather than 2070).
         MELT if (aux & 0xFF) as Mat == ALUMINA => 0.5,
         WATER => 0.03,
-        MOLTEN_NACL | SALT_WATER | HCL | SULFURIC | LYE | METAL_SALT_SOL => 1.0,
+        MOLTEN_NACL | SALT_WATER | HCL | SULFURIC | NITRIC | LYE | METAL_SALT_SOL => 1.0,
         SUGAR_WATER => 0.05,
         _ => 0.0,
     }
@@ -225,9 +226,53 @@ pub fn step(w: &mut World, dh: f32) {
 }
 
 /// Liquid cell j split at a cathode's face (or an anode's).
+///
+/// At the cathode a metal less reactive than aluminium plates out of its
+/// salt (a cell's worth of it from the salt of many cells, so by chance),
+/// what the salt was of left as its acid (copper sulfate: sulfuric acid,
+/// the water giving up oxygen at the anode for it); otherwise hydrogen
+/// comes off, the cation left with hydroxide (salt water turns to lye,
+/// potassium chloride to potash lye). At the anode chloride gives off
+/// chlorine, anything else oxygen from the water.
 fn split(w: &mut World, j: usize, cathode: bool) {
     let n = w.mat[j];
     let t = w.t[j];
+    if let Some((p, amt)) = ions_at(w, j) {
+        if cathode {
+            match p.c {
+                Cat::M(km, _) if reactivity(km).series < 6.8 => {
+                    let have = amt * 1000.0 / salts::charge(p.c) as f32;
+                    let per_cell = METALS[km].rho / METAL_BOIL[km].2;
+                    if w.rng.chance((have / per_cell).min(1.0)) {
+                        w.set(j, metal_solid(km), t);
+                    } else {
+                        write(w, j, Pair::new(Cat::H, p.a), amt);
+                    }
+                }
+                Cat::H => bubble(w, j, HYDROGEN, t),
+                c => {
+                    if w.rng.chance(0.5) {
+                        bubble(w, j, HYDROGEN, t);
+                    } else if p.a != an::HYDROXIDE {
+                        write(w, j, Pair::new(c, an::HYDROXIDE), amt);
+                    } else {
+                        bubble(w, j, HYDROGEN, t);
+                    }
+                }
+            }
+        } else if p.a == an::CHLORIDE || p.a == an::AQUA {
+            if w.rng.chance(0.5) {
+                bubble(w, j, CHLORINE, t);
+            } else {
+                // (~1 eq/L of chloride a cell's worth of chlorine.)
+                write(w, j, p, amt - 1.0);
+            }
+        } else {
+            bubble(w, j, OXYGEN, t);
+        }
+        w.mark(j);
+        return;
+    }
     if cathode {
         match n {
             MOLTEN_NACL => {
@@ -237,54 +282,11 @@ fn split(w: &mut World, j: usize, cathode: bool) {
                 let al = METALS.iter().position(|m| m.symbol == "Al").unwrap_or(2);
                 w.set(j, metal_molten(al), t);
             }
-            SALT_WATER => {
-                // Hydrogen off, the salt round it turned to lye (NaOH, a
-                // mole for each of salt).
-                if w.rng.chance(0.5) {
-                    bubble(w, j, HYDROGEN, t);
-                } else {
-                    let a = amount(SALT_WATER, w.aux[j]);
-                    let lye = a * (2160.0 / 0.0584) / 19_000.0;
-                    w.set_aux(j, LYE, t, solution::with_amount(LYE, 0, lye.min(1.0)));
-                }
-            }
-            METAL_SALT_SOL if reactivity(metal_of(w.aux[j])).series < 6.8 => {
-                // Plated out: the metal (a cell's worth of it from the
-                // salt of many cells, so by chance); what the salt was of
-                // is left as its acid (copper sulfate: sulfuric acid, the
-                // water giving up oxygen at the anode for it).
-                let km = metal_of(w.aux[j]);
-                let anion = anion_of(w.aux[j]);
-                let have = solution::salt_mol(w.aux[j]);
-                let per_cell = METALS[km].rho / METAL_BOIL[km].2;
-                if w.rng.chance((have / per_cell).min(1.0)) {
-                    w.set(j, metal_solid(km), t);
-                } else {
-                    let acid = solution::acid_of(anion);
-                    let h = have * reactivity(km).valence;
-                    let ions = match acid {
-                        HCL => 12_000.0,
-                        SULFURIC => 36_000.0,
-                        NITRIC => 15_000.0,
-                        _ => 19_000.0,
-                    };
-                    w.set_aux(j, acid, t, solution::with_amount(acid, 0, h / ions));
-                }
-            }
             _ => bubble(w, j, HYDROGEN, t),
         }
     } else {
         match n {
-            MOLTEN_NACL | HCL => bubble(w, j, CHLORINE, t),
-            MELT => bubble(w, j, OXYGEN, t),
-            SALT_WATER => {
-                if w.rng.chance(0.5) {
-                    bubble(w, j, CHLORINE, t);
-                } else {
-                    let a = amount(SALT_WATER, w.aux[j]);
-                    solution::set_amount(w, j, a - 0.03);
-                }
-            }
+            MOLTEN_NACL => bubble(w, j, CHLORINE, t),
             _ => bubble(w, j, OXYGEN, t),
         }
     }
@@ -372,24 +374,13 @@ pub fn gas(w: &mut World, i: usize, dh: f32) {
             if METALS[k].symbol == "Na" {
                 w.set(j, NACL, t.min(1300.0));
             } else {
-                w.set_aux(j, METAL_SALT, t.min(1300.0), salt_code(k, solution::CHLORIDE));
+                w.set_aux(j, METAL_SALT, t.min(1300.0), salts::encode(Pair::metal(k, an::CHLORIDE)));
             }
             w.clear_cell(i);
         }
-        (HCL_GAS, WATER | HCL) => {
-            // Dissolves (a cell of it in a cell of water: ~2 % acid;
-            // hydrochloric acid takes it up to 37 %).
-            w.mark(i);
-            if !w.rng.chance((4.0 * dt).min(1.0)) {
-                return;
-            }
-            let add = gas_moles(w, i) * 5.0 / 12_000.0;
-            let a = if n == HCL { amount(HCL, w.aux[j]) } else { 0.0 };
-            if a + add > 1.0 {
-                return;
-            }
-            w.set_aux(j, HCL, tj + 2.0, solution::with_amount(HCL, 0, a + add));
-            w.clear_cell(i);
+        (HCL_GAS, _) if n != AMMONIA => {
+            // Dissolves in water as hydrochloric acid (up to 37 %).
+            crate::acid::absorb(w, i, j, dt);
         }
         (HCL_GAS, AMMONIA) => {
             // NH₃ + HCl → NH₄Cl, a white smoke (176 kJ a mole).

@@ -210,11 +210,9 @@ and liquid propane boils and burns on the right.
   acid gives its own salt: hydrochloric a chloride, sulfuric a sulfate,
   nitric a nitrate (lye: sodium aluminate or zincate). Acid and lye
   neutralise, hot, into the sodium salt (hydrochloric acid gives salt
-  water, sulfuric sodium sulfate). Lye drops a metal's hydroxide out of its
-  salt (copper's blue, iron's rust brown), leaving the sodium salt of the
-  same acid; an iron nail in copper sulfate comes out coppered, and the
-  solution is iron sulfate. Acid fizzes carbon dioxide off limestone;
-  strong sulfuric acid chars sugar and wood black, and gets hot diluted.
+  water, sulfuric sodium sulfate). Acid fizzes carbon dioxide off
+  limestone; strong sulfuric acid chars sugar and wood black, and gets hot
+  diluted. (See Metal salts below for how they all work.)
 - **Nitric acid** oxidises: it eats copper and silver too, giving off brown
   nitrogen dioxide. Strong, it leaves iron and aluminium alone (they
   passivate); dilute, it eats them. Mixed with hydrochloric acid it turns
@@ -265,21 +263,36 @@ and liquid propane boils and burns on the right.
   left; cool a hot strong one and crystals come out of it. (Solar salt, the
   heat-storage nitrate, is now called that; plain "Salt" is table salt.)
 - **Metal salts**: one Metal salt button (and Metal salt solution), with a
-  metal and an acid to pick: copper sulfate, silver nitrate, cobalt
-  chloride, saltpetre and about 50 more real salts.
-  - Each dissolves as far as it really does (handbook values). Saltpetre
-    takes nearly eight times as much boiling as cold; lithium sulfate and
-    gypsum take less hot; silver chloride and lead sulfate hardly dissolve
-    at all.
-  - Mix two solutions whose swap makes an insoluble salt and it drops out:
-    silver nitrate and salt water give white silver chloride, leaving
-    sodium nitrate; lead nitrate and sulfuric acid give lead sulfate,
-    leaving nitric acid.
+  metal and an acid part to pick: copper sulfate, silver nitrate, iron(III)
+  chloride, sodium carbonate, potassium nitrite, ammonium chloride and
+  over a hundred more real salts, from one material slot.
+  - Every solution is two parts, a cation (H⁺, NH₄⁺ or a metal, iron,
+    chromium and tin in either of their two states) and an anion (sulfate,
+    chloride, nitrate, hydroxide, carbonate, nitrite, sulfite, aluminate,
+    zincate). Acids are the H⁺ ones; lye is sodium with hydroxide. A cell
+    remembers its pair and how much of it there is (equivalents per litre).
+  - Two solutions meet and swap partners when one of the new pairs can't
+    stay in solution. Water forms (neutralising, hot); a gas comes off
+    (carbonic acid gives carbon dioxide, sulfurous sulfur dioxide, ammonium
+    and a base ammonia); or a salt is past what water holds and drops out
+    (silver chloride, lead sulfate, chalky calcium carbonate). Whatever
+    doesn't drop out stays in the water, so nothing is made or lost: lye
+    and copper sulfate give blue copper hydroxide, leaving sodium sulfate.
+  - Each salt dissolves as far as it really does, cold and hot (handbook
+    values). Saltpetre takes nearly eight times as much boiling as cold;
+    lithium sulfate and slaked lime take less hot; silver chloride and
+    lead sulfate hardly dissolve at all.
+  - Iron eaten by hydrochloric acid goes in as pale green iron(II), and
+    air turns it to brown iron(III). Iron(III) chloride etches copper. An
+    iron nail in copper sulfate comes out coppered, charge for charge.
   - Heated, blue copper sulfate loses its water and goes white, pink cobalt
-    chloride goes blue, and green nickel chloride goes yellow. Hotter, most
-    nitrates break down into the oxide and brown fumes (copper nitrate at
-    170 °C, lead nitrate at 470 °C); silver nitrate leaves silver, gold
-    chloride leaves gold and chlorine, and sulfates break down far hotter.
+    chloride goes blue. Hotter, salts break down as they really do, giving
+    off real amounts of gas: copper nitrate at 170 °C to the black oxide
+    and brown fumes, saltpetre to potassium nitrite and oxygen, ammonium
+    nitrate (bang) to gas, carbonates to the oxide and carbon dioxide,
+    copper hydroxide to the oxide at 80 °C, silver salts to silver.
+  - Chalk and copper ores in acid, and oxides, become the metal's salt;
+    aluminium and zinc hydroxides dissolve in lye (aluminate, zincate).
   - Potassium or sodium nitrate crystals work as saltpetre in gunpowder.
 - Crude oil boils off as gasoline, kerosene and diesel and leaves tar.
   Heavy oil cracks into lighter oil, coke and gas (propane, methane,
