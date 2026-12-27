@@ -131,3 +131,45 @@ fn hydrogen_chloride_dissolves_and_smokes_with_ammonia() {
     run(&mut w, 60 * 3);
     assert!(w.count(NH4CL) > 20, "smoke: {}", w.count(NH4CL));
 }
+
+/// Cells on layer `k` (1..): the layer's arrays swapped into the world's
+/// place while they're set.
+fn on_layer(w: &mut World, k: u8, f: impl FnOnce(&mut World)) {
+    w.swap_slice(k);
+    f(w);
+    w.swap_slice(k);
+}
+
+#[test]
+fn a_wire_on_another_layer_carries_the_cathode_into_the_tank() {
+    let mut w = world(90, 70);
+    tank(&mut w, 10, 20, 50, 60);
+    pour(&mut w, 10, 30, 50, 60, SALT_WATER, solution::painted(SALT_WATER, 1.0), 293.0);
+    fill(&mut w, 15, 25, 17, 58, ANODE, 293.0);
+    // The cathode out on its own, dry, well away from the tank.
+    fill(&mut w, 75, 40, 78, 50, CATHODE, 293.0);
+    run(&mut w, 60 * 3);
+    assert_eq!(w.count(CHLORINE), 0, "no circuit yet");
+    // A copper wire on layer 1, from the cathode to the far side of the
+    // tank, under the brine (face to face with it).
+    let cu = metal_solid(1);
+    on_layer(&mut w, 1, |w| {
+        fill(w, 40, 45, 78, 46, cu, 293.0);
+    });
+    run(&mut w, 60 * 10);
+    assert!(w.count(CHLORINE) > 3, "chlorine at the anode: {}", w.count(CHLORINE));
+    assert!(w.count(HYDROGEN) > 3, "hydrogen where the wire meets the brine: {}", w.count(HYDROGEN));
+    assert!(w.circuit.charged > 30, "the wire charged: {}", w.circuit.charged);
+}
+
+#[test]
+fn a_wire_touching_both_poles_is_a_short() {
+    let mut w = cell(SALT_WATER, solution::painted(SALT_WATER, 1.0));
+    let cu = metal_solid(1);
+    // Copper across the top, touching both electrodes, above the brine.
+    on_layer(&mut w, 1, |w| {
+        fill(w, 15, 25, 45, 26, cu, 293.0);
+    });
+    run(&mut w, 60 * 8);
+    assert_eq!(w.count(CHLORINE), 0, "shorted: nothing");
+}

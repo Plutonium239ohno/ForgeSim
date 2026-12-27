@@ -1,7 +1,14 @@
 //! Electrolysis and gas reactions.
 //!
-//! An anode and a cathode in the same liquid (within 1.5 m of each other),
-//! on (a switch linked to them, or nothing linked), split it:
+//! Electricity: an anode (+) and a cathode (−) are the two ends of a
+//! supply (on while a switch linked to them is, or always with no link).
+//! Whatever conducts and touches one carries its charge: metals, alloys,
+//! carbon (coke, charcoal), cell to cell, and across layers where cells sit
+//! at the same place (as heat does). So a copper wire on another layer,
+//! touching the anode at one end and dipping into a tank at the other,
+//! makes that end an anode too. A conductor touching both is a short, and
+//! does nothing. Where an anode's conductor and a cathode's dip into the
+//! same body of electrolyte (liquid that conducts), it splits:
 //!
 //! - water (slowly: pure water hardly conducts), lye, sulfuric acid, a
 //!   metal's salt: hydrogen at the cathode, oxygen at the anode (half as
@@ -9,7 +16,7 @@
 //! - salt water: hydrogen at the cathode, the brine round it turning to
 //!   lye; chlorine at the anode (hydrochloric acid: chlorine too);
 //! - a salt of a metal below aluminium (copper, nickel, zinc, iron...):
-//!   the metal plates onto the cathode, the solution fading;
+//!   the metal plates onto the cathode (and, conducting, plates on);
 //! - molten salt: sodium at the cathode, chlorine at the anode.
 //!
 //! Gases: hydrogen and chlorine, lit (a flame, a spark, heat), flash to
@@ -26,69 +33,197 @@ use crate::world::World;
 
 const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
-/// How far apart an anode and a cathode can be and still work (cells:
-/// 1.5 m).
-const REACH: i64 = 300;
-
-thread_local! {
-    /// The working electrodes this frame (of which world, which frame):
-    /// (x, y, is a cathode).
-    static ON: std::cell::RefCell<(usize, u64, Vec<(i32, i32, bool)>)> = const { std::cell::RefCell::new((0, u64::MAX, Vec::new())) };
-}
-
-/// Is there a working electrode of the other kind within reach of (x, y)?
-fn partner(w: &World, x: usize, y: usize, cathode: bool) -> bool {
-    ON.with(|on| {
-        let mut on = on.borrow_mut();
-        let key = (w.mat.as_ptr() as usize, w.frame as u64);
-        if (on.0, on.1) != key {
-            on.2.clear();
-            for (j, &m) in w.mat.iter().enumerate() {
-                if (m == ANODE || m == CATHODE) && w.aux[j] & OFF == 0 {
-                    on.2.push(((j % w.w) as i32, (j / w.w) as i32, m == CATHODE));
-                }
-            }
-            on.0 = key.0;
-            on.1 = key.1;
-        }
-        let (x, y) = (x as i64, y as i64);
-        on.2.iter().any(|&(ex, ey, c)| c != cathode && (ex as i64 - x).pow(2) + (ey as i64 - y).pow(2) <= REACH * REACH)
-    })
-}
-
-/// Splittings a second at an electrode's face in a good conductor.
+/// Splittings a second at a conductor's face in a good electrolyte.
 const RATE: f32 = 1.5;
 
-/// Electrode cell i, this step.
-pub fn electrode(w: &mut World, i: usize, dh: f32) {
-    if w.aux[i] & OFF != 0 {
-        return;
+/// How often the circuit is traced again (frames).
+const RETRACE: u32 = 15;
+
+/// The circuit as last traced: the faces where a charged conductor meets
+/// electrolyte joined to the other pole.
+#[derive(Default, Clone)]
+pub struct Circuit {
+    contacts: Vec<Contact>,
+    /// How many conductor cells carry a charge.
+    pub charged: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Contact {
+    /// The electrolyte cell's layer and cell.
+    layer: u8,
+    liq: u32,
+    cathode: bool,
+}
+
+/// Does m carry current (metals solid or molten, alloys, carbon, the
+/// electrodes)? (A loose powder doesn't: its grains barely touch.)
+pub fn conducts(m: Mat) -> bool {
+    matches!(m, ANODE | CATHODE | ALLOY | MOLTEN_ALLOY | COKE | CHARCOAL) || {
+        let x = mat::get(m);
+        x.metal.is_some() && x.kind != Kind::Gas
     }
-    let dt = dh / w.settings.heat_speed.max(1.0) * 4.0;
-    let (x, y) = (i % w.w, i / w.w);
-    let (dx, dy) = N4[w.rng.below(4)];
-    let Some(j) = w.nb(x, y, dx, dy) else { return };
-    let n = w.mat[j];
-    if mat::get(n).kind != Kind::Liquid || w.body[j] != 0 {
-        return;
-    }
-    w.mark(i);
-    let cathode = w.mat[i] == CATHODE;
-    // How well it conducts, and so how fast.
-    let k = match n {
+}
+
+/// How well liquid m conducts (and so how fast it splits): 0 if not.
+fn electrolyte(m: Mat) -> f32 {
+    match m {
         WATER => 0.03,
         MOLTEN_NACL | SALT_WATER | HCL | SULFURIC | LYE | METAL_SALT_SOL => 1.0,
         SUGAR_WATER => 0.05,
         _ => 0.0,
-    };
-    // (An anode makes half as much oxygen as the cathode hydrogen.)
-    let half = if !cathode && !matches!(n, SALT_WATER | HCL | MOLTEN_NACL) { 0.5 } else { 1.0 };
-    if k == 0.0 || !w.rng.chance((RATE * k * half * dt).min(1.0)) {
+    }
+}
+
+/// Trace the circuit again (every few frames; the world's own cells in
+/// place, not a layer's).
+pub fn trace(w: &mut World, live: &[u8]) {
+    if w.frame % RETRACE != 1 {
         return;
     }
-    if !partner(w, x, y, cathode) {
+    debug_assert_eq!(w.slice, 0);
+    let n = w.w * w.h;
+    let layers: Vec<u8> = std::iter::once(0).chain(live.iter().copied()).collect();
+    let mats: Vec<&[Mat]> = layers.iter().map(|&l| if l == 0 { &w.mat[..] } else { &w.layers[l as usize - 1].mat[..] }).collect();
+    let auxs: Vec<&[u16]> = layers.iter().map(|&l| if l == 0 { &w.aux[..] } else { &w.layers[l as usize - 1].aux[..] }).collect();
+    // The supply's ends that are on.
+    let mut seeds = Vec::new();
+    for (li, m) in mats.iter().enumerate() {
+        for i in 0..n {
+            if (m[i] == ANODE || m[i] == CATHODE) && auxs[li][i] & OFF == 0 {
+                seeds.push((li, i));
+            }
+        }
+    }
+    let mut contacts = Vec::new();
+    let mut charged = 0;
+    if !seeds.is_empty() {
+        let (width, h) = (w.w, w.h);
+        let nbs = |li: usize, i: usize, out: &mut Vec<(usize, usize)>| {
+            out.clear();
+            let (x, y) = (i % width, i / width);
+            if x > 0 { out.push((li, i - 1)); }
+            if x + 1 < width { out.push((li, i + 1)); }
+            if y > 0 { out.push((li, i - width)); }
+            if y + 1 < h { out.push((li, i + width)); }
+            // (The same place on the other layers: face to face.)
+            for lj in 0..layers.len() {
+                if lj != li { out.push((lj, i)); }
+            }
+        };
+        // Charge on each conductor cell: 1 anode, 2 cathode, 3 a short;
+        // 4 while being traced.
+        let mut pol = vec![vec![0u8; n]; layers.len()];
+        let mut nb = Vec::new();
+        let mut cells = Vec::new();
+        let mut stack = Vec::new();
+        for &(li, i) in &seeds {
+            if pol[li][i] != 0 {
+                continue;
+            }
+            cells.clear();
+            let mut bits = 0u8;
+            pol[li][i] = 4;
+            stack.push((li, i));
+            while let Some((l, c)) = stack.pop() {
+                cells.push((l, c));
+                let m = mats[l][c];
+                if (m == ANODE || m == CATHODE) && auxs[l][c] & OFF == 0 {
+                    bits |= if m == ANODE { 1 } else { 2 };
+                }
+                nbs(l, c, &mut nb);
+                for &(l2, c2) in &nb {
+                    if pol[l2][c2] == 0 && conducts(mats[l2][c2]) {
+                        pol[l2][c2] = 4;
+                        stack.push((l2, c2));
+                    }
+                }
+            }
+            for &(l, c) in &cells {
+                pol[l][c] = bits;
+            }
+            if bits != 3 {
+                charged += cells.len();
+            }
+        }
+        // Faces where a charged conductor meets electrolyte.
+        let mut faces = Vec::new();
+        for li in 0..layers.len() {
+            for i in 0..n {
+                let p = pol[li][i];
+                if p != 1 && p != 2 {
+                    continue;
+                }
+                nbs(li, i, &mut nb);
+                for &(l2, c2) in &nb {
+                    let m2 = mats[l2][c2];
+                    if electrolyte(m2) > 0.0 {
+                        faces.push((l2, c2, p == 2));
+                    }
+                }
+            }
+        }
+        // The bodies of electrolyte those faces dip into (each liquid on
+        // its own layer): one joined to both poles conducts.
+        let mut body = vec![vec![0u32; n]; layers.len()];
+        let mut poles: Vec<u8> = vec![0];
+        for &(l, c, cathode) in &faces {
+            if body[l][c] == 0 {
+                let id = poles.len() as u32;
+                poles.push(0);
+                body[l][c] = id;
+                stack.push((l, c));
+                while let Some((l1, c1)) = stack.pop() {
+                    nbs(l1, c1, &mut nb);
+                    for &(l2, c2) in nb.iter().filter(|(l2, _)| *l2 == l1) {
+                        if body[l2][c2] == 0 && electrolyte(mats[l2][c2]) > 0.0 {
+                            body[l2][c2] = id;
+                            stack.push((l2, c2));
+                        }
+                    }
+                }
+            }
+            poles[body[l][c] as usize] |= if cathode { 2 } else { 1 };
+        }
+        for &(l, c, cathode) in &faces {
+            if poles[body[l][c] as usize] == 3 {
+                contacts.push(Contact { layer: layers[l], liq: c as u32, cathode });
+            }
+        }
+    }
+    w.circuit.contacts = contacts;
+    w.circuit.charged = charged;
+}
+
+/// Electrolysis this step, where the circuit's faces are on this layer
+/// (`w.slice`).
+pub fn step(w: &mut World, dh: f32) {
+    if w.circuit.contacts.is_empty() {
         return;
     }
+    let dt = dh / w.settings.heat_speed.max(1.0);
+    for k in 0..w.circuit.contacts.len() {
+        let c = w.circuit.contacts[k];
+        if c.layer != w.slice {
+            continue;
+        }
+        let j = c.liq as usize;
+        let n = w.mat[j];
+        let e = electrolyte(n);
+        if e == 0.0 || w.body[j] != 0 {
+            continue;
+        }
+        // (An anode makes half as much oxygen as the cathode hydrogen.)
+        let half = if !c.cathode && !matches!(n, SALT_WATER | HCL | MOLTEN_NACL) { 0.5 } else { 1.0 };
+        if w.rng.chance((RATE * e * half * dt).min(1.0)) {
+            split(w, j, c.cathode);
+        }
+    }
+}
+
+/// Liquid cell j split at a cathode's face (or an anode's).
+fn split(w: &mut World, j: usize, cathode: bool) {
+    let n = w.mat[j];
     let t = w.t[j];
     if cathode {
         match n {
@@ -134,6 +269,7 @@ pub fn electrode(w: &mut World, i: usize, dh: f32) {
             _ => bubble(w, j, OXYGEN, t),
         }
     }
+    w.mark(j);
 }
 
 /// Liquid cell j gives off gas g: a bubble where it was. (Its cell's

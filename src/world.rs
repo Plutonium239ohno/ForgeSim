@@ -365,6 +365,8 @@ pub struct World {
     /// Cells on their way to another layer (through a port or a pump line
     /// that crosses over), set down there after the devices' turn.
     pub(crate) transfers: Vec<Transfer>,
+    /// Electricity: the circuit as last traced (see `electro`).
+    pub circuit: crate::electro::Circuit,
     /// Gas pressure (atm) and amount of gas (cells' worth at ambient
     /// temperature and one atmosphere: −1 in a cell with no gas) in each
     /// cell. The gas travels with the cell's contents; sealed spaces next
@@ -862,6 +864,7 @@ impl World {
             layers: (1..LAYERS).map(|_| Layer::new(w, h, settings.ambient)).collect(),
             slice: 0,
             transfers: Vec::new(),
+            circuit: Default::default(),
             edit: 0,
             pr: vec![1.0; n],
             gd: vec![1.0; n],
@@ -1820,6 +1823,7 @@ impl World {
         // The air's work sent off to the GPU; heat, fire, chemistry and
         // phases meanwhile (on the gas as it was gathered: what they change
         // of it is kept by the hand-back), then the air handed back.
+        crate::electro::trace(self, &live);
         let air = crate::air::begin(self, dt);
         let thermal = |w: &mut World| {
             crate::heat::conduct(w, dh);
@@ -1828,6 +1832,7 @@ impl World {
             }
             crate::fire::step(w, dh);
             crate::chem::step(w, dh);
+            crate::electro::step(w, dh);
             crate::heat::phases(w);
         };
         thermal(self);

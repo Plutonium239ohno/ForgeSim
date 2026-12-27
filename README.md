@@ -211,8 +211,13 @@ and liquid propane boils and burns on the right.
   its salt (copper's blue, iron's rust brown), and an iron nail in copper
   sulfate comes out coppered. Acid fizzes carbon dioxide off limestone;
   strong sulfuric acid chars sugar and wood black, and gets hot diluted.
-- **Electrolysis**: an anode and a cathode (Devices) in the same liquid
-  split it (link a switch to turn them on and off): water gives hydrogen
+- **Electrolysis**: an anode and a cathode (Devices) are the two ends of a
+  supply (link a switch to turn them on and off). Anything that conducts
+  and touches one carries its charge: metals, alloys, coke and charcoal,
+  cell to cell and across layers where cells sit at the same place. So a
+  copper wire on another layer can carry the cathode into a tank far away;
+  a conductor touching both ends is a short and does nothing. Where the two
+  dip into the same body of liquid that conducts, it splits: water gives hydrogen
   and oxygen; salt water gives chlorine and hydrogen and turns to lye round
   the cathode; a metal's salt plates its metal onto the cathode (copper out
   of copper sulfate); molten salt gives sodium and chlorine.
