@@ -58,9 +58,61 @@ pub struct Coarse {
     pub sum0: Vec<[f32; 4]>,
     /// Per world cell of vapour taken, its temperature as gathered.
     pub vt0: Vec<f32>,
+    /// The air's other gases' shares (see `gases`), and their amounts as
+    /// gathered (summed, as `sum0`); the gas's own temperature over the
+    /// ambient (`tg` is what its buoyancy goes by: that over how heavy the
+    /// gas is for the atmosphere's).
+    /// (Packed: the shares of the gases there are, `sp_k`, in turn.)
+    pub sp: Vec<f32>,
+    pub sp0: Vec<f32>,
+    /// World tiles whose air holds other gases than the atmosphere's, or
+    /// is beside one that does (see `sp_tiles`): elsewhere they're the
+    /// atmosphere's, and the work on them is skipped.
+    pub spm: Vec<bool>,
+    /// The gases there are anywhere (others than the atmosphere's, or
+    /// more or less of its own): the only ones worked on.
+    pub sp_k: Vec<usize>,
+    /// Gases found nowhere but at the atmosphere's share as gathered:
+    /// their columns to let go.
+    pub drop: Vec<usize>,
+    pub tm: Vec<f32>,
 }
 
 impl Coarse {
+    /// Gases there are now `ks` (some put in since they were gathered:
+    /// those were the atmosphere's share everywhere then): the packed
+    /// shares and amounts laid out for them.
+    pub fn respecies(&mut self, ks: &[usize], amb: &crate::gases::Mix) {
+        if ks == &self.sp_k[..] {
+            return;
+        }
+        let (k0, k1) = (self.sp_k.len(), ks.len());
+        let n = self.w * self.h;
+        let from: Vec<Option<usize>> = ks.iter().map(|k| self.sp_k.iter().position(|q| q == k)).collect();
+        let (mut sp, mut sp0) = (vec![0.0f32; n * k1], vec![0.0f32; n * k1]);
+        sp.par_chunks_mut(k1.max(1)).zip(sp0.par_chunks_mut(k1.max(1))).enumerate().for_each(|(ci, (a, b))| {
+            if k1 == 0 {
+                return;
+            }
+            let gs = self.sum0[ci][0];
+            for (q, f) in from.iter().enumerate() {
+                match f {
+                    Some(q0) => {
+                        a[q] = self.sp[ci * k0 + q0];
+                        b[q] = self.sp0[ci * k0 + q0];
+                    }
+                    None => {
+                        a[q] = amb[ks[q]];
+                        b[q] = amb[ks[q]] * gs;
+                    }
+                }
+            }
+        });
+        self.sp = sp;
+        self.sp0 = sp0;
+        self.sp_k = ks.to_vec();
+    }
+
     pub fn fit(&mut self, fw: usize, fh: usize) {
         let (w, h) = (fw.div_ceil(2), fh.div_ceil(2));
         self.w = w;
@@ -78,6 +130,7 @@ impl Coarse {
         self.grav.resize(n, [0.0; 2]);
         self.fan.resize(n, [0.0; 2]);
         self.sum0.resize(n, [0.0; 4]);
+        self.tm.resize(n, 1.0);
         self.ax.resize((w + 1) * h, 0.0);
         self.ay.resize(w * (h + 1), 0.0);
     }
@@ -231,6 +284,141 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
             }
         });
     }
+    // The air's other gases: each coarse cell's shares and amounts; and
+    // how heavy its gas is, for its buoyancy.
+    {
+        use crate::gases::{Mix, NS};
+        let (ao2, amix) = crate::gases::ambient(w);
+        // (Only the gases there are: packed, kn a cell.)
+        let ks = w.sp.present();
+        let kn = ks.len();
+        let cols: Vec<&[f32]> = ks.iter().map(|&k| w.sp.col(k).unwrap_or(&[])).collect();
+        let amb_w = crate::gases::mean_weight(ao2, &amix);
+        let n = c.w * c.h;
+        c.sp.clear();
+        c.sp0.clear();
+        c.sp.resize(n * kn, 0.0);
+        c.sp0.resize(n * kn, 0.0);
+        let Coarse { map, sp, sp0, tm, tg, o2, sum0, .. } = c;
+        let map = &*map;
+        let o2 = &*o2;
+        let sum0 = &*sum0;
+        let st = kn.max(1);
+        let there = sp
+            .par_chunks_mut(cw * st)
+            .zip(sp0.par_chunks_mut(cw * st))
+            .zip(tm.par_chunks_mut(cw))
+            .zip(tg.par_chunks_mut(cw))
+            .enumerate()
+            .map(|(cy, (((sr, s0r), tmr), tgr))| {
+                let mut there = [false; NS];
+                // (Cells left out: the atmosphere's.)
+                if kn > 0 {
+                    for cx in 0..cw {
+                        for q in 0..kn {
+                            sr[cx * kn + q] = amix[ks[q]];
+                            s0r[cx * kn + q] = amix[ks[q]] * sum0[cy * cw + cx][0];
+                        }
+                    }
+                }
+                for &(x0, x1) in cspans_of(live, cy) {
+                    for cx in x0..x1 {
+                        let ci = cy * cw + cx;
+                        if kn == 0 {
+                            tmr[cx] = tgr[cx];
+                            tgr[cx] /= crate::gases::heaviness(o2[ci], &amix, amb_w).max(0.05);
+                            continue;
+                        }
+                        let mut gs = 0.0f32;
+                        let mut xs = [0.0f32; NS];
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let (x, y) = (2 * cx + dx, 2 * cy + dy);
+                            if x >= fw || y >= fh {
+                                continue;
+                            }
+                            let i = y * fw + x;
+                            if map[i] != ci as u32 {
+                                continue;
+                            }
+                            let gi = w.gd[i].max(0.0);
+                            gs += gi;
+                            for q in 0..kn {
+                                xs[q] += gi * cols[q][i];
+                            }
+                        }
+                        let mut full: Mix = amix;
+                        for q in 0..kn {
+                            s0r[cx * kn + q] = xs[q];
+                            let f = if gs > 1e-9 { xs[q] / gs } else { amix[ks[q]] };
+                            sr[cx * kn + q] = f;
+                            full[ks[q]] = f;
+                            there[q] |= (f - amix[ks[q]]).abs() > 1e-7;
+                        }
+                        tmr[cx] = tgr[cx];
+                        tgr[cx] /= crate::gases::heaviness(o2[ci], &full, amb_w).max(0.05);
+                    }
+                }
+                there
+            })
+            .reduce(|| [false; NS], |mut a, b| {
+                for k in 0..NS {
+                    a[k] |= b[k];
+                }
+                a
+            });
+        // Gases no longer anywhere (but at the atmosphere's share): their
+        // columns let go (see `drop`), the rest kept.
+        let keep: Vec<usize> = (0..kn).filter(|&q| there[q]).collect();
+        c.drop = (0..kn).filter(|&q| !there[q]).map(|q| ks[q]).collect();
+        c.sp_k = ks.clone();
+        if keep.len() != kn {
+            let kept: Vec<usize> = keep.iter().map(|&q| ks[q]).collect();
+            c.respecies(&kept, &amix);
+        }
+        // And where they are.
+        let kn = c.sp_k.len();
+        let tile = crate::world::TILE;
+        let (tw, th) = (fw.div_ceil(tile), fh.div_ceil(tile));
+        let mut has = vec![false; tw * th];
+        if kn > 0 {
+            let rows: Vec<Vec<usize>> = (0..c.h)
+                .into_par_iter()
+                .map(|cy| {
+                    let mut v = Vec::new();
+                    for cx in 0..cw {
+                        let ci = cy * cw + cx;
+                        if (0..kn).any(|q| (c.sp[ci * kn + q] - amix[c.sp_k[q]]).abs() > 1e-7) {
+                            let t = (2 * cy / tile) * tw + 2 * cx / tile;
+                            if v.last() != Some(&t) {
+                                v.push(t);
+                            }
+                        }
+                    }
+                    v
+                })
+                .collect();
+            for r in rows {
+                for t in r {
+                    has[t] = true;
+                }
+            }
+        }
+        // (Dew waiting to evaporate: a gas to be.)
+        let dew: Vec<usize> = (0..tw * th)
+            .into_par_iter()
+            .filter(|&t| {
+                let (tx, ty) = (t % tw, t / tw);
+                (ty * tile..((ty + 1) * tile).min(fh)).any(|y| (tx * tile..((tx + 1) * tile).min(fw)).any(|x| {
+                    let i = y * fw + x;
+                    w.mat[i] == crate::mat::EMPTY && w.aux[i] != 0 && w.fuel[i] > 0.0
+                }))
+            })
+            .collect();
+        for t in dew {
+            has[t] = true;
+        }
+        c.spm = dilate(&has, tw, th, w.settings.edges == crate::world::Edges::Wrap);
+    }
     // The faces' open shares: of the (up to two) world-cell faces each
     // spans, those with a taken cell either side (or one, at an open edge).
     let map = &c.map;
@@ -303,7 +491,15 @@ pub(super) struct Out {
     pub o2: Vec<f32>,
     pub cu: Vec<f32>,
     pub cv: Vec<f32>,
+    /// The air's other gases' shares (the world's, as they were, written
+    /// over as handed back).
+    pub sp: crate::gases::Shares,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct PM(pub(super) *mut f32);
+unsafe impl Send for PM {}
+unsafe impl Sync for PM {}
 
 #[derive(Clone, Copy)]
 struct P(*mut f32);
@@ -345,7 +541,13 @@ pub(super) struct Back {
 /// it sits. (Over the air grid's spans `live`; world cells closed are
 /// still, those not in an air cell left as they are.)
 #[allow(clippy::too_many_arguments)]
-pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[[f32; 4]], fu: &[f32], fv: &[f32], o: &mut Out, k: &Back) {
+pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[[f32; 4]], sp_tot: &[f32], fu: &[f32], fv: &[f32], o: &mut Out, k: &Back) {
+    use crate::gases::NS;
+    // (The gases there are, packed: kn of them, their columns.)
+    let nk = c.sp_k.len();
+    let pcols: Vec<PM> = c.sp_k.iter().map(|&z| PM(o.sp.col_mut(z).as_mut_ptr())).collect();
+    let amb_rest: f32 = (0..NS).filter(|z| !c.sp_k.contains(z)).map(|z| o.sp.amb()[z]).sum();
+    let pcols = &pcols[..];
     let (fw, fh, cw) = (w.w, w.h, c.w);
     let ps = [P(o.gd.as_mut_ptr()), P(o.gt.as_mut_ptr()), P(o.t.as_mut_ptr()), P(o.pr.as_mut_ptr()), P(o.soot.as_mut_ptr()), P(o.u.as_mut_ptr()), P(o.v.as_mut_ptr()), P(o.power.as_mut_ptr()), P(o.o2.as_mut_ptr()), P(o.cu.as_mut_ptr()), P(o.cv.as_mut_ptr())];
     let amb = k.amb;
@@ -375,10 +577,17 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                     }
                 }
                 let kn = c.n[ci] as usize;
+                let sp_live = !c.sp_k.is_empty() && sp_on(&c.spm, fw, cx, cy);
                 // The plan: mixed temperatures, the scale, the shifts.
                 let mut tm = [0.0f32; 4];
                 let (mut mix, mut inv, mut scale, mut gn) = (0.0f32, 0.0f32, 1.0f32, 0.0f32);
                 let (mut o_shift, mut s_shift) = (0.0f32, 0.0f32);
+                // (The air's other gases: each world cell's share scaled
+                // so the coarse cell keeps its amount — none pushed below
+                // nothing, as a shift could — or, if it had none, the
+                // shift.)
+                let mut x_scale = [1.0f32; NS];
+                let mut x_shift = [0.0f32; NS];
                 if kn > 0 {
                     // SAFETY (all reads here): cells of this air cell,
                     // which this thread alone touches.
@@ -390,6 +599,7 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                     // (Vapour's gas at its temperature as gathered: what
                     // its matter gained or lost meanwhile stays there.)
                     let (mut gs, mut hs, mut os, mut ss) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    let mut xs = [0.0f32; NS];
                     let (mut p_lo, mut p_hi) = (f32::MAX, 0.0f32);
                     for &(i, mine) in &cells {
                         if !mine {
@@ -402,6 +612,11 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                         hs += gi * t / amb;
                         os += gi * w.o2[i];
                         ss += gi * unsafe { soot.get(i) };
+                        if sp_live {
+                            for q in 0..nk {
+                                xs[q] += gi * unsafe { *pcols[q].0.add(i) };
+                            }
+                        }
                         let p = gi * t_now(i);
                         p_lo = p_lo.min(p);
                         p_hi = p_hi.max(p);
@@ -419,7 +634,7 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                         // flame left at 2000 K came to 4000.)
                         mix = mix.max(1.0 - p_lo / p_hi);
                     }
-                    let t_mean = c.tg[ci] * amb;
+                    let t_mean = c.tm[ci] * amb;
                     let mut cnt = 0.0f32;
                     for q in 0..4 {
                         let (i, mine) = cells[q];
@@ -474,6 +689,7 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                         scale = hn * amb * inv / (gn * cnt.max(1.0));
                     }
                     let (mut om, mut sm) = (0.0f32, 0.0f32);
+                    let mut xm = [0.0f32; NS];
                     for q in 0..4 {
                         let (i, mine) = cells[q];
                         if !mine {
@@ -483,9 +699,27 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                         let (o0, s0) = unsafe { (w.o2[i], soot.get(i)) };
                         om += gi * (o0 + mix * (c.o2[ci] - o0));
                         sm += gi * (s0 + mix * (c.soot[ci] - s0));
+                        if sp_live {
+                            for z in 0..nk {
+                                let xi = unsafe { *pcols[z].0.add(i) };
+                                xm[z] += gi * (xi + mix * (c.sp[ci * nk + z] - xi));
+                            }
+                        }
                     }
                     o_shift = (o_tot - om) / gn;
                     s_shift = (s_tot - sm) / gn;
+                    let _ = xs;
+                    for z in 0..nk {
+                        if !sp_live {
+                            break;
+                        }
+                        let tot = sp_tot[ci * nk + z];
+                        if xm[z] > 1e-9 {
+                            x_scale[z] = tot / xm[z];
+                        } else {
+                            x_shift[z] = tot / gn;
+                        }
+                    }
                 }
                 for q in 0..4 {
                     let (i, mine) = cells[q];
@@ -522,6 +756,21 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                             let (o0, s0) = (w.o2[i], soot.get(i));
                             o2.put(i, (o0 + mix * (c.o2[ci] - o0) + o_shift).clamp(0.0, 1.0));
                             soot.put(i, (s0 + mix * (c.soot[ci] - s0) + s_shift).clamp(0.0, 1.0) * k.decay);
+                            if sp_live {
+                                let mut xi = [0.0f32; NS];
+                                let mut sum = 0.0;
+                                for z in 0..nk {
+                                    let x0 = *pcols[z].0.add(i);
+                                    xi[z] = ((x0 + mix * (c.sp[ci * nk + z] - x0)) * x_scale[z] + x_shift[z]).clamp(0.0, 1.0);
+                                    sum += xi[z];
+                                }
+                                // (No more than all of it, with the gases
+                                // that aren't anywhere but as ever.)
+                                let k1 = if sum + amb_rest > 1.0 && sum > 0.0 { ((1.0 - amb_rest).max(0.0) / sum).min(1.0) } else { 1.0 };
+                                for z in 0..nk {
+                                    *pcols[z].0.add(i) = xi[z] * k1;
+                                }
+                            }
                             let fx = if q & 1 == 0 { 0.25 } else { 0.75 };
                             let fy = if q >> 1 == 0 { 0.25 } else { 0.75 };
                             let uc = (2.0 * (fu[xf(cw, cx, cy)] * (1.0 - fx) + fu[xf(cw, cx + 1, cy)] * fx)).clamp(-k.vmax, k.vmax);
@@ -542,4 +791,227 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
             }
         }
     });
+}
+
+
+/// Rounds of passing on what an air cell owes (see `species_totals`).
+const DEBT_ROUNDS: usize = 4;
+
+/// Each air cell's amount of each of the air's other gases to hand back:
+/// what the air left it (`spn`, shares of its gas `out`) and what its world
+/// cells gained or lost meanwhile (burning, condensing, reactions: their
+/// gases now, `sp`, against those gathered). Where they lost more than the
+/// air left (it had carried some of what was used up on to the next air
+/// cell: a flame front burning through a mixture as it blows along), the
+/// rest is taken from the air cells its gas went to, by how much went:
+/// nothing burnt twice. (Over the air grid's spans `live`.)
+#[allow(clippy::too_many_arguments)]
+pub(super) fn species_totals(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[[f32; 4]], spn: &[f32], mf: &[[f32; 4]], sp: &crate::gases::Shares, gd: &[f32]) -> Vec<f32> {
+    // (Packed: the gases there are, nk of them.)
+    let nk = c.sp_k.len();
+    let (fw, fh, cw) = (w.w, w.h, c.w);
+    let lite = crate::mat::lite();
+    let mut tot = vec![0.0f32; c.w * c.h * nk];
+    if nk == 0 {
+        return tot;
+    }
+    let cols: Vec<&[f32]> = c.sp_k.iter().map(|&k| sp.col(k).unwrap_or(&[])).collect();
+    let mine = |ci: usize, i: usize| {
+        let l = lite[w.mat[i] as usize];
+        c.map[i] == ci as u32 && l.open && (l.kind == Kind::Gas) == (fcf[i] & F_VAPOUR != 0)
+    };
+    let debts: Vec<(usize, usize, f32)> = tot
+        .par_chunks_mut(cw * nk)
+        .enumerate()
+        .flat_map_iter(|(cy, row)| {
+            let mut debts = Vec::new();
+            for &(x0, x1) in cspans_of(live, cy) {
+                for cx in x0..x1 {
+                    let ci = cy * cw + cx;
+                    let kn = c.n[ci] as usize;
+                    if kn == 0 || !sp_on(&c.spm, fw, cx, cy) {
+                        continue;
+                    }
+                    let mut xs = [0.0f32; crate::gases::NS];
+                    for q in 0..4 {
+                        let (x, y) = (2 * cx + (q & 1), 2 * cy + (q >> 1));
+                        if x >= fw || y >= fh {
+                            continue;
+                        }
+                        let i = y * fw + x;
+                        if !mine(ci, i) {
+                            continue;
+                        }
+                        let gi = gd[i].max(0.0);
+                        for z in 0..nk {
+                            xs[z] += gi * cols[z][i];
+                        }
+                    }
+                    let ga = (out[ci][0] * kn as f32).max(1e-6);
+                    for z in 0..nk {
+                        let t = spn[ci * nk + z] * ga + (xs[z] - c.sp0[ci * nk + z]);
+                        if t < 0.0 {
+                            debts.push((ci, z, -t));
+                            row[cx * nk + z] = 0.0;
+                        } else {
+                            row[cx * nk + z] = t;
+                        }
+                    }
+                }
+            }
+            debts
+        })
+        .collect();
+    // The debts, from the air cells the gas went to (left, right, up,
+    // down), and what they can't pay on along their own (a few rounds).
+    let mut debts = debts;
+    for _round in 0..DEBT_ROUNDS {
+        if debts.is_empty() {
+            break;
+        }
+        let mut left = Vec::new();
+        for (ci, z, d) in debts {
+            let (cx, cy) = (ci % cw, ci / cw);
+            let nbs = [(cx.wrapping_sub(1), cy), (cx + 1, cy), (cx, cy.wrapping_sub(1)), (cx, cy + 1)];
+            let outs: f32 = (0..4).map(|e| mf[ci][e].max(0.0)).sum();
+            if outs <= 0.0 {
+                continue;
+            }
+            for (e, &(nx, ny)) in nbs.iter().enumerate() {
+                let m = mf[ci][e];
+                if m <= 0.0 || nx >= cw || ny >= c.h {
+                    continue;
+                }
+                let j = ny * cw + nx;
+                let owe = d * m / outs;
+                let paid = owe.min(tot[j * nk + z]);
+                tot[j * nk + z] -= paid;
+                if owe - paid > 1e-9 {
+                    left.push((j, z, owe - paid));
+                }
+            }
+        }
+        debts = left;
+    }
+    // And the totals, all told, as they should be: the world cells' gases
+    // now, plus what the air brought in over the world's edge (what it
+    // carried less what it gathered).
+    let (want, have) = (0..c.h)
+        .into_par_iter()
+        .map(|cy| {
+            let (mut want, mut have) = (vec![0.0f64; nk], vec![0.0f64; nk]);
+            for &(x0, x1) in cspans_of(live, cy) {
+                for cx in x0..x1 {
+                    let ci = cy * cw + cx;
+                    let kn = c.n[ci] as usize;
+                    if kn == 0 || !sp_on(&c.spm, fw, cx, cy) {
+                        continue;
+                    }
+                    let ga = (out[ci][0] * kn as f32).max(1e-6);
+                    for z in 0..nk {
+                        want[z] += (spn[ci * nk + z] * ga - c.sp0[ci * nk + z]) as f64;
+                        have[z] += tot[ci * nk + z] as f64;
+                    }
+                    for q in 0..4 {
+                        let (x, y) = (2 * cx + (q & 1), 2 * cy + (q >> 1));
+                        if x >= fw || y >= fh {
+                            continue;
+                        }
+                        let i = y * fw + x;
+                        if mine(ci, i) {
+                            let gi = gd[i].max(0.0) as f64;
+                            for z in 0..nk {
+                                want[z] += gi * cols[z][i] as f64;
+                            }
+                        }
+                    }
+                }
+            }
+            (want, have)
+        })
+        .reduce(|| (vec![0.0f64; nk], vec![0.0f64; nk]), |(mut a, mut b), (c2, d2)| {
+            for z in 0..nk {
+                a[z] += c2[z];
+                b[z] += d2[z];
+            }
+            (a, b)
+        });
+    let mut k = vec![1.0f32; nk];
+    for z in 0..nk {
+        if have[z] > 1e-9 {
+            k[z] = (want[z].max(0.0) / have[z]) as f32;
+        }
+    }
+    if k.iter().any(|&v| v != 1.0) {
+        tot.par_chunks_mut(nk).for_each(|t| {
+            for z in 0..nk {
+                t[z] *= k[z];
+            }
+        });
+    }
+    tot
+}
+
+
+/// Is the air cell (cx, cy) in a tile whose gases are worked on (see
+/// `Coarse::spm`)? (World width fw.)
+#[inline]
+pub(super) fn sp_on(spm: &[bool], fw: usize, cx: usize, cy: usize) -> bool {
+    let tw = fw.div_ceil(crate::world::TILE);
+    spm.get((2 * cy / crate::world::TILE) * tw + 2 * cx / crate::world::TILE).copied().unwrap_or(true)
+}
+
+/// The world's tiles whose air holds other gases than the atmosphere's
+/// (or dew), and those about them (gas carried or spread a step goes no
+/// further).
+pub(super) fn sp_tiles(w: &World, ks: &[usize], awake_only: bool) -> Vec<bool> {
+    use crate::world::TILE;
+    let (fw, fh) = (w.w, w.h);
+    let (tw, th) = (fw.div_ceil(TILE), fh.div_ceil(TILE));
+    let amb = crate::world::ambient_mix(w.settings.atmosphere);
+    let cols: Vec<(usize, &[f32])> = ks.iter().filter_map(|&k| w.sp.col(k).map(|c| (k, c))).collect();
+    let has: Vec<bool> = (0..tw * th)
+        .into_par_iter()
+        .map(|t| {
+            let (tx, ty) = (t % tw, t / tw);
+            if awake_only && !w.awake_at(ty * TILE * fw + tx * TILE) {
+                return false;
+            }
+            for y in ty * TILE..((ty + 1) * TILE).min(fh) {
+                for x in tx * TILE..((tx + 1) * TILE).min(fw) {
+                    let i = y * fw + x;
+                    if cols.iter().any(|&(k, col)| (col[i] - amb[k]).abs() > 1e-7) || (w.mat[i] == crate::mat::EMPTY && w.aux[i] != 0 && w.fuel[i] > 0.0) {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+        .collect();
+    dilate(&has, tw, th, w.settings.edges == crate::world::Edges::Wrap)
+}
+
+/// Tiles flagged, and those about them.
+fn dilate(has: &[bool], tw: usize, th: usize, wrap: bool) -> Vec<bool> {
+    let mut out = has.to_vec();
+    for ty in 0..th {
+        for tx in 0..tw {
+            if !has[ty * tw + tx] {
+                continue;
+            }
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let (mut x, mut y) = (tx as i64 + dx, ty as i64 + dy);
+                    if wrap {
+                        x = x.rem_euclid(tw as i64);
+                        y = y.rem_euclid(th as i64);
+                    }
+                    if x >= 0 && y >= 0 && (x as usize) < tw && (y as usize) < th {
+                        out[y as usize * tw + x as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    out
 }

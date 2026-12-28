@@ -101,6 +101,9 @@ struct Lay {
     bal: u32,
     lam: u32,
     out: u32,
+    /// Each cell's four faces' gas out (right after `out`: the shader
+    /// finds it there).
+    mf: u32,
 }
 
 /// A world's air step on the GPU.
@@ -194,6 +197,7 @@ impl Gpu {
             fu: take(nx),
             fv: take(ny),
             out: take(4 * n),
+            mf: take(4 * n),
             nfu: take(nx),
             nfv: take(ny),
             bu: take(nx),
@@ -207,6 +211,8 @@ impl Gpu {
             bal: take(8 * n),
             lam: take(n),
         };
+        // (The shader finds the faces' gas out right after `out`.)
+        debug_assert_eq!(lay.mf, lay.out + 4 * n as u32);
         let bsize = off as u64 * 4;
         let (stw, sth) = (w.div_ceil(32), h.div_ceil(32));
         let mut uoff = 0u32;
@@ -228,7 +234,7 @@ impl Gpu {
         let c = mk(st, SETTLE_PASSES as u64 * 4);
         // Back: the faces' flows and what each cell is left with, then the
         // solve's scalars, then the settling's counters.
-        let back = (nx + ny + 4 * n + 8 + airgpu::MOST) as u64 * 4 + SETTLE_PASSES as u64 * 4;
+        let back = (nx + ny + 8 * n + 8 + airgpu::MOST) as u64 * 4 + SETTLE_PASSES as u64 * 4;
         let stage = mk(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, back);
         let nblocks = 1 + (dims.len() - 1) + SETTLE_PASSES + 1;
         let uni = mk(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, nblocks as u64 * airgpu::AIR_BLOCK);
@@ -332,7 +338,7 @@ impl Gpu {
             airgpu::record(d, &self.solver, &self.group, &mut pass, cmds);
         }
         let (n, nx, ny) = (self.w * self.h, (self.w + 1) * self.h, self.w * (self.h + 1));
-        let flows = (nx + ny + 4 * n) as u64 * 4;
+        let flows = (nx + ny + 8 * n) as u64 * 4;
         enc.copy_buffer_to_buffer(&self.b, self.lay.fu as u64 * 4, &self.stage, 0, flows);
         let scal = (8 + airgpu::MOST) as u64 * 4;
         enc.copy_buffer_to_buffer(&self.solver.f, self.solver.scal as u64 * 4, &self.stage, flows, scal);
@@ -345,7 +351,7 @@ impl Gpu {
     /// Wait for the round sent off, and read its results: the faces' flows,
     /// the cells' shares, the solve's history, whether it's done, and the
     /// settling's passes.
-    fn collect(&self, d: &Device, fu: &mut [f32], fv: &mut [f32], out: &mut [[f32; 4]]) -> (Vec<f32>, bool, usize) {
+    fn collect(&self, d: &Device, fu: &mut [f32], fv: &mut [f32], out: &mut [[f32; 4]], mf: &mut [[f32; 4]]) -> (Vec<f32>, bool, usize) {
         let (n, nx, ny) = (self.w * self.h, (self.w + 1) * self.h, self.w * (self.h + 1));
         let t1 = std::time::Instant::now();
         let slice = self.stage.slice(..);
@@ -358,7 +364,8 @@ impl Gpu {
             fu.copy_from_slice(&all[..nx]);
             fv.copy_from_slice(&all[nx..nx + ny]);
             out.copy_from_slice(bytemuck::cast_slice(&all[nx + ny..nx + ny + 4 * n]));
-            let sc = &all[nx + ny + 4 * n..];
+            mf.copy_from_slice(bytemuck::cast_slice(&all[nx + ny + 4 * n..nx + ny + 8 * n]));
+            let sc = &all[nx + ny + 8 * n..];
             let iters = (sc[3] as usize).min(airgpu::MOST);
             let done = sc[4] != 0.0;
             let counts: &[u32] = bytemuck::cast_slice(&sc[8 + airgpu::MOST..8 + airgpu::MOST + SETTLE_PASSES]);
@@ -442,12 +449,12 @@ pub fn begin(slot: &mut Slot, co: &coarse::Coarse, fu: &[f32], fv: &[f32], s: &S
 /// updated, each cell's gas, heat, oxygen and smoke shares left into
 /// `out`. Returns the solve's iterations and the settling's passes, or
 /// None if the GPU failed (the CPU does it; `fu`, `fv` may be lost).
-pub fn finish(slot: &mut Slot, p: Pending, fu: &mut [f32], fv: &mut [f32], out: &mut [[f32; 4]]) -> Option<(usize, usize)> {
+pub fn finish(slot: &mut Slot, p: Pending, fu: &mut [f32], fv: &mut [f32], out: &mut [[f32; 4]], mf: &mut [[f32; 4]]) -> Option<(usize, usize)> {
     let d = airgpu::device()?;
     let g = slot.0.as_mut()?;
     let Pending { mut cmds, mut issued, most } = p;
     loop {
-        let (hist, done, passes) = g.collect(d, fu, fv, out);
+        let (hist, done, passes) = g.collect(d, fu, fv, out, mf);
         if d.failed.load(Relaxed) {
             return None;
         }

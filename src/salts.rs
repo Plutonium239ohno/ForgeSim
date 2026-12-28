@@ -865,6 +865,10 @@ fn put_gas_part(w: &mut World, i: usize, here: bool, g: Mat, mol: f32, t: f32, a
         if let Some(k) = k {
             let (gj, gk) = (w.gd[j], w.gd[k]);
             w.o2[k] = (w.o2[k] * gk + w.o2[j] * gj) / (gj + gk).max(1e-9);
+            for z in 0..crate::gases::NS {
+                let v = (w.sp.get(k, z) * gk + w.sp.get(j, z) * gj) / (gj + gk).max(1e-9);
+                w.sp.set(k, z, v);
+            }
             // (Squeezed in, it warms, as squeezed gas does: let out
             // again it cools back, not below where it was.)
             let tm = (w.t[k] * gk + w.t[j] * gj) / (gj + gk).max(1e-9);

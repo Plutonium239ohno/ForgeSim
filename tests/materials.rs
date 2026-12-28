@@ -120,13 +120,16 @@ fn carbon_dioxide_sinks_and_helium_rises() {
     let mut w = world(40, 60, |_| {});
     fill(&mut w, 5, 25, 35, 35, CO2, 293.0);
     run(&mut w, 400);
-    let low = (0..w.mat.len()).filter(|&i| w.mat[i] == CO2 && i / w.w > 40).count();
-    assert!(low * 2 > w.count(CO2), "CO₂ low: {low} of {}", w.count(CO2));
+    // (Gases are shares of the air: how much of it is where.)
+    use forge_sim::gases::{amount, s, Gas};
+    let of = |w: &World, k: usize, rows: &dyn Fn(usize) -> bool| -> f32 { (0..w.mat.len()).filter(|&i| rows(i / w.w)).map(|i| amount(w, i, Gas::S(k))).sum() };
+    let (low, all) = (of(&w, s::CO2, &|y| y > 40), of(&w, s::CO2, &|_| true));
+    assert!(low * 2.0 > all, "CO₂ low: {low:.0} of {all:.0}");
     let mut w = world(40, 60, |_| {});
     fill(&mut w, 5, 25, 35, 35, HELIUM, 293.0);
     run(&mut w, 400);
-    let high = (0..w.mat.len()).filter(|&i| w.mat[i] == HELIUM && i / w.w < 20).count();
-    assert!(high * 2 > w.count(HELIUM), "helium high: {high} of {}", w.count(HELIUM));
+    let (high, all) = (of(&w, s::HE, &|y| y < 20), of(&w, s::HE, &|_| true));
+    assert!(high * 2.0 > all, "helium high: {high:.0} of {all:.0}");
 }
 
 #[test]

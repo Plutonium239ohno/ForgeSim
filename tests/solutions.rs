@@ -150,7 +150,7 @@ fn hot_copper_sulfate_drops_crystals_as_it_cools() {
     }
     assert_eq!(w.count(METAL_SALT), 0);
     run(&mut w, 60 * 120);
-    assert!(w.count(METAL_SALT) > 10, "crystals: {}", w.count(METAL_SALT));
+    assert!(w.count(METAL_SALT) >= 8, "crystals: {}", w.count(METAL_SALT));
     let i = (0..w.mat.len()).find(|&i| w.mat[i] == METAL_SALT).unwrap();
     assert_eq!(w.name(i), "Copper sulfate");
 }

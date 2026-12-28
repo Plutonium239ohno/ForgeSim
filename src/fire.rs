@@ -185,6 +185,9 @@ pub fn step(w: &mut World, dt: f32) {
         }
     });
     let _ = n;
+    if !vacuum {
+        burn_gases(w, &ctx);
+    }
     // Flame fronts: a flame runs through a fuel-air mixture far faster
     // than a cell a step (metres a second): vapour beside fresh flame gets a
     // few more goes this step.
@@ -290,6 +293,7 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
             return false;
         }
     }
+    let product = burns_to(w.mat[i], b.ash);
     let mut any_air = false;
     for &(j, flame) in &sources[..ns] {
         if w.o2[j] <= 0.005 {
@@ -316,7 +320,17 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
             continue;
         }
         burnt_total += burnt;
-        w.o2[j] = (w.o2[j] - burnt * b.o2 / room_o2).max(0.0);
+        // The oxygen used, into what it burns to (a mole of it a mole:
+        // near enough, by volume): carbon dioxide, sulfur dioxide, steam.
+        let used = (burnt * b.o2 / room_o2).min(w.o2[j]);
+        w.o2[j] -= used;
+        if let Some(p) = product
+            && w.slice == 0
+            && w.mat[j] != mat::FIRE
+        {
+            let v = (w.sp.get(j, p) + used).min(1.0);
+            w.sp.set(j, p, v);
+        }
         let heat = burnt * b.heat;
         // The flame: heat into the gas, up to the flame temperature;
         // the fuel takes the rest, also no hotter than the flame.
@@ -343,7 +357,7 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
         w.fuel[i] -= burnt_total / mass;
         if w.fuel[i] <= 0.0 {
             let t = w.t[i];
-            if b.ash == EMPTY || !w.rng.chance(b.ash_chance) {
+            if b.ash == EMPTY || crate::gases::carried(b.ash) || !w.rng.chance(b.ash_chance) {
                 if gas_on {
                     leave_gas(w, i, t.min(flame_limit(amb_o2)), k.cg);
                 }
@@ -371,6 +385,21 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
     false
 }
 
+/// The gas fuel m (burning to `ash`) turns the oxygen it uses into:
+/// sulfur to sulfur dioxide, hydrogen to steam, carbon fuels to carbon
+/// dioxide; metals and the like take the oxygen in.
+fn burns_to(m: Mat, ash: Mat) -> Option<usize> {
+    use crate::gases::s;
+    match ash {
+        mat::SO2 => Some(s::SO2),
+        mat::STEAM => Some(s::STEAM),
+        mat::CO2 => Some(s::CO2),
+        mat::QUICKLIME | mat::HEMATITE | mat::ALUMINA | mat::OXIDE => None,
+        _ if mat::metal_or_powder(m).is_some() => None,
+        _ => Some(s::CO2),
+    }
+}
+
 /// Ignition delay of a fuel vapour at its autoignition temperature (s),
 /// and the warming over that which cuts it e-fold (K).
 const IGNITION_DELAY: f32 = 0.3;
@@ -391,4 +420,138 @@ struct Ctx {
     gas_mass: f32,
     amb_o2: f32,
     dt: f32,
+}
+
+
+// ---- Fuel gases mixed in the air (see `gases`) ----
+
+/// A fuel gas in the air: which, heat given off burning (J/mol), oxygen
+/// it takes, carbon dioxide and steam it gives (mol per mol), its lower
+/// flammable limit (share of the gas: leaner, a flame won't run through
+/// it) and the oxygen share it needs (the limiting oxygen concentration:
+/// richer in fuel than that, it won't burn).
+struct Fuel {
+    k: usize,
+    heat: f32,
+    o2: f32,
+    co2: f32,
+    h2o: f32,
+    lean: f32,
+    loc: f32,
+}
+
+const FUELS: [Fuel; 6] = {
+    use crate::gases::s;
+    [
+        Fuel { k: s::H2, heat: 242e3, o2: 0.5, co2: 0.0, h2o: 1.0, lean: 0.04, loc: 0.05 },
+        Fuel { k: s::CH4, heat: 802e3, o2: 2.0, co2: 1.0, h2o: 2.0, lean: 0.05, loc: 0.12 },
+        Fuel { k: s::C3H8, heat: 2044e3, o2: 5.0, co2: 3.0, h2o: 4.0, lean: 0.021, loc: 0.115 },
+        Fuel { k: s::CO, heat: 283e3, o2: 0.5, co2: 1.0, h2o: 0.0, lean: 0.125, loc: 0.055 },
+        Fuel { k: s::ALCOHOL, heat: 1235e3, o2: 3.0, co2: 2.0, h2o: 3.0, lean: 0.033, loc: 0.105 },
+        Fuel { k: s::ACETONE, heat: 1659e3, o2: 4.0, co2: 3.0, h2o: 3.0, lean: 0.025, loc: 0.115 },
+    ]
+};
+
+/// Fuel gas k's (autoignition, flash point): from its material's burning,
+/// carbon monoxide's own.
+fn lights(k: usize) -> (f32, f32) {
+    let m = crate::gases::mat_of(k).0;
+    match mat::get(m).burn {
+        Some(b) => (b.ignite, b.flash),
+        None => (882.0, 20.0),
+    }
+}
+
+/// Does cell i's gas hold any fuel gas?
+fn fuelled(w: &World, i: usize) -> bool {
+    w.mat[i] == EMPTY && w.gd[i] > 0.0 && FUELS.iter().any(|f| w.sp.has(f.k) && w.sp.get(i, f.k) > 1e-3)
+}
+
+/// Burn the fuel gases mixed into the air where alight: hot enough to
+/// light by themselves (after the ignition delay), or a flame (fire, or
+/// flame-hot gas) close by in a mixture that will carry one. Burning by
+/// the mole — fuel and oxygen into carbon dioxide and steam — the heat
+/// into the gas: a flame runs through a fuel-air mixture, a closed vessel
+/// of it bursts. (Then the flame fronts: see `step`.)
+fn burn_gases(w: &mut World, k: &Ctx) {
+    if !FUELS.iter().any(|f| w.sp.has(f.k)) {
+        return;
+    }
+    let cells: Vec<usize> = w.awake_where(|i| fuelled(w, i));
+    if cells.is_empty() {
+        return;
+    }
+    for pass in 0..=FLAME_PASSES {
+        let mut any = false;
+        for q in 0..cells.len() {
+            let i = if pass % 2 == 0 { cells[q] } else { cells[cells.len() - 1 - q] };
+            if fuelled(w, i) && burn_gas(w, i, k, pass > 0) {
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+}
+
+/// Burn the fuel in cell i's gas if alight (only from a flame beside it,
+/// on the flame front's extra passes). True if it burnt.
+fn burn_gas(w: &mut World, i: usize, k: &Ctx, front: bool) -> bool {
+    use crate::gases::{self, Gas};
+    let (cx, cy) = (i % w.w, i / w.w);
+    let t = if k.gas_on { w.gt[i] } else { w.t[i] };
+    let o2 = w.o2[i];
+    let mut burnt_any = false;
+    let mut flame: Option<bool> = None;
+    // (Hot, a mixture burns leaner and with less oxygen: the limits fall
+    // ~7 % a hundred degrees (Burgess–Wheeler) — a compressed charge
+    // lights where a cold one wouldn't.)
+    let bw = (1.0 - 0.000721 * (t - 298.0)).clamp(0.2, 1.0);
+    for f in &FUELS {
+        let x = w.sp.get(i, f.k);
+        if x <= 1e-3 || o2 < f.loc * bw {
+            continue;
+        }
+        let (ignite, flash) = lights(f.k);
+        let near = *flame.get_or_insert_with(|| flame_within(w, cx, cy, 2));
+        let lit = (near && t >= flash && x >= f.lean * bw) || (!front && t >= ignite && {
+            // (Hot enough by itself: after a delay, shorter the hotter.)
+            let real_dt = k.dt / w.settings.heat_speed.max(1.0);
+            let delay = IGNITION_DELAY * (-(t - ignite) / IGNITION_EFOLD).exp();
+            w.rng.chance((real_dt / delay).min(1.0))
+        });
+        if !lit {
+            w.mark(i);
+            continue;
+        }
+        let g = w.gd[i];
+        let fuel = g * x;
+        let burnt = fuel.min(g * w.o2[i] / f.o2);
+        if burnt <= 1e-7 {
+            continue;
+        }
+        gases::take(w, i, Gas::S(f.k), burnt);
+        gases::take(w, i, Gas::O2, burnt * f.o2);
+        let tg = w.gt[i];
+        if f.co2 > 0.0 {
+            gases::add(w, i, Gas::S(gases::s::CO2), burnt * f.co2, tg);
+        }
+        if f.h2o > 0.0 {
+            gases::add(w, i, Gas::S(gases::s::STEAM), burnt * f.h2o, tg);
+        }
+        if k.gas_on && w.gd[i] > 0.0 {
+            // (Moles: as many as the gas the cell stands for holds.)
+            let mol = burnt * crate::salts::MOL_PER_GD * VOL * w.gas_factor();
+            let heat = mol * f.heat;
+            // (No hotter than a flame in that much oxygen gets.)
+            let tn = (w.gt[i] + heat / (w.gd[i] * k.cg).max(1e-12)).min(flame_limit(o2).max(w.gt[i]));
+            w.set_gt(i, tn);
+        }
+        burnt_any = true;
+    }
+    if burnt_any {
+        w.mark(i);
+    }
+    burnt_any
 }

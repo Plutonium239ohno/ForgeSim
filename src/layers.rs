@@ -170,6 +170,15 @@ pub fn vent(w: &mut World, live: &[u8]) {
                     // At the pressure that was there (the air at the place
                     // gives way to it).
                     let p = w.pr[i].max(0.0);
+                    // (One of the air's own gases: mixed into the air
+                    // there, a cell's worth more.)
+                    if let Some(g) = crate::gases::of(m, aux)
+                        && crate::gases::carried(m)
+                        && !w.settings.atmosphere.is_vacuum()
+                    {
+                        crate::gases::add(w, i, g, (p.max(0.2) * amb / t.max(1.0)).max(1e-4), t);
+                        continue;
+                    }
                     w.mat[i] = m;
                     w.t[i] = t;
                     w.aux[i] = aux;
@@ -201,7 +210,16 @@ pub fn ports(w: &mut World) {
         };
         let kind = mat::get(tr.mat).kind;
         if to == 0 {
-            if kind == Kind::Gas {
+            if kind == Kind::Gas
+                && let Some(g) = crate::gases::of(tr.mat, tr.aux)
+                && crate::gases::carried(tr.mat)
+                && !w.settings.atmosphere.is_vacuum()
+                && w.mat[j] == EMPTY
+            {
+                // (One of the air's own gases: into the air there.)
+                let p = if w.gd[j] >= 0.0 { w.pr[j].max(0.2) } else { 1.0 };
+                crate::gases::add(w, j, g, (p * amb / tr.t.max(1.0)).max(1e-4), tr.t);
+            } else if kind == Kind::Gas {
                 let p = if w.gd[j] >= 0.0 { w.pr[j].max(0.0) } else { 1.0 };
                 w.mark(j);
                 (w.mat[j], w.t[j], w.aux[j], w.latent[j], w.fuel[j]) = (tr.mat, tr.t, tr.aux, tr.latent, tr.fuel);

@@ -160,6 +160,11 @@ pub fn step(w: &mut World, dh: f32) {
         if mat::lite()[m as usize].kind == mat::Kind::Liquid && crate::acid::seep(w, i, dh) && w.mat[i] != m {
             return;
         }
+        // ---- The gases mixed in the air ----
+        if m == EMPTY {
+            crate::airchem::step(w, i, dh);
+            return;
+        }
         if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) && !(m == SAND && w.t[i] > 1420.0) && !(m == STEAM && w.t[i] > 700.0) {
             return;
         }

@@ -173,6 +173,11 @@ and liquid propane boils and burns on the right.
 **Gas and pressure**
 - Air, oxygen, nitrogen, argon, CO₂ or vacuum. Hot gas rises, chimneys draw,
   and air seeps through powders, so a fire breathes through its bed.
+- The common gases mix into the air as concentrations, the way oxygen
+  does: chlorine tints it yellow-green, nitrogen dioxide and bromine
+  brown. They drift, spread and seep through powders, heavy ones sink
+  and light ones rise, and they burn or react wherever they meet.
+  Steam is humidity that condenses on cold surfaces.
 - A compressible gas: heat a closed vessel and its pressure climbs. A blast
   pushes outward; gas warms as it's squeezed and cools as it expands.
 - Fans, pumps, valves and turbines; a refrigerant that boils at −26 °C and
@@ -231,6 +236,9 @@ and liquid propane boils and burns on the right.
   of copper sulfate, leaving sulfuric acid); molten salt gives sodium and
   chlorine; molten
   alumina gives aluminium and oxygen.
+- **Wetting**: a liquid that reacts with a powder soaks into it, up to
+  what the gaps between the grains hold, and reacts all through it, not
+  just at the top.
 - **Gases**: hydrogen and chlorine, lit, flash through the mixture to
   hydrogen chloride; chlorine burns sodium to salt and hot metals to their
   salts. Hydrogen chloride dissolves in water into hydrochloric acid, and
@@ -484,6 +492,16 @@ The saves have a window of their own (**Ctrl+O**, or Saves in the menu): a name 
 - **The atmosphere**: air, oxygen, nitrogen, argon, CO₂ or vacuum. The gas
   flows: hot gas rises, chimneys draw, and air seeps through the gaps of
   powders (Darcy flow), so a fire breathes through its bed.
+- **Gases in the air**: oxygen and 18 others (steam, CO₂, CO, hydrogen,
+  methane, propane, ammonia, hydrogen chloride, chlorine, SO₂/SO₃, NO₂,
+  helium, argon, alcohol, acetone, bromine, refrigerant) are shares of
+  each cell's gas, carried by the flow, spread by diffusion and by the
+  flow's eddies, and weighed by their molar mass, so CO₂ pools and helium
+  rises. Fuel gases burn where the mixture is between its lean limit and
+  enough oxygen (limits that fall as it's heated), and an
+  ignition source or autoignition lights it. Steam condenses by its
+  partial pressure. Metal and rock vapours, and oil vapours, stay as
+  cells. In a vacuum, gases stay as cells too.
 - **Pressure**: the gas is compressible. Each cell holds an amount of gas,
   and its pressure follows from that and its temperature (P ∝ ρT). Heat a
   closed vessel and its pressure climbs; a burning chamber with a nozzle

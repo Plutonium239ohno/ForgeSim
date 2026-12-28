@@ -195,6 +195,11 @@ pub struct Bufs {
     /// and smoke as the step leaves it.
     cn: Vec<f32>,
     out: Vec<[f32; 4]>,
+    /// Each air cell's gas out through its four faces this step (left,
+    /// right, top, bottom: see `flow::spread`); scratch for the world
+    /// cells' other gases.
+    mf: Vec<[f32; 4]>,
+    spt: Vec<f32>,
     /// The flow across each face of the air grid (see `flow`): x-faces,
     /// w + 1 a row (the face at the left of each cell, then the right
     /// edge's), and y-faces, h + 1 rows of w (the face above each cell,
@@ -253,6 +258,8 @@ impl Bufs {
         if self.out.len() != n {
             self.out.clear();
             self.out.resize(n, [0.0; 4]);
+            self.mf.clear();
+            self.mf.resize(n, [0.0; 4]);
         }
         for (v, len) in [(&mut self.fu, (w + 1) * h), (&mut self.nfu, (w + 1) * h), (&mut self.bu, (w + 1) * h), (&mut self.fv, w * (h + 1)), (&mut self.nfv, w * (h + 1)), (&mut self.bv, w * (h + 1))] {
             if v.len() != len {
@@ -309,6 +316,9 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
     gd.resize(n, 1.0);
     let amb = w.settings.ambient;
     let o2_amb = w.settings.atmosphere.gas().o2;
+    let sp_amb = crate::world::ambient_mix(w.settings.atmosphere);
+    // (Only the gases there are.)
+    let sp_cols: Vec<(usize, &[f32])> = w.sp.present().into_iter().filter_map(|k| w.sp.col(k).map(|c| (k, c))).collect();
     let heat_on = w.settings.gas_heat;
     let void = w.settings.edges == Edges::Void;
     let wrap = w.settings.edges == Edges::Wrap;
@@ -432,6 +442,7 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
                                 || (heat_on && (t - amb).abs() > EPS_T)
                                 || wr.soot[i] > EPS_SOOT
                                 || (wr.o2[i] - o2_amb).abs() > EPS_O2
+                                || sp_cols.iter().any(|&(k, c)| (c[i] - sp_amb[k]).abs() > EPS_O2)
                                 || c & (F_FAN | F_TURBINE) != 0
                                 || (bits & OPEN_BIT != 0 && (wr.pr[i + if x + 1 < width { 1 } else { 0 }] - p).abs() > EPS_P)
                                 || (bits & (OPEN_BIT << 2) != 0 && dn.is_some_and(|d| (wr.pr[d + x] - p).abs() > EPS_P))
@@ -479,10 +490,42 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
             (i, p)
         })
         .collect();
+    let amb_mix = crate::world::ambient_mix(w.settings.atmosphere);
     for (i, p) in fresh {
         w.pr[i] = p;
         let g = (p * amb / w.t_gas_or_vapour(i).max(1.0)).max(1e-4);
         w.gd[i] = g;
+        // Its gas: as the gas about it (the atmosphere's if none); a
+        // vapour's, its own.
+        if first {
+            continue;
+        }
+        if lite[w.mat[i] as usize].kind == Kind::Gas {
+            w.sp.put(i, &[0.0; crate::gases::NS]);
+            continue;
+        }
+        let (x, y) = (i % width, i / width);
+        let (mut o, mut sp, mut c) = (0.0f32, [0.0f32; crate::gases::NS], 0.0f32);
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if let Some(j) = w.nb(x, y, dx, dy)
+                && w.open_mask[j]
+                && w.gd[j] > 0.0
+                && lite[w.mat[j] as usize].kind != Kind::Gas
+            {
+                o += w.o2[j];
+                for (k, v) in sp.iter_mut().enumerate() {
+                    *v += w.sp.get(j, k);
+                }
+                c += 1.0;
+            }
+        }
+        if c > 0.0 {
+            w.o2[i] = o / c;
+            w.sp.put(i, &sp.map(|v| v / c));
+        } else {
+            w.o2[i] = o2_amb;
+            w.sp.put(i, &amb_mix);
+        }
     }
     // Gas in the pores of a powder covered by a liquid (a bed under it,
     // nothing open beside it) bubbles out through the liquid: no more than
@@ -771,6 +814,10 @@ pub fn begin(w: &mut World, dt: f32) -> Option<Pending> {
         b.cv = vec![0.0; n];
     }
     coarse::gather(w, &b.cf, &clive, &mut b.co, &b.cu, &b.cv, &mut b.out, amb, heat_on, wrap, void);
+    // (Gases no longer anywhere: their columns let go.)
+    for k in std::mem::take(&mut b.co.drop) {
+        w.sp.drop_col(k);
+    }
     sync(&mut b, &clive, first);
     lap(0, &mut clock);
 
@@ -823,7 +870,7 @@ fn on_cpu(w: &World, p: &mut Pending) {
     let vmax = k.vmax;
     let (width, h) = (b.co.w, b.co.h);
     let tw = w.w.div_ceil(TILE);
-    let Bufs { co, cn, out, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, mg, .. } = b;
+    let Bufs { co, cn, out, mf, fu, fv, nfu, nfv, bu, bv, qx, qy, sh, bal, lam, mg, .. } = b;
     let c = Ctx {
         w: width,
         h,
@@ -870,16 +917,17 @@ fn on_cpu(w: &World, p: &mut Pending) {
     // Each air cell's gas, heat, oxygen and smoke shares as left.
     {
         let (qx, qy, sh, lam) = (&*qx, &*qy, &*sh, &*lam);
-        out.par_chunks_mut(width).enumerate().for_each(|(y, orow)| {
+        out.par_chunks_mut(width).zip(mf.par_chunks_mut(width)).enumerate().for_each(|(y, (orow, mrow))| {
             for &(x0, x1) in cspans_of(clive, y) {
                 for x in x0..x1 {
                     let i = y * width + x;
                     if !c.flows(i) {
                         continue;
                     }
-                    let q = flow::carry(&c, qx, qy, sh, lam, x, y, dt);
+                    let (q, mo) = flow::carry(&c, qx, qy, sh, lam, x, y, dt);
                     let g = q[0].max(1e-6);
                     orow[x] = [g, q[1].max(0.0), (q[2] / g).clamp(0.0, 1.0), (q[3] / g).clamp(0.0, 1.0)];
+                    mrow[x] = mo;
                 }
             }
         });
@@ -893,8 +941,8 @@ pub fn finish(w: &mut World, p: Pending) {
     // (The solve's time: what's left of it to wait for.)
     p.clock = std::time::Instant::now();
     if let Some(g) = p.gpu.take() {
-        let Bufs { fu, fv, out, gpu: gslot, .. } = &mut p.b;
-        match gpu::finish(gslot, g, fu, fv, out) {
+        let Bufs { fu, fv, out, mf, gpu: gslot, .. } = &mut p.b;
+        match gpu::finish(gslot, g, fu, fv, out, mf) {
             Some((iters, passes)) => {
                 COUNTS[0].fetch_add(iters as u64, std::sync::atomic::Ordering::Relaxed);
                 COUNTS[1].fetch_add(passes as u64, std::sync::atomic::Ordering::Relaxed);
@@ -912,13 +960,47 @@ pub fn finish(w: &mut World, p: Pending) {
     let dt = push.dt;
     let (vmax, vmax_f) = (push.vmax, 2.0 * push.vmax);
     let tw = fw.div_ceil(TILE);
-    let Bufs { cf: fcf, nt, co, out, fu, fv, cu, cv, .. } = &mut b;
+    let Bufs { cf: fcf, nt, co, out, mf, fu, fv, cu, cv, spt, .. } = &mut b;
+    // The air's other gases, carried as the gas was. (The gases there
+    // are: as gathered, and those put in meanwhile; where they are, as
+    // gathered and as they are now, after the rest of the step.)
+    co.respecies(&w.sp.present(), &crate::world::ambient_mix(w.settings.atmosphere));
+    {
+        let now = coarse::sp_tiles(w, &co.sp_k, true);
+        for (a, b) in co.spm.iter_mut().zip(&now) {
+            *a |= *b;
+        }
+    }
+    let spn = {
+        let c = flow::Ctx {
+            w: co.w,
+            h: co.h,
+            wrap,
+            void: w.settings.edges == Edges::Void,
+            cf: &co.cf,
+            awake: &w.air_awake,
+            tw: fw.div_ceil(TILE),
+            g: &co.g,
+            p: &co.p,
+            tg: &co.tg,
+            o2: &co.o2,
+            soot: &co.soot,
+            o2_amb: gas.o2,
+            phi: &co.phi,
+            ax: &co.ax,
+            ay: &co.ay,
+            grav: &co.grav,
+            fan: &co.fan,
+        };
+        flow::spread(&c, &clive, &co.sp, mf, out, &crate::world::ambient_mix(w.settings.atmosphere), &co.spm, fw, &co.sp_k)
+    };
     // Back to the world's cells.
     {
         let take = |v: &mut Vec<f32>| std::mem::take(v);
-        let mut o = coarse::Out { gd: take(&mut w.gd), gt: take(&mut w.gt), t: take(&mut w.t), pr: take(&mut w.pr), soot: take(&mut w.soot), u: take(&mut w.u), v: take(&mut w.v), power: take(&mut w.power), o2: take(nt), cu: take(cu), cv: take(cv) };
+        let mut o = coarse::Out { gd: take(&mut w.gd), gt: take(&mut w.gt), t: take(&mut w.t), pr: take(&mut w.pr), soot: take(&mut w.soot), u: take(&mut w.u), v: take(&mut w.v), power: take(&mut w.power), o2: take(nt), cu: take(cu), cv: take(cv), sp: std::mem::take(&mut w.sp) };
         let k = coarse::Back { amb, heat_on, dt, vmax: vmax_f, decay: 1.0 - 0.12 * dt, ke: 0.5 * gas.rho * VOL * w.gas_factor() * DX * DX, cg_unit: w.gas_capacity() };
-        coarse::hand_back(w, fcf, &clive, co, out, fu, fv, &mut o, &k);
+        let tot = coarse::species_totals(w, fcf, &clive, co, out, &spn, mf, &o.sp, &o.gd);
+        coarse::hand_back(w, fcf, &clive, co, out, &tot, fu, fv, &mut o, &k);
         w.gd = o.gd;
         w.gt = o.gt;
         w.t = o.t;
@@ -930,6 +1012,7 @@ pub fn finish(w: &mut World, p: Pending) {
         *nt = o.o2;
         *cu = o.cu;
         *cv = o.cv;
+        w.sp = o.sp;
     }
     // The flow kept for next step: no faster than the gas may go (the
     // step itself carried what the solve said, to keep to it).
@@ -943,6 +1026,7 @@ pub fn finish(w: &mut World, p: Pending) {
         let flags = &w.nb_buf;
         let awake = &w.air_awake;
         let (cf, ot) = (&*fcf, &*nt);
+        let gdo = &w.gd;
         let amb_o2 = gas.o2;
         rows_mut!(fw, [o2], |y, (or)| {
             let (up, dn) = row_nbs(y, fw, fh, wrap);
@@ -958,12 +1042,19 @@ pub fn finish(w: &mut World, p: Pending) {
                     let fl = flags[i];
                     let nb = nbs(x, row, fw, up, dn, wrap);
                     let pi = perm(ci);
+                    // (By amount: what one cell gives its neighbour takes,
+                    // however much gas each holds — hot thin burnt gas
+                    // beside cold air neither makes oxygen nor loses it.)
+                    let gi = gdo[i];
+                    if gi <= 1e-6 {
+                        continue;
+                    }
                     let mut d = 0.0;
                     for k in 0..4 {
                         if fl & (OPEN_BIT << k) != 0 {
                             let j = nb[k].unwrap();
-                            if cf[j] & F_SEALED == 0 {
-                                d += pi.min(perm(cf[j])) * (ot[j] - ot[i]);
+                            if cf[j] & F_SEALED == 0 && gdo[j] > 0.0 {
+                                d += pi.min(perm(cf[j])) * gi.min(gdo[j]) / gi * (ot[j] - ot[i]);
                             }
                         } else if fl & (OUT_BIT << k) != 0 {
                             d += pi * (amb_o2 - ot[i]);
@@ -974,6 +1065,86 @@ pub fn finish(w: &mut World, p: Pending) {
             }
         });
         w.o2 = o2;
+        // The air's other gases spread the same way.
+        use crate::gases::NS;
+        // (Packed: only the gases there are, kn a cell. All of it: the
+        // cells beside the spans are read too.)
+        let ks = &co.sp_k[..];
+        let kn = ks.len();
+        let amb_all = crate::world::ambient_mix(w.settings.atmosphere);
+        let amb_sp: Vec<f32> = ks.iter().map(|&k| amb_all[k]).collect();
+        if kn > 0 {
+            spt.resize(w.sp.len() * kn, 0.0);
+            let cols: Vec<&[f32]> = ks.iter().map(|&k| w.sp.col(k).unwrap_or(&[])).collect();
+            spt.par_chunks_mut(fw * kn).enumerate().for_each(|(y, d)| {
+                for x in 0..fw {
+                    for q in 0..kn {
+                        d[x * kn + q] = cols[q][y * fw + x];
+                    }
+                }
+            });
+        }
+        let st = &*spt;
+        let gdv = &w.gd;
+        let (uu, vv) = (&w.u, &w.v);
+        let spm = &co.spm;
+        let mut sp = std::mem::take(&mut w.sp);
+        // (Each row writes its own cells of the columns.)
+        let pcols: Vec<coarse::PM> = ks.iter().map(|&k| coarse::PM(sp.col_mut(k).as_mut_ptr())).collect();
+        let pcols = &pcols[..];
+        (0..if kn > 0 { fh } else { 0 }).into_par_iter().for_each(|y| {
+            let (up, dn) = row_nbs(y, fw, fh, wrap);
+            let row = y * fw;
+            for &(x0, x1) in spans_of(&live, y) {
+                for x in x0..x1 {
+                    let i = row + x;
+                    let ci = cf[i];
+                    if ci & (F_OPEN | F_SEALED) != F_OPEN || !awake[(y / TILE) * tw + x / TILE] {
+                        continue;
+                    }
+                    let fl = flags[i];
+                    let nb = nbs(x, row, fw, up, dn, wrap);
+                    let pi = perm(ci);
+                    let gi = gdv[i];
+                    if gi <= 1e-6 || !spm[(y / TILE) * tw + x / TILE] {
+                        continue;
+                    }
+                    let mut d = [0.0f32; NS];
+                    let mut any = false;
+                    let own = &st[i * kn..i * kn + kn];
+                    let si = uu[i].abs() + vv[i].abs();
+                    for k in 0..4 {
+                        // (By amount: what one cell gives its neighbour
+                        // takes, however much gas each holds.)
+                        let (wt, from) = if fl & (OPEN_BIT << k) != 0 {
+                            let j = nb[k].unwrap();
+                            if cf[j] & F_SEALED != 0 || gdv[j] <= 0.0 {
+                                continue;
+                            }
+                            (pi.min(perm(cf[j])) * gi.min(gdv[j]) / gi * eddy(si.max(uu[j].abs() + vv[j].abs()), dt), &st[j * kn..j * kn + kn])
+                        } else if fl & (OUT_BIT << k) != 0 {
+                            (pi * eddy(si, dt), &amb_sp[..])
+                        } else {
+                            continue;
+                        };
+                        for q in 0..kn {
+                            let df = from[q] - own[q];
+                            if df != 0.0 {
+                                d[q] += wt * df;
+                                any = true;
+                            }
+                        }
+                    }
+                    if any {
+                        for q in 0..kn {
+                            // SAFETY: cell i of column q, this row's alone.
+                            unsafe { *pcols[q].0.add(i) = (own[q] + d[q]).clamp(0.0, 1.0) };
+                        }
+                    }
+                }
+            }
+        });
+        w.sp = sp;
     }
     lap(7, &mut clock);
     if heat_on {
@@ -981,6 +1152,20 @@ pub fn finish(w: &mut World, p: Pending) {
     }
     lap(8, &mut clock);
     w.airb = b;
+}
+
+/// How far the air's other gases spread by diffusion a step (as oxygen's
+/// 0.25, but slower: so a pool of carbon dioxide lies in a low place for a
+/// while, and a puff of chlorine drifts as a cloud).
+const SP_DIFF: f32 = 0.04;
+
+/// How far the air's other gases spread a step between two cells, still
+/// air's diffusion and the stirring of the flow (eddy diffusion: a
+/// mixing length of about a tenth of a cell per cell the gas moves), at
+/// most what keeps the step stable. `speed` the faster cell's (cells/s).
+#[inline]
+fn eddy(speed: f32, dt: f32) -> f32 {
+    (SP_DIFF + 0.1 * speed * dt).min(0.25)
 }
 
 /// Below this much gas (cells' worth) a cell's temperature is mostly its

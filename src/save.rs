@@ -19,6 +19,8 @@ const MAGIC_1: &[u8; 6] = b"FORGE1";
 const GAS: &[u8; 4] = b"GAS1";
 /// Marks the settings added since (ambient pressure, speed of sound).
 const SET: &[u8; 4] = b"SET1";
+/// Marks the air's other gases (cells whose mix isn't the atmosphere's).
+const SPC: &[u8; 4] = b"SPC1";
 
 /// Where saves go: $XDG_DATA_HOME/forge-sim/saves (or ~/.local/share/...;
 /// on Windows %APPDATA%\forge-sim\saves).
@@ -192,6 +194,18 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     o.extend_from_slice(SET);
     o.extend_from_slice(&s.pressure.to_le_bytes());
     o.extend_from_slice(&s.sound.to_le_bytes());
+    // The air's other gases: [how many gases, cells] then each cell and
+    // its shares.
+    o.extend_from_slice(SPC);
+    let cells = w.sp.odd_cells();
+    o.push(crate::gases::NS as u8);
+    o.extend_from_slice(&(cells.len() as u32).to_le_bytes());
+    for i in cells {
+        o.extend_from_slice(&(i as u32).to_le_bytes());
+        for x in w.sp.mix(i) {
+            o.extend_from_slice(&x.to_le_bytes());
+        }
+    }
     // (Written aside, then moved over: a crash never leaves half a save,
     // and a save replaced is whole till the new one is.)
     let tmp = path.with_extension("part");
@@ -372,6 +386,26 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
             }
             if c.is_finite() && c > 0.0 {
                 w.settings.sound = c.clamp(SOUND_RANGE.0, SOUND_RANGE.1);
+            }
+            let sp = &rest[12..];
+            if sp.len() >= 9 && &sp[..4] == SPC {
+                let k = sp[4] as usize;
+                let nc = u32::from_le_bytes(sp[5..9].try_into().unwrap()) as usize;
+                let rec = 4 + 4 * k;
+                let body = &sp[9..];
+                if body.len() >= nc * rec {
+                    for r in body[..nc * rec].chunks_exact(rec) {
+                        let i = u32::from_le_bytes(r[..4].try_into().unwrap()) as usize;
+                        if i >= n {
+                            continue;
+                        }
+                        let mut x = [0.0f32; crate::gases::NS];
+                        for (q, c) in r[4..].chunks_exact(4).enumerate().take(crate::gases::NS) {
+                            x[q] = f32::from_le_bytes(c.try_into().unwrap()).clamp(0.0, 1.0);
+                        }
+                        w.sp.put(i, &x);
+                    }
+                }
             }
         }
         if gas.len() >= 4 + 12 * n && &gas[..4] == GAS {

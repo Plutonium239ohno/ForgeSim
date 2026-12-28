@@ -153,6 +153,26 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                             && w.rng.chance(0.3)
                         {
                             let (g0, t0) = (w.gd[j], w.gt[j]);
+                            // (One of the air's own gases: a cell's worth
+                            // more of it in the air there, the air kept.)
+                            if let Some(g) = crate::gases::of(s, 0)
+                                && crate::gases::carried(s)
+                                && g0 >= 0.0
+                                && w.slice == 0
+                                && !w.settings.atmosphere.is_vacuum()
+                            {
+                                let amb = w.settings.ambient;
+                                let tg = if w.settings.gas_heat { crate::air::GAMMA * t } else { t };
+                                // (Less as the air there nears all of it: in
+                                // still air it fills its corner and stops, in
+                                // a draught it feeds it, as a cell spawner
+                                // filled only the empty cells about it.)
+                                let have = crate::gases::share(w, j, g).clamp(0.0, 1.0);
+                                if have < 0.999 {
+                                    crate::gases::add(w, j, g, amb / t.max(1.0) * (1.0 - have), tg);
+                                }
+                                continue;
+                            }
                             w.set(j, s, t);
                             // Gas fed in adds to what's there (a fuel
                             // injector raises a chamber's pressure), and
@@ -187,6 +207,26 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                 let (mut dx, mut dy) = DIRS[(w.aux[i] & 3) as usize];
                 let Some(src) = w.nb(x, y, -dx, -dy) else { continue };
                 let k = mat::get(w.mat[src]).kind;
+                // A gas in the air behind it (not just air): pumped along,
+                // into the cell past the end of the line (packed in, if
+                // that's shut in).
+                if w.slice == 0 && w.body[src] == 0 && crate::gases::foreign(w, src) {
+                    let (mut ax, mut ay) = (x, y);
+                    for _ in 0..512 {
+                        let Some(j) = w.nb(ax, ay, dx, dy) else { break };
+                        if w.mat[j] == PUMP {
+                            ax = j % w.w;
+                            ay = j / w.w;
+                            continue;
+                        }
+                        if j != src && crate::gases::holds(w, j) {
+                            let g = w.gd[src];
+                            crate::gases::move_gas(w, src, j, g);
+                        }
+                        break;
+                    }
+                    continue;
+                }
                 if !matches!(k, Kind::Liquid | Kind::Powder | Kind::Gas) || is_device(w.mat[src]) || w.body[src] != 0 {
                     continue;
                 }

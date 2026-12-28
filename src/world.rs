@@ -332,6 +332,8 @@ pub struct World {
     pub gt: Vec<f32>,
     /// Oxygen, by volume.
     pub o2: Vec<f32>,
+    /// The other gases' shares of the gas, by amount (see `gases`).
+    pub sp: crate::gases::Shares,
     /// Smoke (soot), 0..1.
     pub soot: Vec<f32>,
     /// Gas velocity (cells/s).
@@ -633,14 +635,25 @@ impl Layer {
 }
 
 /// Where liquid CO₂ boils at p atm (from its triple point; L ≈ 348 kJ/kg).
-fn co2_boils(p: f32) -> f32 {
+pub(crate) fn co2_boils(p: f32) -> f32 {
     let b = 348e3 * 0.044 / mat::R_GAS;
     1.0 / (1.0 / mat::CO2_TRIPLE_T - (p / mat::CO2_TRIPLE_P).max(1e-3).ln() / b)
 }
 
 /// Where dry ice turns to gas at p atm (−78 °C in the open).
-fn co2_sublimes(p: f32) -> f32 {
+pub(crate) fn co2_sublimes(p: f32) -> f32 {
     mat::boils_at(194.7, 571e3, 0.044, p).min(mat::CO2_TRIPLE_T)
+}
+
+/// The atmosphere's mix of the air's other gases (see `gases`).
+pub fn ambient_mix(a: Atmosphere) -> crate::gases::Mix {
+    let mut m = [0.0; crate::gases::NS];
+    match a {
+        Atmosphere::Argon => m[crate::gases::s::AR] = 1.0,
+        Atmosphere::CarbonDioxide => m[crate::gases::s::CO2] = 1.0,
+        _ => {}
+    }
+    m
 }
 
 /// A saved state, for undo.
@@ -653,6 +666,7 @@ pub struct Snapshot {
     gt: Vec<f32>,
     o2: Vec<f32>,
     /// Sparse: only cells away from the usual value.
+    sp: Vec<(u32, crate::gases::Mix)>,
     latent: Vec<(u32, f32)>,
     fuel: Vec<(u32, f32)>,
     soot: Vec<(u32, f32)>,
@@ -852,6 +866,7 @@ impl World {
             power: vec![0.0; n],
             gt: vec![settings.ambient; n],
             o2: vec![gas.o2; n],
+            sp: crate::gases::Shares::new(n, ambient_mix(settings.atmosphere)),
             soot: vec![0.0; n],
             u: vec![0.0; n],
             v: vec![0.0; n],
@@ -919,6 +934,8 @@ impl World {
                 out.aux[b] = self.aux[a];
                 out.gt[b] = self.gt[a];
                 out.o2[b] = self.o2[a];
+                let x = self.sp.mix(a);
+                out.sp.put(b, &x);
                 out.soot[b] = self.soot[a];
                 out.u[b] = self.u[a];
                 out.v[b] = self.v[a];
@@ -956,6 +973,7 @@ impl World {
             aux: self.aux.clone(),
             gt: self.gt.clone(),
             o2: self.o2.clone(),
+            sp: self.sp.odd_cells().into_iter().map(|i| (i as u32, self.sp.mix(i))).collect(),
             latent: sparse(&self.latent, 0.0),
             fuel: sparse(&self.fuel, 1.0),
             soot: sparse(&self.soot, 0.0),
@@ -978,6 +996,10 @@ impl World {
         self.aux.copy_from_slice(&s.aux);
         self.gt.copy_from_slice(&s.gt);
         self.o2.copy_from_slice(&s.o2);
+        self.sp.reset(self.mat.len(), ambient_mix(self.settings.atmosphere));
+        for &(i, x) in &s.sp {
+            self.sp.put(i as usize, &x);
+        }
         self.latent.fill(0.0);
         self.fuel.fill(1.0);
         self.soot.fill(0.0);
@@ -1397,6 +1419,7 @@ impl World {
         }
         self.gt.swap(a, b);
         self.o2.swap(a, b);
+        self.sp.swap(a, b);
         self.soot.swap(a, b);
         self.gd.swap(a, b);
         self.pr.swap(a, b);
@@ -1428,10 +1451,18 @@ impl World {
             }
         }
         let share = g / n.max(1) as f32;
+        let (o2i, spi) = (self.o2[i], self.sp.mix(i));
         for &j in &to[..n] {
             let gj = self.gd[j];
             let tj = self.t_gas_or_vapour(j).max(1.0);
             let ng = gj + share;
+            // (Its gases mixed into theirs, by amount.)
+            let (kj, ki) = (gj / ng, share / ng);
+            self.o2[j] = self.o2[j] * kj + o2i * ki;
+            for k in 0..crate::gases::NS {
+                let v = self.sp.get(j, k) * kj + spi[k] * ki;
+                self.sp.set(j, k, v);
+            }
             let nt = if self.settings.gas_heat { (gj * tj + share * t) / ng } else { tj };
             if mat::get(self.mat[j]).kind == Kind::Gas {
                 self.t[j] = nt;
@@ -1482,6 +1513,10 @@ impl World {
                 {
                     s += self.t_gas_or_vapour(j);
                     n += 1.0;
+                    if n == 1.0 {
+                        self.o2[a] = self.o2[j];
+                        self.sp.copy(j, a);
+                    }
                 }
             }
             if n > 0.0 {
@@ -1753,6 +1788,7 @@ impl World {
         self.power.fill(0.0);
         self.gt.fill(amb);
         self.o2.fill(gas.o2);
+        self.sp.reset(self.mat.len(), ambient_mix(self.settings.atmosphere));
         self.soot.fill(0.0);
         self.u.fill(0.0);
         self.v.fill(0.0);
@@ -1850,6 +1886,7 @@ impl World {
         self.settings.atmosphere = a;
         let gas = a.gas();
         self.o2.fill(gas.o2);
+        self.sp.reset(self.mat.len(), ambient_mix(a));
         self.gt.fill(self.settings.ambient);
         self.soot.fill(0.0);
         self.u.fill(0.0);
@@ -1877,8 +1914,17 @@ impl World {
         (0..self.mat.len()).filter(|&i| self.mat[i] == EMPTY).map(|i| c * self.gt[i] as f64).sum()
     }
 
+    /// Cells of m. For the air's gases (see `gases`), carried as shares
+    /// of the air, cells' worth (the room it would take at an atmosphere,
+    /// at its temperature; of oxygen and nitrogen, more than the air
+    /// holds); sulfur dioxide counting the trioxide.
     pub fn count(&self, m: Mat) -> usize {
-        self.mat.iter().filter(|&&x| x == m).count()
+        let cells = self.mat.iter().filter(|&&x| x == m).count();
+        if !crate::gases::carried(m) || self.settings.atmosphere.is_vacuum() {
+            return cells;
+        }
+        let a = crate::gases::made_volume(self, m);
+        cells + a.round() as usize
     }
 
     /// One frame: things move by `dt` seconds; heat, burning and phase
@@ -1906,6 +1952,8 @@ impl World {
         // phases meanwhile (on the gas as it was gathered: what they change
         // of it is kept by the hand-back), then the air handed back.
         crate::electro::trace(self, &live);
+        // Cells of the air's gases made since: into the air.
+        crate::gases::fold(self);
         let air = crate::air::begin(self, dt);
         let thermal = |w: &mut World| {
             crate::heat::conduct(w, dh);
@@ -1916,6 +1964,7 @@ impl World {
             crate::chem::step(w, dh);
             crate::electro::step(w, dh);
             crate::heat::phases(w);
+            crate::gases::condense(w);
         };
         thermal(self);
         self.each_layer(&live, thermal);

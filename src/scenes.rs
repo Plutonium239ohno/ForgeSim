@@ -350,23 +350,29 @@ pub fn engine(w: &mut World, cx: i32, g: i32) -> Option<EngineParts> {
     put(w, xl - 7, head - 8, xr + 7, head - 5, COOLER, 320);
     put(w, xl - 7, head - 5, xl - 4, pt_cool(top_bdc), COOLER, 320);
     put(w, xr + 4, head - 5, xr + 7, pt_cool(top_bdc), COOLER, 320);
-    // Ports: the bottom 10 cells of the stroke.
+    // Ports: the bottom of the stroke, the exhaust's taller than the
+    // intake's. Going down, the piston uncovers the exhaust first, and the
+    // burnt gas blows down out of it before the intake opens; otherwise
+    // the gas would blow back into the duct and light the charge there.
     let (pt, pb) = (top_bdc - 10, top_bdc);
     put(w, xl - 4, pt, xl, pb, EMPTY, 0);
-    put(w, xr, pt, xr + 4, pb, EMPTY, 0);
+    put(w, xr, pt - 3, xr + 4, pb, EMPTY, 0);
     // Intake duct to the left: a fan blowing in, and a spawner of alcohol
     // vapour at the port (the carburettor).
     let dl = xl - 34;
     put(w, dl, pt - 3, xl - 4, pt, iron, 0);
     put(w, dl, pb, xl - 4, pb + 3, iron, 0);
-    // (A fan's push adds up cell by cell: six deep, a blower.)
-    put(w, xl - 18, pt, xl - 12, pb, FAN, 0);
-    // (Set into the duct's floor, only their tops open: the mix about right.)
-    put(w, xl - 9, pb, xl - 6, pb + 1, SPAWNER, ALCOHOL_VAPOUR as u16);
+    // (A fan's push adds up cell by cell: ten deep, a blower, enough to
+    // sweep the burnt gas out.)
+    put(w, xl - 22, pt, xl - 12, pb, FAN, 0);
+    // (Set into the duct's roof, only their undersides open: the vapour,
+    // heavier than air, falls through the draught and mixes with it,
+    // rather than pooling on the floor.)
+    put(w, xl - 10, pt - 1, xl - 7, pt, SPAWNER, ALCOHOL_VAPOUR as u16);
     // Exhaust: a short pipe to the right, turning up.
-    put(w, xr + 4, pt - 3, xr + 16, pt, iron, 0);
+    put(w, xr + 4, pt - 6, xr + 16, pt - 3, iron, 0);
     put(w, xr + 4, pb, xr + 20, pb + 3, iron, 0);
-    put(w, xr + 16, pt - 30, xr + 17, pt, iron, 0);
+    put(w, xr + 16, pt - 30, xr + 17, pt - 3, iron, 0);
     put(w, xr + 20, pt - 30, xr + 21, pb, iron, 0);
     // A stand for the cylinder: brick legs down to the ground, clear of
     // the flywheel.

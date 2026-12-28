@@ -401,6 +401,16 @@ impl Canvas {
                             let smoke = [0.32, 0.31, 0.3];
                             c = [c[0] + (smoke[0] - c[0]) * s, c[1] + (smoke[1] - c[1]) * s, c[2] + (smoke[2] - c[2]) * s];
                         }
+                        // The air's other gases tint it, as much as there is.
+                        if let Some((g, a)) = forge_sim::gases::tint(w, i) {
+                            c = [c[0] + (g[0] / 255.0 - c[0]) * a, c[1] + (g[1] / 255.0 - c[1]) * a, c[2] + (g[2] / 255.0 - c[2]) * a];
+                        }
+                        // Dew: a mist of the liquid to come.
+                        if w.aux[i] != 0
+                            && let Some((col, a)) = forge_sim::gases::dew_look(w, i)
+                        {
+                            c = [c[0] + (col[0] - c[0]) * a, c[1] + (col[1] - c[1]) * a, c[2] + (col[2] - c[2]) * a];
+                        }
                         c
                     } else {
                         let v = 0.9 + 0.2 * (w.shade[i] as f32 / 255.0);

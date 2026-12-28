@@ -1207,6 +1207,9 @@ fn k_carry(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
     let x = i - y * a.w;
     let shf = final_sh();
     var d = vec4<f32>(0.0);
+    // (And the gas out through each face, for the air's other gases: see
+    // `spread`. Right after `out`.)
+    var mo = vec4<f32>(0.0);
     for (var e = 0u; e < 4u; e++) {
         let fc = face_of(x, y, e);
         let fx = qf(fc.is_x, fc.f);
@@ -1216,10 +1219,12 @@ fn k_carry(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
         let up = select(fc.sb, fc.sa, fx.x > 0.0);
         let l = select(1.0, B[a.lam + u32(max(up, 0))], up >= 0);
         let m = a.dt * fc.o * l * fx.x * s.x;
+        mo[e] = m;
         d.x -= m;
         d.z -= m * s.y;
         d.w -= m * s.z;
     }
+    put4(a.outp + 4u * a.n + 4u * i, mo);
     let q = qv(i32(i));
     let k = 1.0 / B[a.phi + i];
     let r = q + k * d;

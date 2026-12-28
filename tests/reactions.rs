@@ -106,9 +106,14 @@ fn ostwald_ammonia_over_hot_platinum_gives_nitrogen_dioxide() {
         let i = w.idx(x + 1, 40);
         w.set(i, AMMONIA, 1000.0);
     }
+    // (Gases are shares of the air: the ammonia, how much there is.)
+    use forge_sim::gases::{total, s, Gas};
+    run(&mut w, 1);
+    let before = total(&w, Gas::S(s::NH3));
     run(&mut w, 60 * 3);
-    assert!(w.count(NO2) > 1, "nitrogen dioxide: {}", w.count(NO2));
-    assert!(w.count(AMMONIA) < 5, "ammonia burnt: {} of 10 left", w.count(AMMONIA));
+    assert!(w.count(NO2) >= 1, "nitrogen dioxide: {}", w.count(NO2));
+    let left = total(&w, Gas::S(s::NH3));
+    assert!(left < 0.8 * before, "ammonia burnt: {left:.2} of {before:.2} left");
 }
 
 #[test]

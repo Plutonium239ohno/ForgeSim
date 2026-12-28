@@ -40,6 +40,16 @@ fn describe(w: &World, app: &App, i: usize, layer: u8) -> Vec<String> {
         } else {
             let s = (w.u[i] * w.u[i] + w.v[i] * w.v[i]).sqrt() * mat::DX * 100.0;
             let mut l = format!("{}  {} · O₂ {:.0} %", w.settings.atmosphere.name(), app.fmt_t(w.gt[i]), w.o2[i] * 100.0);
+            // The other gases in it, the most first.
+            let amb = forge_sim::world::ambient_mix(w.settings.atmosphere);
+            let mut gs: Vec<(usize, f32)> = (0..forge_sim::gases::NS).map(|k| (k, w.sp.get(i, k))).filter(|&(k, f)| f >= 0.005 && (f - amb[k]).abs() >= 0.005).collect();
+            gs.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (k, f) in gs.into_iter().take(3) {
+                l += &format!(" · {} {:.0} %", forge_sim::gases::formula(k), f * 100.0);
+            }
+            if let Some((name, f)) = forge_sim::gases::dew_of(w, i) {
+                l += &format!(" · {name} dew {:.0} %", f * 100.0);
+            }
             if s >= 0.5 {
                 l += &format!(" · {s:.0} cm/s");
             }

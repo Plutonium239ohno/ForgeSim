@@ -1129,10 +1129,12 @@ pub(super) fn limit(c: &Ctx, live: &Spans, qx: &[[f32; 4]], qy: &[[f32; 4]], sh:
 /// (nfu, nfv). Out: new gas, pressure (heat), oxygen and smoke amounts.
 #[allow(clippy::too_many_arguments)]
 #[inline]
-pub(super) fn carry(c: &Ctx, qx: &[[f32; 4]], qy: &[[f32; 4]], sh: &[[f32; 3]], lam: &[f32], x: usize, y: usize, dt: f32) -> [f32; 4] {
+pub(super) fn carry(c: &Ctx, qx: &[[f32; 4]], qy: &[[f32; 4]], sh: &[[f32; 3]], lam: &[f32], x: usize, y: usize, dt: f32) -> ([f32; 4], [f32; 4]) {
     let i = y * c.w + x;
     let mut d = [0.0f32; 4];
-    for (is_x, f, (a, b), o) in faces_of(c, x, y) {
+    // (And the gas out through each face, for the air's other gases.)
+    let mut mo = [0.0f32; 4];
+    for (e, (is_x, f, (a, b), o)) in faces_of(c, x, y).into_iter().enumerate() {
         let fx = if is_x { qx[f] } else { qy[f] };
         d[1] -= dt * o * fx[1];
         if fx[0] == 0.0 {
@@ -1144,11 +1146,199 @@ pub(super) fn carry(c: &Ctx, qx: &[[f32; 4]], qy: &[[f32; 4]], sh: &[[f32; 3]], 
             _ => 1.0,
         };
         let m = dt * o * l * m;
+        mo[e] = m;
         d[0] -= m;
         d[2] -= m * s[1];
         d[3] -= m * s[2];
     }
     // (Per its open share: the faces' fluxes are amounts.)
     let (q, k) = (c.q(Side::Cell(i)), 1.0 / c.phi[i]);
-    [q[0] + k * d[0], q[1] + k * d[1], q[2] + k * d[2], q[3] + k * d[3]]
+    ([q[0] + k * d[0], q[1] + k * d[1], q[2] + k * d[2], q[3] + k * d[3]], mo)
 }
+
+/// The air's other gases (see `gases`) carried across the faces with the
+/// gas: each face's gas out of a cell (`mf`, as `carry` worked it out)
+/// takes the gases of the cell it leaves as mixed with what comes into it
+/// (upwind, conservatively: what one cell loses its neighbour gains).
+/// `sp`: the shares as gathered; `out`: each cell's gas after; returns
+/// the shares after (over the spans `live`; the rest as they were).
+pub(super) fn spread(c: &Ctx, live: &Spans, sp: &[f32], mf: &[[f32; 4]], out: &[[f32; 4]], amb: &crate::gases::Mix, spm: &[bool], fw: usize, ks: &[usize]) -> Vec<f32> {
+    // (Only the gases there are anywhere; the rest are the atmosphere's
+    // everywhere, as they stay. Packed: kn of them a cell, `ks`.)
+    let kn = ks.len();
+    let mut res = sp.to_vec();
+    if kn == 0 {
+        return res;
+    }
+    let amb_rest: f32 = (0..crate::gases::NS).filter(|k| !ks.contains(k)).map(|k| amb[k]).sum();
+    let n = c.w * c.h;
+    let side_of = |i: usize, sides: (Side, Side)| -> Side {
+        match sides {
+            (Side::Cell(a), b) if a == i => b,
+            (a, _) => a,
+        }
+    };
+    let on = |i: usize, x: usize, y: usize| c.flows(i) && super::coarse::sp_on(spm, fw, x, y);
+    let ambk: Vec<f32> = ks.iter().map(|&k| amb[k]).collect();
+    let own = sp;
+    debug_assert_eq!(own.len(), n * kn);
+    // The gases each cell lets out: its own mixed with what comes in, the
+    // gases of what comes in as its neighbours let them out (implicit
+    // upwind: worked out over a few rounds; with a blast through it a cell
+    // can let out more gas than it held).
+    let mut mixed = own.to_vec();
+    let mut next = own.to_vec();
+    for _round in 0..SPREAD_ROUNDS {
+        let prev = &mixed;
+        next.par_chunks_mut(c.w * kn).enumerate().for_each(|(y, row)| {
+            let mut a = [0.0f32; crate::gases::NS];
+            for &(x0, x1) in spans_of(live, y) {
+                for x in x0..x1 {
+                    let i = y * c.w + x;
+                    if !on(i, x, y) {
+                        continue;
+                    }
+                    let g = c.g[i] * c.phi[i];
+                    for q in 0..kn {
+                        a[q] = own[i * kn + q] * g;
+                    }
+                    let mut tot = g;
+                    for (e, (_, _, sides, _)) in faces_of(c, x, y).into_iter().enumerate() {
+                        let m = mf[i][e];
+                        if m >= 0.0 {
+                            continue;
+                        }
+                        let from: &[f32] = match side_of(i, sides) {
+                            Side::Cell(j) => &prev[j * kn..j * kn + kn],
+                            Side::Wall => continue,
+                            _ => &ambk,
+                        };
+                        tot -= m;
+                        for q in 0..kn {
+                            a[q] -= m * from[q];
+                        }
+                    }
+                    if tot > 1e-12 {
+                        for q in 0..kn {
+                            row[x * kn + q] = (a[q] / tot).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+            }
+        });
+        std::mem::swap(&mut mixed, &mut next);
+    }
+    // What each cell has after; and what crosses the edge of the world,
+    // each way: the totals after should be the totals before and that.
+    let mut after_k = own.to_vec();
+    let edge: Vec<Vec<f64>> = after_k
+        .par_chunks_mut(c.w * kn)
+        .enumerate()
+        .map(|(y, row)| {
+            let mut net = vec![0.0f64; kn];
+            let mut a = [0.0f32; crate::gases::NS];
+            for &(x0, x1) in spans_of(live, y) {
+                for x in x0..x1 {
+                    let i = y * c.w + x;
+                    if !on(i, x, y) {
+                        continue;
+                    }
+                    let g = c.g[i] * c.phi[i];
+                    for q in 0..kn {
+                        a[q] = own[i * kn + q] * g;
+                    }
+                    for (e, (_, _, sides, _)) in faces_of(c, x, y).into_iter().enumerate() {
+                        let m = mf[i][e];
+                        if m == 0.0 {
+                            continue;
+                        }
+                        let nb = side_of(i, sides);
+                        let from: &[f32] = if m > 0.0 {
+                            &mixed[i * kn..i * kn + kn]
+                        } else {
+                            match nb {
+                                Side::Cell(j) => &mixed[j * kn..j * kn + kn],
+                                Side::Wall => continue,
+                                _ => &ambk,
+                            }
+                        };
+                        let out_of_world = !matches!(nb, Side::Cell(_));
+                        for q in 0..kn {
+                            a[q] -= m * from[q];
+                            if out_of_world {
+                                net[q] -= (m * from[q]) as f64;
+                            }
+                        }
+                    }
+                    let gn = out[i][0] * c.phi[i];
+                    if gn > 1e-12 {
+                        for q in 0..kn {
+                            row[x * kn + q] = (a[q] / gn).max(0.0);
+                        }
+                    }
+                }
+            }
+            net
+        })
+        .collect();
+    // Totals kept: before, plus what came in over the edge, is after.
+    let (before, after) = (0..c.h)
+        .into_par_iter()
+        .map(|y| {
+            let (mut b, mut a) = (vec![0.0f64; kn], vec![0.0f64; kn]);
+            for &(x0, x1) in spans_of(live, y) {
+                for x in x0..x1 {
+                    let i = y * c.w + x;
+                    if !on(i, x, y) {
+                        continue;
+                    }
+                    let (g0, g1) = ((c.g[i] * c.phi[i]) as f64, (out[i][0] * c.phi[i]) as f64);
+                    for q in 0..kn {
+                        b[q] += own[i * kn + q] as f64 * g0;
+                        a[q] += after_k[i * kn + q] as f64 * g1;
+                    }
+                }
+            }
+            (b, a)
+        })
+        .reduce(|| (vec![0.0f64; kn], vec![0.0f64; kn]), |(mut b1, mut a1), (b2, a2)| {
+            for q in 0..kn {
+                b1[q] += b2[q];
+                a1[q] += a2[q];
+            }
+            (b1, a1)
+        });
+    let mut scale = vec![1.0f32; kn];
+    for q in 0..kn {
+        let want = before[q] + edge.iter().map(|e| e[q]).sum::<f64>();
+        if after[q] > 1e-12 {
+            scale[q] = (want.max(0.0) / after[q]) as f32;
+        }
+    }
+    res.par_chunks_mut(c.w * kn).enumerate().for_each(|(y, row)| {
+        for &(x0, x1) in spans_of(live, y) {
+            for x in x0..x1 {
+                let i = y * c.w + x;
+                if !on(i, x, y) {
+                    continue;
+                }
+                let mut sum = 0.0;
+                for q in 0..kn {
+                    let v = (after_k[i * kn + q] * scale[q]).min(1.0);
+                    row[x * kn + q] = v;
+                    sum += v;
+                }
+                if sum + amb_rest > 1.0 && sum > 0.0 {
+                    let k1 = ((1.0 - amb_rest).max(0.0) / sum).min(1.0);
+                    for q in 0..kn {
+                        row[x * kn + q] *= k1;
+                    }
+                }
+            }
+        }
+    });
+    res
+}
+
+/// Rounds of working out the gases each air cell lets out (see `spread`).
+const SPREAD_ROUNDS: usize = 2;

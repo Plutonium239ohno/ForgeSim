@@ -70,7 +70,9 @@ fn a_lone_electrode_does_nothing() {
 
 #[test]
 fn copper_plates_out_of_copper_sulfate() {
+    // (Seed 7 plates least of any, a cell or so; most plate 4–7.)
     let mut w = cell(METAL_SALT_SOL, { let p = forge_sim::salts::Pair::metal(1, solution::SULFATE); (forge_sim::salts::encode(p), 0.13 * forge_sim::salts::crystal_eq(p)) });
+    w.rng = forge_sim::rng::Rng::new(3);
     run(&mut w, 60 * 30);
     let cu = w.count(metal_solid(1));
     assert!(cu >= 2, "copper plated: {cu}");

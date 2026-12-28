@@ -865,13 +865,33 @@ pub fn hydroxide_name(aux: u16) -> String {
 /// carbonate, sulfite, lime water going milky; ammonia with an acid: its
 /// ammonium salt). By the mole. True if it did (or will).
 pub fn absorb(w: &mut World, gi: usize, j: usize, dt: f32) -> bool {
-    let g = w.mat[gi];
-    let gmol = w.gd[gi].max(0.0) * MOL_PER_GD;
+    absorb_as(w, gi, None, j, dt)
+}
+
+/// The same for gas `k` (see `gases`) mixed in cell gi's air.
+pub fn absorb_gas(w: &mut World, gi: usize, k: usize, j: usize, dt: f32) -> bool {
+    absorb_as(w, gi, Some(k), j, dt)
+}
+
+fn absorb_as(w: &mut World, gi: usize, sp: Option<usize>, j: usize, dt: f32) -> bool {
+    let (g, gmol) = match sp {
+        Some(k) => (crate::gases::mat_of(k).0, crate::gases::mol(w, gi, crate::gases::Gas::S(k))),
+        None => (w.mat[gi], w.gd[gi].max(0.0) * MOL_PER_GD),
+    };
+    let use_gas = |w: &mut World, gi: usize, mol: f32| match sp {
+        Some(k) => {
+            crate::gases::take(w, gi, crate::gases::Gas::S(k), mol / MOL_PER_GD);
+        }
+        None => use_gas(w, gi, mol),
+    };
     // Equivalents a litre the gas makes: what it dissolves as, and with
     // what it reacts.
     let liq = ions_at(w, j);
     let water = w.mat[j] == WATER;
-    let trioxide = g == SO2 && w.aux[gi] == 1;
+    let trioxide = g == SO2 && match sp {
+        Some(k) => k == crate::gases::s::SO3,
+        None => w.aux[gi] == 1,
+    };
     // (Dissolving as: pair, eq a mole of gas.)
     let dissolve: Option<(Pair, f32)> = match g {
         // 3 NO₂ + H₂O → 2 HNO₃ + NO.

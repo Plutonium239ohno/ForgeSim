@@ -104,7 +104,8 @@ fn vapour_on_a_layer_joins_the_worlds_air() {
     let n = on(&w, 1, STEAM);
     run(&mut w, 3);
     assert!(on(&w, 1, STEAM) < n / 4, "out of layer 1: {}", on(&w, 1, STEAM));
-    assert!(on(&w, 0, STEAM) + on(&w, 0, WATER) > n / 2, "into the world");
+    // (In the world's air: as a share of it, counted in cells' worth.)
+    assert!(w.count(STEAM) + on(&w, 0, WATER) > n / 2, "into the world: {} of {n}", w.count(STEAM));
 }
 
 #[test]

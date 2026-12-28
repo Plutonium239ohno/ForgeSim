@@ -235,7 +235,8 @@ fn engine_runs_on_fuel_and_stalls_without() {
     use forge_sim::scenes;
     let run = |fuel: bool| {
         // (Seed 2. Combustion is chaotic: over seeds 2 to 6 it runs at
-        // 22 to 33 rad/s, 26 on average.)
+        // 21 to 23 rad/s, misfiring now and then on the burnt gas left in
+        // the cylinder.)
         let mut w = World::new(778, 450, Settings::default(), 2);
         w.clear();
         for y in 444..450 {
