@@ -132,6 +132,9 @@ pub struct Gpu {
     nblocks: usize,
     /// The solve's blocks' wrap flag, as last set.
     wrap: Option<bool>,
+    /// The air grid's shape as last sent up (open shares, gravity, fans,
+    /// faces' open shares: φ to ay in B), to send only what changed.
+    fixed: Vec<f32>,
 }
 
 /// A slot for a world's GPU air (not copied with the world: a copy makes
@@ -250,7 +253,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 5, resource: c.as_entire_binding() },
             ],
         });
-        Gpu { w, h, solver, lay, u_cf, u_tiles, u_mv, u_grp, tw, th, stw, sth, b, u, c, stage, uni, group, nblocks, wrap: None }
+        Gpu { w, h, solver, lay, u_cf, u_tiles, u_mv, u_grp, tw, th, stw, sth, b, u, c, stage, uni, group, nblocks, wrap: None, fixed: Vec::new() }
     }
 
     /// The parameter blocks for this step.
@@ -402,21 +405,80 @@ pub fn begin(slot: &mut Slot, co: &coarse::Coarse, fu: &[f32], fv: &[f32], s: &S
     let t0 = std::time::Instant::now();
     let q = &d.queue;
     let l = g.lay;
-    // The air grid up: one stretch of B (g to fv, in this order), filled
-    // by all the threads straight into the queue's staging memory.
-    {
-        let srcs: [&[f32]; 12] = [&co.g, &co.p, &co.tg, &co.o2, &co.soot, &co.phi, bytemuck::cast_slice(&co.grav), bytemuck::cast_slice(&co.fan), &co.ax, &co.ay, fu, fv];
+    // The air grid up: what changes every step (g to soot, and the faces'
+    // flows) in stretches of B, filled by all the threads straight into
+    // the queue's staging memory; its shape (φ to ay) only where it
+    // changed since it was last sent.
+    let up = |q: &wgpu::Queue, at: u32, srcs: &[&[f32]]| -> Option<()> {
         let total: usize = srcs.iter().map(|s| s.len()).sum();
-        debug_assert_eq!(l.g as usize + total, l.fv as usize + fv.len());
-        let mut view = q.write_buffer_with(&g.b, l.g as u64 * 4, wgpu::BufferSize::new(total as u64 * 4).expect("size"))?;
+        let mut view = q.write_buffer_with(&g.b, at as u64 * 4, wgpu::BufferSize::new(total as u64 * 4)?)?;
         let mut rest = view.slice(..);
         let mut parts = Vec::with_capacity(srcs.len());
-        for src in srcs {
+        for &src in srcs {
             let (a, b) = rest.split_at(src.len() * 4);
             parts.push((a, src));
             rest = b;
         }
         parts.into_par_iter().for_each(|(mut dst, src)| dst.copy_from_slice(bytemuck::cast_slice(src)));
+        Some(())
+    };
+    debug_assert_eq!(l.g as usize + co.g.len() * 5, l.phi as usize);
+    up(q, l.g, &[&co.g, &co.p, &co.tg, &co.o2, &co.soot])?;
+    up(q, l.fu, &[fu, fv])?;
+    {
+        let shape: [&[f32]; 5] = [&co.phi, bytemuck::cast_slice(&co.grav), bytemuck::cast_slice(&co.fan), &co.ax, &co.ay];
+        let total: usize = shape.iter().map(|s| s.len()).sum();
+        debug_assert_eq!(l.phi as usize + total, l.fu as usize);
+        let fresh = g.fixed.len() != total;
+        if fresh {
+            g.fixed = shape.concat();
+            q.write_buffer(&g.b, l.phi as u64 * 4, bytemuck::cast_slice(&g.fixed));
+        } else {
+            // (Compared a chunk at a time, side by side; the chunks that
+            // differ sent, runs of them together.)
+            const CHUNK: usize = 1024;
+            let mut offs = Vec::with_capacity(shape.len());
+            let mut o = 0;
+            for s in shape {
+                offs.push(o);
+                o += s.len();
+            }
+            let fixed = &mut g.fixed;
+            let changed: Vec<bool> = fixed
+                .par_chunks_mut(CHUNK)
+                .enumerate()
+                .map(|(c, dst)| {
+                    let a = c * CHUNK;
+                    let mut diff = false;
+                    for (k, s) in shape.iter().enumerate() {
+                        let (s0, s1) = (offs[k], offs[k] + s.len());
+                        let (lo, hi) = (a.max(s0), (a + dst.len()).min(s1));
+                        if lo < hi {
+                            let src = &s[lo - s0..hi - s0];
+                            let d = &mut dst[lo - a..hi - a];
+                            if d != src {
+                                d.copy_from_slice(src);
+                                diff = true;
+                            }
+                        }
+                    }
+                    diff
+                })
+                .collect();
+            let mut c = 0;
+            while c < changed.len() {
+                if !changed[c] {
+                    c += 1;
+                    continue;
+                }
+                let start = c;
+                while c < changed.len() && changed[c] {
+                    c += 1;
+                }
+                let (a, b) = (start * CHUNK, (c * CHUNK).min(total));
+                q.write_buffer(&g.b, (l.phi as usize + a) as u64 * 4, bytemuck::cast_slice(&g.fixed[a..b]));
+            }
+        }
     }
     // (Flags as bytes, padded to whole words.)
     let mut cf = co.cf.clone();
