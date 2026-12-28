@@ -477,7 +477,7 @@ fn burn_gases(w: &mut World, k: &Ctx) {
     if !FUELS.iter().any(|f| w.sp.has(f.k)) {
         return;
     }
-    let cells: Vec<usize> = w.awake_where(|i| fuelled(w, i));
+    let cells: Vec<usize> = w.awake_where_par(|i| fuelled(w, i));
     if cells.is_empty() {
         return;
     }
@@ -514,8 +514,8 @@ fn burn_gas(w: &mut World, i: usize, k: &Ctx, front: bool) -> bool {
             continue;
         }
         let (ignite, flash) = lights(f.k);
-        let near = *flame.get_or_insert_with(|| flame_within(w, cx, cy, 2));
-        let lit = (near && t >= flash && x >= f.lean * bw) || (!front && t >= ignite && {
+        // (The flame looked for last: most cells are too lean to light.)
+        let lit = (t >= flash && x >= f.lean * bw && *flame.get_or_insert_with(|| flame_within(w, cx, cy, 2))) || (!front && t >= ignite && {
             // (Hot enough by itself: after a delay, shorter the hotter.)
             let real_dt = k.dt / w.settings.heat_speed.max(1.0);
             let delay = IGNITION_DELAY * (-(t - ignite) / IGNITION_EFOLD).exp();

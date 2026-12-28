@@ -200,6 +200,10 @@ pub struct Bufs {
     /// cells' other gases.
     mf: Vec<[f32; 4]>,
     spt: Vec<f32>,
+    /// The air's other gases after the step, per air cell, and scratch
+    /// for working it out (see `flow::spread`).
+    spn: Vec<f32>,
+    spx: [Vec<f32>; 3],
     /// The flow across each face of the air grid (see `flow`): x-faces,
     /// w + 1 a row (the face at the left of each cell, then the right
     /// edge's), and y-faces, h + 1 rows of w (the face above each cell,
@@ -326,12 +330,16 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
     // Worked on: tiles awake, or changed so far this step, and those beside
     // them (a neighbour's change alters a cell's neighbours). The rest
     // haven't changed: as they were, the air there asleep.
-    let proc: Vec<bool> = if first || w.act.awake.len() != tw * th {
-        vec![true; tw * th]
+    // Of those, the cells' flags are rebuilt only where the world changed
+    // (or a layer's), and the tiles about them: elsewhere they stand as
+    // last step's, and the air there is only looked at, to see if it's
+    // still (a stirred room over an unchanged world costs little).
+    let (proc, rebuild): (Vec<bool>, Vec<bool>) = if first || w.act.awake.len() != tw * th || w.air_awake.len() != tw * th {
+        (vec![true; tw * th], vec![true; tw * th])
     } else {
         let mut c = w.act.changed_now();
         for (k, a) in w.act.awake.iter().enumerate() {
-            c[k] |= *a || w.air_awake.get(k).copied().unwrap_or(false);
+            c[k] |= *a;
         }
         // (And where a layer's walls may have changed.)
         for l in w.layers.iter().filter(|l| l.used > 0) {
@@ -339,7 +347,12 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
                 c[k] |= ch || l.act.awake[k];
             }
         }
-        w.act.grown(&c, wrap)
+        let rebuild = w.act.grown(&c, wrap);
+        let mut a = c;
+        for (k, v) in a.iter_mut().enumerate() {
+            *v = rebuild[k] || w.air_awake[k];
+        }
+        (w.act.grown(&a, wrap), rebuild)
     };
     // The layers' fixed walls shut the air at their cells too (one air for
     // all). (Not their moving parts: a connecting rod on a layer runs over
@@ -349,6 +362,21 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
     // And their fans and turbines work the air as the world's do.
     let parts: Vec<(&[mat::Mat], &[u16], &[u16])> = w.layers.iter().filter(|l| l.used > 0).map(|l| (&l.mat[..], &l.aux[..], &l.body[..])).collect();
     let wr: &World = w;
+    // Whether the air at open cell i (flags c, neighbours bits; the row
+    // below's start dn) is anything but still atmosphere.
+    let stirred = |i: usize, x: usize, c: u8, bits: u8, dn: Option<usize>| {
+        let p = wr.pr[i];
+        let t = if c & F_VAPOUR != 0 { wr.t[i] } else { wr.gt[i] };
+        wr.u[i].abs() + wr.v[i].abs() > EPS_V
+            || (heat_on && (t - amb).abs() > EPS_T)
+            || wr.soot[i] > EPS_SOOT
+            || (wr.o2[i] - o2_amb).abs() > EPS_O2
+            || sp_cols.iter().any(|&(k, c)| (c[i] - sp_amb[k]).abs() > EPS_O2)
+            || c & (F_FAN | F_TURBINE) != 0
+            || (bits & OPEN_BIT != 0 && (wr.pr[i + if x + 1 < width { 1 } else { 0 }] - p).abs() > EPS_P)
+            || (bits & (OPEN_BIT << 2) != 0 && dn.is_some_and(|d| (wr.pr[d + x] - p).abs() > EPS_P))
+            || (bits & 0xf0 != 0 && (p - 1.0).abs() > EPS_P)
+    };
     let rows: Vec<(Vec<bool>, Vec<usize>)> = m
         .par_chunks_mut(width * TILE)
         .zip(f.par_chunks_mut(width * TILE))
@@ -362,7 +390,7 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
             let rows_here = mc.len() / width;
             // (The stretches of tiles worked on, side by side ones joined.)
             let mut runs: Vec<(usize, usize)> = Vec::new();
-            for tx in (0..tw).filter(|&tx| proc[ty * tw + tx]) {
+            for tx in (0..tw).filter(|&tx| rebuild[ty * tw + tx]) {
                 let (a, b) = (tx * TILE, ((tx + 1) * TILE).min(width));
                 match runs.last_mut() {
                     Some(r) if r.1 == a => r.1 = b,
@@ -436,17 +464,24 @@ fn refresh_open(w: &mut World, b: &mut Bufs) -> (Spans, Spans) {
                         }
                         fc[k] = bits;
                         if o && !act[tx] {
-                            let p = wr.pr[i];
-                            let t = if c & F_VAPOUR != 0 { wr.t[i] } else { wr.gt[i] };
-                            act[tx] = wr.u[i].abs() + wr.v[i].abs() > EPS_V
-                                || (heat_on && (t - amb).abs() > EPS_T)
-                                || wr.soot[i] > EPS_SOOT
-                                || (wr.o2[i] - o2_amb).abs() > EPS_O2
-                                || sp_cols.iter().any(|&(k, c)| (c[i] - sp_amb[k]).abs() > EPS_O2)
-                                || c & (F_FAN | F_TURBINE) != 0
-                                || (bits & OPEN_BIT != 0 && (wr.pr[i + if x + 1 < width { 1 } else { 0 }] - p).abs() > EPS_P)
-                                || (bits & (OPEN_BIT << 2) != 0 && dn.is_some_and(|d| (wr.pr[d + x] - p).abs() > EPS_P))
-                                || (bits & 0xf0 != 0 && (p - 1.0).abs() > EPS_P);
+                            act[tx] = stirred(i, x, c, bits, dn);
+                        }
+                    }
+                }
+            }
+            // The rest worked on: their flags as they were, only whether
+            // the air there is still (to the first cell that isn't).
+            for tx in (0..tw).filter(|&tx| proc[ty * tw + tx] && !rebuild[ty * tw + tx]) {
+                let (xa, xb) = (tx * TILE, ((tx + 1) * TILE).min(width));
+                'tile: for r in 0..rows_here {
+                    let y = ty * TILE + r;
+                    let (_, dn) = row_nbs(y, width, h, wrap);
+                    for x in xa..xb {
+                        let k = r * width + x;
+                        let c = cc[k];
+                        if c & F_OPEN != 0 && stirred(base + k, x, c, fc[k], dn) {
+                            act[tx] = true;
+                            break 'tile;
                         }
                     }
                 }
@@ -960,7 +995,7 @@ pub fn finish(w: &mut World, p: Pending) {
     let dt = push.dt;
     let (vmax, vmax_f) = (push.vmax, 2.0 * push.vmax);
     let tw = fw.div_ceil(TILE);
-    let Bufs { cf: fcf, nt, co, out, mf, fu, fv, cu, cv, spt, .. } = &mut b;
+    let Bufs { cf: fcf, nt, co, out, mf, fu, fv, cu, cv, spt, spn, spx, .. } = &mut b;
     // The air's other gases, carried as the gas was. (The gases there
     // are: as gathered, and those put in meanwhile; where they are, as
     // gathered and as they are now, after the rest of the step.)
@@ -971,7 +1006,7 @@ pub fn finish(w: &mut World, p: Pending) {
             *a |= *b;
         }
     }
-    let spn = {
+    {
         let c = flow::Ctx {
             w: co.w,
             h: co.h,
@@ -992,14 +1027,16 @@ pub fn finish(w: &mut World, p: Pending) {
             grav: &co.grav,
             fan: &co.fan,
         };
-        flow::spread(&c, &clive, &co.sp, mf, out, &crate::world::ambient_mix(w.settings.atmosphere), &co.spm, fw, &co.sp_k)
-    };
+        flow::spread(&c, &clive, &co.sp, mf, out, &crate::world::ambient_mix(w.settings.atmosphere), &co.spm, fw, &co.sp_k, spn, spx);
+    }
+    let spn = &*spn;
     // Back to the world's cells.
     {
         let take = |v: &mut Vec<f32>| std::mem::take(v);
         let mut o = coarse::Out { gd: take(&mut w.gd), gt: take(&mut w.gt), t: take(&mut w.t), pr: take(&mut w.pr), soot: take(&mut w.soot), u: take(&mut w.u), v: take(&mut w.v), power: take(&mut w.power), o2: take(nt), cu: take(cu), cv: take(cv), sp: std::mem::take(&mut w.sp) };
         let k = coarse::Back { amb, heat_on, dt, vmax: vmax_f, decay: 1.0 - 0.12 * dt, ke: 0.5 * gas.rho * VOL * w.gas_factor() * DX * DX, cg_unit: w.gas_capacity() };
-        let tot = coarse::species_totals(w, fcf, &clive, co, out, &spn, mf, &o.sp, &o.gd);
+        let cms = coarse::mask_spans(&clive, &co.spm, fw, CT);
+        let tot = coarse::species_totals(w, fcf, &cms, co, out, spn, mf, &o.sp, &o.gd);
         coarse::hand_back(w, fcf, &clive, co, out, &tot, fu, fv, &mut o, &k);
         w.gd = o.gd;
         w.gt = o.gt;
@@ -1067,8 +1104,9 @@ pub fn finish(w: &mut World, p: Pending) {
         w.o2 = o2;
         // The air's other gases spread the same way.
         use crate::gases::NS;
-        // (Packed: only the gases there are, kn a cell. All of it: the
-        // cells beside the spans are read too.)
+        // (Packed: only the gases there are, kn a cell; only where they
+        // are, the tiles of `spm`, which are all that change. A cell beside
+        // them is read from its column, as it stays.)
         let ks = &co.sp_k[..];
         let kn = ks.len();
         let amb_all = crate::world::ambient_mix(w.settings.atmosphere);
@@ -1076,10 +1114,13 @@ pub fn finish(w: &mut World, p: Pending) {
         if kn > 0 {
             spt.resize(w.sp.len() * kn, 0.0);
             let cols: Vec<&[f32]> = ks.iter().map(|&k| w.sp.col(k).unwrap_or(&[])).collect();
+            let (spm, tw) = (&co.spm, fw.div_ceil(TILE));
             spt.par_chunks_mut(fw * kn).enumerate().for_each(|(y, d)| {
-                for x in 0..fw {
-                    for q in 0..kn {
-                        d[x * kn + q] = cols[q][y * fw + x];
+                for tx in (0..tw).filter(|&tx| spm[(y / TILE) * tw + tx]) {
+                    for x in tx * TILE..((tx + 1) * TILE).min(fw) {
+                        for q in 0..kn {
+                            d[x * kn + q] = cols[q][y * fw + x];
+                        }
                     }
                 }
             });
@@ -1092,10 +1133,11 @@ pub fn finish(w: &mut World, p: Pending) {
         // (Each row writes its own cells of the columns.)
         let pcols: Vec<coarse::PM> = ks.iter().map(|&k| coarse::PM(sp.col_mut(k).as_mut_ptr())).collect();
         let pcols = &pcols[..];
+        let fms = coarse::mask_spans(&live, spm, fw, TILE);
         (0..if kn > 0 { fh } else { 0 }).into_par_iter().for_each(|y| {
             let (up, dn) = row_nbs(y, fw, fh, wrap);
             let row = y * fw;
-            for &(x0, x1) in spans_of(&live, y) {
+            for &(x0, x1) in spans_of(&fms, y) {
                 for x in x0..x1 {
                     let i = row + x;
                     let ci = cf[i];
@@ -1111,6 +1153,7 @@ pub fn finish(w: &mut World, p: Pending) {
                     }
                     let mut d = [0.0f32; NS];
                     let mut any = false;
+                    let mut edge_x = [0.0f32; NS];
                     let own = &st[i * kn..i * kn + kn];
                     let si = uu[i].abs() + vv[i].abs();
                     for k in 0..4 {
@@ -1121,7 +1164,16 @@ pub fn finish(w: &mut World, p: Pending) {
                             if cf[j] & F_SEALED != 0 || gdv[j] <= 0.0 {
                                 continue;
                             }
-                            (pi.min(perm(cf[j])) * gi.min(gdv[j]) / gi * eddy(si.max(uu[j].abs() + vv[j].abs()), dt), &st[j * kn..j * kn + kn])
+                            let wt = pi.min(perm(cf[j])) * gi.min(gdv[j]) / gi * eddy(si.max(uu[j].abs() + vv[j].abs()), dt);
+                            if spm[((j / fw) / TILE) * tw + (j % fw) / TILE] {
+                                (wt, &st[j * kn..j * kn + kn])
+                            } else {
+                                // SAFETY: outside the tiles worked on, read only.
+                                for q in 0..kn {
+                                    edge_x[q] = unsafe { *pcols[q].0.add(j) };
+                                }
+                                (wt, &edge_x[..kn])
+                            }
                         } else if fl & (OUT_BIT << k) != 0 {
                             (pi * eddy(si, dt), &amb_sp[..])
                         } else {

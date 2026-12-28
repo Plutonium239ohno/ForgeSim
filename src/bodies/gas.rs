@@ -223,6 +223,9 @@ pub fn pressure(w: &mut World) {
                 }
                 moles += w.gd[i] as f64;
                 heat += w.gd[i] as f64 * w.t_gas_or_vapour(i).max(1.0) as f64;
+                if w.sealed[i] {
+                    w.mark(i);
+                }
                 w.sealed[i] = false;
             }
             if moles > 0.0 {
@@ -249,6 +252,9 @@ pub fn pressure(w: &mut World) {
                 } else if w.gd[i] < 0.0 {
                     // Newly open onto the room: the air around fills it.
                     w.gd[i] = w.pr[i].max(0.0) * amb / w.t_gas_or_vapour(i).max(1.0);
+                }
+                if w.sealed[i] {
+                    w.mark(i);
                 }
                 w.sealed[i] = false;
             }
@@ -316,6 +322,9 @@ pub fn pressure(w: &mut World) {
             }
         }
         for &i in &cells {
+            if !w.sealed[i] {
+                w.mark(i);
+            }
             w.sealed[i] = true;
             sealed_cells.push(i as u32);
         }

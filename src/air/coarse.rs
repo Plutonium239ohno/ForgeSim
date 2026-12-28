@@ -299,6 +299,24 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
         c.sp0.clear();
         c.sp.resize(n * kn, 0.0);
         c.sp0.resize(n * kn, 0.0);
+        // The tiles the gases may be in: where they were last step and
+        // the tiles about them (in a step they go no further), and where
+        // the world is awake or has changed (gas made, dew fallen). Elsewhere
+        // the air is the atmosphere's.
+        let tile = crate::world::TILE;
+        let (tw, th) = (fw.div_ceil(tile), fh.div_ceil(tile));
+        let wrap_e = w.settings.edges == crate::world::Edges::Wrap;
+        let cand: Vec<bool> = if c.spm.len() == tw * th && w.act.awake.len() == tw * th {
+            let mut v = dilate(&c.spm, tw, th, wrap_e);
+            for (k, ch) in w.act.changed_now().into_iter().enumerate() {
+                v[k] |= ch || w.act.awake[k];
+            }
+            v
+        } else {
+            vec![true; tw * th]
+        };
+        let cand = &cand[..];
+        let h_amb = crate::gases::heaviness(ao2, &amix, amb_w).max(0.05);
         let Coarse { map, sp, sp0, tm, tg, o2, sum0, .. } = c;
         let map = &*map;
         let o2 = &*o2;
@@ -324,9 +342,9 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
                 for &(x0, x1) in cspans_of(live, cy) {
                     for cx in x0..x1 {
                         let ci = cy * cw + cx;
-                        if kn == 0 {
+                        if kn == 0 || !cand[(2 * cy / tile) * tw + 2 * cx / tile] {
                             tmr[cx] = tgr[cx];
-                            tgr[cx] /= crate::gases::heaviness(o2[ci], &amix, amb_w).max(0.05);
+                            tgr[cx] /= if (o2[ci] - ao2).abs() > 1e-6 { crate::gases::heaviness(o2[ci], &amix, amb_w).max(0.05) } else { h_amb };
                             continue;
                         }
                         let mut gs = 0.0f32;
@@ -368,6 +386,15 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
             });
         // Gases no longer anywhere (but at the atmosphere's share): their
         // columns let go (see `drop`), the rest kept.
+        // (Looked for over the tiles it might be in: before letting one go,
+        // all of it looked at, so none is ever lost.)
+        let mut there = there;
+        for q in 0..kn {
+            if !there[q] {
+                let a = amix[ks[q]];
+                there[q] = cols[q].par_iter().any(|&v| (v - a).abs() > 1e-7);
+            }
+        }
         let keep: Vec<usize> = (0..kn).filter(|&q| there[q]).collect();
         c.drop = (0..kn).filter(|&q| !there[q]).map(|q| ks[q]).collect();
         c.sp_k = ks.clone();
@@ -377,8 +404,6 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
         }
         // And where they are.
         let kn = c.sp_k.len();
-        let tile = crate::world::TILE;
-        let (tw, th) = (fw.div_ceil(tile), fh.div_ceil(tile));
         let mut has = vec![false; tw * th];
         if kn > 0 {
             let rows: Vec<Vec<usize>> = (0..c.h)
@@ -386,6 +411,9 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
                 .map(|cy| {
                     let mut v = Vec::new();
                     for cx in 0..cw {
+                        if !cand[(2 * cy / tile) * tw + 2 * cx / tile] {
+                            continue;
+                        }
                         let ci = cy * cw + cx;
                         if (0..kn).any(|q| (c.sp[ci * kn + q] - amix[c.sp_k[q]]).abs() > 1e-7) {
                             let t = (2 * cy / tile) * tw + 2 * cx / tile;
@@ -407,6 +435,9 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
         let dew: Vec<usize> = (0..tw * th)
             .into_par_iter()
             .filter(|&t| {
+                if !cand[t] {
+                    return false;
+                }
                 let (tx, ty) = (t % tw, t / tw);
                 (ty * tile..((ty + 1) * tile).min(fh)).any(|y| (tx * tile..((tx + 1) * tile).min(fw)).any(|x| {
                     let i = y * fw + x;
@@ -943,15 +974,48 @@ pub(super) fn species_totals(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, ou
         }
     }
     if k.iter().any(|&v| v != 1.0) {
-        tot.par_chunks_mut(nk).for_each(|t| {
-            for z in 0..nk {
-                t[z] *= k[z];
+        // (Over the spans: nothing elsewhere.)
+        tot.par_chunks_mut(cw * nk).enumerate().for_each(|(cy, row)| {
+            for &(x0, x1) in cspans_of(live, cy) {
+                for t in row[x0 * nk..x1 * nk].chunks_mut(nk) {
+                    for z in 0..nk {
+                        t[z] *= k[z];
+                    }
+                }
             }
         });
     }
     tot
 }
 
+
+/// The parts of the spans `live` (a list of stretches per row of tiles,
+/// in cells `unit` to a tile side: the world's TILE, or the air grid's CT)
+/// over the tiles of `spm` (the world's tiles, `fw` wide): where the air's
+/// other gases are, all their work is done.
+pub(super) fn mask_spans(live: &Spans, spm: &[bool], fw: usize, unit: usize) -> Spans {
+    let tw = fw.div_ceil(crate::world::TILE);
+    live.iter()
+        .enumerate()
+        .map(|(ty, row)| {
+            let mut v: Vec<(usize, usize)> = Vec::new();
+            for &(x0, x1) in row {
+                let mut tx = x0 / unit;
+                while tx * unit < x1 {
+                    if spm.get(ty * tw + tx).copied().unwrap_or(true) {
+                        let (a, b) = (x0.max(tx * unit), x1.min((tx + 1) * unit));
+                        match v.last_mut() {
+                            Some(r) if r.1 == a => r.1 = b,
+                            _ => v.push((a, b)),
+                        }
+                    }
+                    tx += 1;
+                }
+            }
+            v
+        })
+        .collect()
+}
 
 /// Is the air cell (cx, cy) in a tile whose gases are worked on (see
 /// `Coarse::spm`)? (World width fw.)

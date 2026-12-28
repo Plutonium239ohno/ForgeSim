@@ -809,6 +809,23 @@ impl World {
         out
     }
 
+    /// As `awake_where`, the rows looked at side by side (in the same
+    /// order): for a test run on many cells to pick out a few.
+    pub fn awake_where_par(&self, f: impl Fn(usize) -> bool + Sync) -> Vec<usize> {
+        use rayon::prelude::*;
+        let rows: Vec<Vec<usize>> = (0..self.h)
+            .into_par_iter()
+            .map(|y| {
+                let mut out = Vec::new();
+                for &(x0, x1) in &self.act.spans[y / TILE] {
+                    out.extend((y * self.w + x0..y * self.w + x1).filter(|&i| f(i)));
+                }
+                out
+            })
+            .collect();
+        rows.concat()
+    }
+
     /// Whether cell i's tile is awake this step.
     #[inline]
     pub fn awake_at(&self, i: usize) -> bool {

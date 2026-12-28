@@ -154,15 +154,20 @@ pub fn step(w: &mut World, dh: f32) {
     let n = w.mat.len();
     let mut blasts: Vec<(usize, Blast)> = Vec::new();
     let _ = n;
+    // ---- The gases mixed in the air ----
+    // (The cells holding any that react picked out side by side first: of
+    // the many empty cells awake, few.)
+    for i in w.awake_where_par(|i| crate::airchem::active(w, i)) {
+        crate::airchem::step(w, i, dh);
+    }
     w.each_awake(|w, i| {
         let m = w.mat[i];
         // ---- Liquids seeping into powders they react with ----
         if mat::lite()[m as usize].kind == mat::Kind::Liquid && crate::acid::seep(w, i, dh) && w.mat[i] != m {
             return;
         }
-        // ---- The gases mixed in the air ----
+        // (The air's gases: after, below.)
         if m == EMPTY {
-            crate::airchem::step(w, i, dh);
             return;
         }
         if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) && !(m == SAND && w.t[i] > 1420.0) && !(m == STEAM && w.t[i] > 700.0) {

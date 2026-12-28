@@ -328,6 +328,9 @@ pub(super) fn restamp(w: &mut World, from: &[(V2, f32)]) {
                 w.t[i] = w.gt[i];
             }
             w.seen[i] = 0;
+            if w.sealed[i] != w.sealed[j] {
+                w.mark(i);
+            }
             w.sealed[i] = w.sealed[j];
             if w.sealed[i] {
                 w.bodies.stray_sealed.push(i as u32);

@@ -30,6 +30,9 @@ const N8: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), 
 const TRACE: f32 = 2e-3;
 
 /// Gases that react with something (cells holding none are skipped).
+/// The gases that react with each other or over a catalyst (Haber,
+/// ammonia, contact process, hydrogen and chlorine, ammonium chloride).
+const GAS_PHASE: [usize; 5] = [s::H2, s::NH3, s::SO2, s::CL2, s::HCL];
 const ACTIVE: [usize; 11] = [s::STEAM, s::CO2, s::CO, s::H2, s::NH3, s::HCL, s::CL2, s::SO2, s::SO3, s::NO2, s::BR2];
 
 /// Does cell i's gas hold anything that may react?
@@ -81,12 +84,17 @@ pub fn step(w: &mut World, i: usize, dh: f32) -> bool {
     }
     let dt = dh / w.settings.heat_speed.max(1.0);
     let t = w.gt[i];
-    let x = w.sp.mix(i);
-    let mut any = false;
     // A side picked a step: what's there.
     let (cx, cy) = (i % w.w, i / w.w);
     let (dx, dy) = N4[w.rng.below(4)];
     let j = w.nb(cx, cy, dx, dy);
+    // (Open air beside it, and none of the gases that react with each
+    // other or a catalyst: nothing to do. Most cells, the cheap way.)
+    if j.is_none_or(|j| w.mat[j] == EMPTY) && GAS_PHASE.iter().all(|&k| !w.sp.has(k) || w.sp.get(i, k) <= TRACE) {
+        return false;
+    }
+    let x = w.sp.mix(i);
+    let mut any = false;
     // ---- Into the liquid beside it ----
     if let Some(j) = j
         && mat::get(w.mat[j]).kind == Kind::Liquid
