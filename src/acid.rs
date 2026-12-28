@@ -945,3 +945,112 @@ fn use_gas(w: &mut World, gi: usize, mol: f32) {
         w.clear_cell(gi);
     }
 }
+
+// ---- Soaking in: a liquid seeps into a powder it reacts with ----
+
+/// Most of a powder's neighbours (of 8) that may be liquid: about a third
+/// of a pile is gaps, and a soaked one holds no more.
+const SOAK_FULL: usize = 2;
+/// How fast a liquid seeps into a powder (swaps a second, downwards; a
+/// third of it sideways).
+const SEEP: f32 = 6.0;
+
+/// Does liquid i soak into powder j (react with it, so wet it through)?
+/// Water: salts that dissolve, sugar, quicklime. Acids, bases and salt
+/// solutions: metal powders, oxides, hydroxides, carbonates, salts.
+pub fn soaks(w: &World, i: usize, j: usize) -> bool {
+    let mj = w.mat[j];
+    if mat::get(mj).kind != Kind_::Powder || w.body[j] != 0 {
+        return false;
+    }
+    let ions = ions_at(w, i);
+    if w.mat[i] != WATER && ions.is_none() {
+        return false;
+    }
+    if mj == QUICKLIME {
+        return true;
+    }
+    if mj == SUGAR || charrable(w, j) {
+        return ions.is_none_or(|(p, _)| p == Pair::new(Cat::H, an::SULFATE));
+    }
+    if let Some(p) = salts::crystal_pair(mj, w.aux[j]) {
+        let dissolves = p.a != an::OXIDE && salts::saturated(p, w.t[i]) > 0.01;
+        let eaten = ions.is_some_and(|(q, _)| q.c == Cat::H) && [an::CARBONATE, an::HYDROXIDE, an::OXIDE, an::SULFIDE].contains(&p.a);
+        return dissolves || eaten;
+    }
+    if ions.is_none() {
+        return false;
+    }
+    mat::metal_or_powder(mj).is_some() || matches!(mj, MALACHITE | COPPER_OXIDE | HEMATITE | MAGNETITE | WUSTITE | OXIDE | CALAMINE | HYDROXIDE)
+}
+
+/// Has the pile round powder j (beside and under it: what's over it may
+/// be the pool) as much liquid in its gaps as they hold? `down`: the
+/// direction gravity pulls (None: none).
+fn soaked_full(w: &World, j: usize, from: usize, down: Option<usize>) -> bool {
+    let (x, y) = (j % w.w, j / w.w);
+    let mut n = 0;
+    for (d, (dx, dy)) in crate::motion::DIRS.into_iter().enumerate() {
+        if down.is_some_and(|g| matches!((d + 8 - g) % 8, 3..=5)) {
+            continue;
+        }
+        if let Some(k) = w.nb(x, y, dx, dy)
+            && k != from
+            && mat::get(w.mat[k]).kind == Kind_::Liquid
+        {
+            n += 1;
+        }
+    }
+    n >= SOAK_FULL
+}
+
+/// Liquid i seeps into a powder below or beside it that it soaks into,
+/// trading places with a grain, while the pile has room. True: it did
+/// (or is waiting to).
+pub fn seep(w: &mut World, i: usize, dh: f32) -> bool {
+    if w.body[i] != 0 {
+        return false;
+    }
+    if w.mat[i] != WATER && ions_at(w, i).is_none() {
+        return false;
+    }
+    let (x, y) = (i % w.w, i / w.w);
+    // (Nothing to soak into: nothing to do, and no dice rolled.)
+    if !crate::motion::DIRS.iter().any(|&(dx, dy)| w.nb(x, y, dx, dy).is_some_and(|j| soaks(w, i, j))) {
+        return false;
+    }
+    let dt = dh / w.settings.heat_speed.max(1.0);
+    let (gx, gy) = w.gravity_at(x, y);
+    let r = w.rng.f32();
+    // Down, down on a slant, or sideways (no gravity: any way).
+    let (d, side, down) = if gx == 0.0 && gy == 0.0 {
+        (w.rng.below(8), false, None)
+    } else {
+        let down = crate::motion::dir_index(gx, gy, r);
+        const TURN: [usize; 5] = [0, 1, 7, 2, 6];
+        let t = TURN[w.rng.below(5)];
+        ((down + t) % 8, t >= 2, Some(down))
+    };
+    let (dx, dy) = crate::motion::DIRS[d];
+    let Some(j) = w.nb(x, y, dx, dy) else { return false };
+    if !soaks(w, i, j) || soaked_full(w, j, i, down) {
+        return false;
+    }
+    w.mark(i);
+    w.mark(j);
+    let rate = if side { SEEP / 3.0 } else { SEEP };
+    if w.rng.chance((rate * dt).min(1.0)) {
+        w.swap_cells(i, j);
+    }
+    true
+}
+
+/// Does powder i (moving towards liquid j) rest there on the grains under
+/// the liquid, the liquid being one it soaks up (the liquid in a wet
+/// pile's gaps holds no grain up)? `(dx, dy)`: from i to j.
+pub fn rests_on_wet(w: &World, i: usize, j: usize, dx: i32, dy: i32) -> bool {
+    let (x, y) = (j % w.w, j / w.w);
+    let Some(b) = w.nb(x, y, dx, dy) else { return true };
+    let kb = mat::get(w.mat[b]).kind;
+    !matches!(kb, Kind_::Liquid | Kind_::Empty | Kind_::Gas) && soaks(w, j, i)
+}

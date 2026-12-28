@@ -184,3 +184,22 @@ fn strong_sulfuric_acid_chars_sugar() {
     run(&mut w, 60 * 10);
     assert!(w.count(COKE) > 10, "charred: {}", w.count(COKE));
 }
+
+/// Liquid in the bottom rows of a bed of `powder` (40 × 12) with 30 %
+/// `liq` poured over it, after 6 s.
+fn soaked(powder: Mat, liq: Mat) -> usize {
+    let mut w = world(60, 60);
+    tank(&mut w, 10, 10, 50, 50);
+    fill(&mut w, 10, 38, 50, 50, powder, 293.0);
+    pour(&mut w, 10, 26, 50, 36, liq, 0.3);
+    run(&mut w, 60 * 6);
+    (0..w.mat.len()).filter(|&i| i / 60 >= 42 && i / 60 < 50 && get(w.mat[i]).kind == Kind::Liquid).count()
+}
+
+#[test]
+fn acid_soaks_into_a_powder_it_eats_but_not_into_sand() {
+    let zn = METALS.iter().position(|m| m.symbol == "Zn").unwrap();
+    let wet = soaked(powdered(metal_solid(zn)).unwrap(), SULFURIC);
+    assert!((10..=160).contains(&wet), "acid in the zinc bed's bottom rows: {wet} of 320 (no more than its gaps hold)");
+    assert_eq!(soaked(SAND, SULFURIC), 0, "sand isn't soaked");
+}

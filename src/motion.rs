@@ -60,7 +60,7 @@ fn swap(w: &mut World, a: usize, b: usize) {
 
 /// Can `m` (weight `wm`) move into cell j? Empty or vapour: yes; a lighter
 /// liquid or powder it sinks through: sometimes.
-fn can_enter(w: &mut World, m_kind: Kind, wm: f32, j: usize) -> bool {
+fn can_enter(w: &mut World, m_kind: Kind, wm: f32, i: usize, j: usize, (dx, dy): (i32, i32)) -> bool {
     let tj = w.mat[j];
     let kj = mat::get(tj).kind;
     match kj {
@@ -69,7 +69,9 @@ fn can_enter(w: &mut World, m_kind: Kind, wm: f32, j: usize) -> bool {
         Kind::Liquid if matches!(m_kind, Kind::Powder | Kind::Liquid) => {
             let wj = w.weight(j);
             // (May sink through by chance: kept awake.)
-            wm > wj * 1.02 && {
+            // (A grain in a pile soaked with a liquid it reacts with rests
+            // on the grains under the liquid, holding it in the gaps.)
+            wm > wj * 1.02 && !(m_kind == Kind::Powder && crate::acid::rests_on_wet(w, i, j, dx, dy)) && {
                 w.mark(j);
                 w.rng.chance(0.5)
             }
@@ -183,7 +185,7 @@ fn try_move(w: &mut World, i: usize, cx: usize, cy: usize, d: usize, kind: Kind,
     let (dx, dy) = DIRS[d];
     match w.nb(cx, cy, dx, dy) {
         Some(j) => {
-            if can_enter(w, kind, wm, j) {
+            if can_enter(w, kind, wm, i, j, (dx, dy)) {
                 swap(w, i, j);
                 Ok(Some(j))
             } else if let Some(r) = pass(w, i, j, dx, dy) {
