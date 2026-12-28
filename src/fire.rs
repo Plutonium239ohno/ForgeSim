@@ -462,6 +462,10 @@ fn lights(k: usize) -> (f32, f32) {
     }
 }
 
+/// How far below its autoignition temperature (K) unlit fuel gas is kept
+/// watched (its tile awake), as it may be heating towards it.
+const AUTOIGNITE_WATCH: f32 = 150.0;
+
 /// Does cell i's gas hold any fuel gas?
 fn fuelled(w: &World, i: usize) -> bool {
     w.mat[i] == EMPTY && w.gd[i] > 0.0 && FUELS.iter().any(|f| w.sp.has(f.k) && w.sp.get(i, f.k) > 1e-3)
@@ -522,7 +526,13 @@ fn burn_gas(w: &mut World, i: usize, k: &Ctx, front: bool) -> bool {
             w.rng.chance((real_dt / delay).min(1.0))
         });
         if !lit {
-            w.mark(i);
+            // (Kept awake only near lighting by itself: a flame, a spark or
+            // a hot surface that could light it wakes its own tiles, and a
+            // cold unlit mixture drifting through a room needn't keep the
+            // world there awake.)
+            if t >= ignite - AUTOIGNITE_WATCH {
+                w.mark(i);
+            }
             continue;
         }
         let g = w.gd[i];
