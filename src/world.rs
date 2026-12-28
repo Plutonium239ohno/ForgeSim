@@ -812,13 +812,31 @@ impl World {
     /// As `awake_where`, the rows looked at side by side (in the same
     /// order): for a test run on many cells to pick out a few.
     pub fn awake_where_par(&self, f: impl Fn(usize) -> bool + Sync) -> Vec<usize> {
+        self.awake_where_par_in(None, f)
+    }
+
+    /// As `awake_where_par`, in the tiles of `tiles` only (all, if None).
+    pub fn awake_where_par_in(&self, tiles: Option<&[bool]>, f: impl Fn(usize) -> bool + Sync) -> Vec<usize> {
         use rayon::prelude::*;
+        let tw = self.w.div_ceil(TILE);
         let rows: Vec<Vec<usize>> = (0..self.h)
             .into_par_iter()
             .map(|y| {
                 let mut out = Vec::new();
                 for &(x0, x1) in &self.act.spans[y / TILE] {
-                    out.extend((y * self.w + x0..y * self.w + x1).filter(|&i| f(i)));
+                    match tiles {
+                        None => out.extend((y * self.w + x0..y * self.w + x1).filter(|&i| f(i))),
+                        Some(t) => {
+                            let mut tx = x0 / TILE;
+                            while tx * TILE < x1 {
+                                if t[(y / TILE) * tw + tx] {
+                                    let (a, b) = (x0.max(tx * TILE), x1.min((tx + 1) * TILE));
+                                    out.extend((y * self.w + a..y * self.w + b).filter(|&i| f(i)));
+                                }
+                                tx += 1;
+                            }
+                        }
+                    }
                 }
                 out
             })

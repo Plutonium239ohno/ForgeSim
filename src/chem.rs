@@ -157,7 +157,10 @@ pub fn step(w: &mut World, dh: f32) {
     // ---- The gases mixed in the air ----
     // (The cells holding any that react picked out side by side first: of
     // the many empty cells awake, few.)
-    for i in w.awake_where_par(|i| crate::airchem::active(w, i)) {
+    // (Where the air's other gases are; anywhere, if the atmosphere is
+    // one that reacts, as carbon dioxide does.)
+    let tiles = if crate::airchem::in_atmosphere(w) { None } else { crate::air::gas_tiles(w) };
+    for i in w.awake_where_par_in(tiles, |i| crate::airchem::active(w, i)) {
         crate::airchem::step(w, i, dh);
     }
     w.each_awake(|w, i| {

@@ -35,6 +35,12 @@ const TRACE: f32 = 2e-3;
 const GAS_PHASE: [usize; 5] = [s::H2, s::NH3, s::SO2, s::CL2, s::HCL];
 const ACTIVE: [usize; 11] = [s::STEAM, s::CO2, s::CO, s::H2, s::NH3, s::HCL, s::CL2, s::SO2, s::SO3, s::NO2, s::BR2];
 
+/// Does the atmosphere itself hold any gas that reacts (carbon dioxide's)?
+pub fn in_atmosphere(w: &World) -> bool {
+    let amb = crate::world::ambient_mix(w.settings.atmosphere);
+    ACTIVE.iter().any(|&k| amb[k] > TRACE)
+}
+
 /// Does cell i's gas hold anything that may react?
 #[inline]
 pub fn active(w: &World, i: usize) -> bool {

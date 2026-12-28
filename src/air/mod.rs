@@ -181,6 +181,15 @@ fn cspans_of(s: &Spans, y: usize) -> &[(usize, usize)] {
     &s[y / CT]
 }
 
+/// The world's tiles whose air holds other gases than the atmosphere's (or
+/// may this step: as last worked out by the air step, and the tiles about
+/// them). None if not known (a vacuum, or a new size): then anywhere.
+pub fn gas_tiles(w: &World) -> Option<&[bool]> {
+    let n = w.w.div_ceil(TILE) * w.h.div_ceil(TILE);
+    let s = &w.airb.co.spm;
+    (!w.settings.atmosphere.is_vacuum() && s.len() == n).then_some(&s[..])
+}
+
 /// Working buffers for the air step.
 #[derive(Default, Clone)]
 pub struct Bufs {
@@ -204,6 +213,9 @@ pub struct Bufs {
     /// for working it out (see `flow::spread`).
     spn: Vec<f32>,
     spx: [Vec<f32>; 3],
+    /// Each air cell's amount of each of them to hand back (see
+    /// `coarse::species_totals`).
+    sptot: Vec<f32>,
     /// The flow across each face of the air grid (see `flow`): x-faces,
     /// w + 1 a row (the face at the left of each cell, then the right
     /// edge's), and y-faces, h + 1 rows of w (the face above each cell,
@@ -995,7 +1007,7 @@ pub fn finish(w: &mut World, p: Pending) {
     let dt = push.dt;
     let (vmax, vmax_f) = (push.vmax, 2.0 * push.vmax);
     let tw = fw.div_ceil(TILE);
-    let Bufs { cf: fcf, nt, co, out, mf, fu, fv, cu, cv, spt, spn, spx, .. } = &mut b;
+    let Bufs { cf: fcf, nt, co, out, mf, fu, fv, cu, cv, spt, spn, spx, sptot, .. } = &mut b;
     // The air's other gases, carried as the gas was. (The gases there
     // are: as gathered, and those put in meanwhile; where they are, as
     // gathered and as they are now, after the rest of the step.)
@@ -1036,8 +1048,8 @@ pub fn finish(w: &mut World, p: Pending) {
         let mut o = coarse::Out { gd: take(&mut w.gd), gt: take(&mut w.gt), t: take(&mut w.t), pr: take(&mut w.pr), soot: take(&mut w.soot), u: take(&mut w.u), v: take(&mut w.v), power: take(&mut w.power), o2: take(nt), cu: take(cu), cv: take(cv), sp: std::mem::take(&mut w.sp) };
         let k = coarse::Back { amb, heat_on, dt, vmax: vmax_f, decay: 1.0 - 0.12 * dt, ke: 0.5 * gas.rho * VOL * w.gas_factor() * DX * DX, cg_unit: w.gas_capacity() };
         let cms = coarse::mask_spans(&clive, &co.spm, fw, CT);
-        let tot = coarse::species_totals(w, fcf, &cms, co, out, spn, mf, &o.sp, &o.gd);
-        coarse::hand_back(w, fcf, &clive, co, out, &tot, fu, fv, &mut o, &k);
+        coarse::species_totals(w, fcf, &cms, co, out, spn, mf, &o.sp, &o.gd, sptot);
+        coarse::hand_back(w, fcf, &clive, co, out, sptot, fu, fv, &mut o, &k);
         w.gd = o.gd;
         w.gt = o.gt;
         w.t = o.t;
@@ -1057,17 +1069,48 @@ pub fn finish(w: &mut World, p: Pending) {
         f.par_iter_mut().for_each(|u| *u = u.clamp(-vmax, vmax));
     }
     lap(6, &mut clock);
-    // Oxygen also spreads by diffusion, so a still fire can breathe.
+    // Oxygen also spreads by diffusion, so a still fire can breathe; and
+    // the air's other gases the same way, where they are (one pass: the
+    // cells' flags and neighbours read once for both).
     {
+        use crate::gases::NS;
+        // (The other gases packed: only those there are, kn a cell; only
+        // where they are, the tiles of `spm`, which are all that change.
+        // A cell beside them is read from its column, as it stays.)
+        let ks = &co.sp_k[..];
+        let kn = ks.len();
+        let amb_all = crate::world::ambient_mix(w.settings.atmosphere);
+        let amb_sp: Vec<f32> = ks.iter().map(|&k| amb_all[k]).collect();
+        let spm = &co.spm;
+        if kn > 0 {
+            spt.resize(w.sp.len() * kn, 0.0);
+            let cols: Vec<&[f32]> = ks.iter().map(|&k| w.sp.col(k).unwrap_or(&[])).collect();
+            spt.par_chunks_mut(fw * kn).enumerate().for_each(|(y, d)| {
+                for tx in (0..tw).filter(|&tx| spm[(y / TILE) * tw + tx]) {
+                    for x in tx * TILE..((tx + 1) * TILE).min(fw) {
+                        for q in 0..kn {
+                            d[x * kn + q] = cols[q][y * fw + x];
+                        }
+                    }
+                }
+            });
+        }
+        let st = &*spt;
         let mut o2 = std::mem::take(&mut w.o2);
+        let mut sp = std::mem::take(&mut w.sp);
+        // (Each row writes its own cells of the columns.)
+        let pcols: Vec<coarse::PM> = ks.iter().map(|&k| coarse::PM(sp.col_mut(k).as_mut_ptr())).collect();
+        let pcols = &pcols[..];
         let flags = &w.nb_buf;
         let awake = &w.air_awake;
         let (cf, ot) = (&*fcf, &*nt);
         let gdo = &w.gd;
+        let (uu, vv) = (&w.u, &w.v);
         let amb_o2 = gas.o2;
         rows_mut!(fw, [o2], |y, (or)| {
             let (up, dn) = row_nbs(y, fw, fh, wrap);
             let row = y * fw;
+            let gases_here = |x: usize| kn > 0 && spm[(y / TILE) * tw + x / TILE];
             for &(x0, x1) in spans_of(&live, y) {
                 for x in x0..x1 {
                     let i = row + x;
@@ -1098,73 +1141,23 @@ pub fn finish(w: &mut World, p: Pending) {
                         }
                     }
                     or[x] = ot[i] + 0.25 * d;
-                }
-            }
-        });
-        w.o2 = o2;
-        // The air's other gases spread the same way.
-        use crate::gases::NS;
-        // (Packed: only the gases there are, kn a cell; only where they
-        // are, the tiles of `spm`, which are all that change. A cell beside
-        // them is read from its column, as it stays.)
-        let ks = &co.sp_k[..];
-        let kn = ks.len();
-        let amb_all = crate::world::ambient_mix(w.settings.atmosphere);
-        let amb_sp: Vec<f32> = ks.iter().map(|&k| amb_all[k]).collect();
-        if kn > 0 {
-            spt.resize(w.sp.len() * kn, 0.0);
-            let cols: Vec<&[f32]> = ks.iter().map(|&k| w.sp.col(k).unwrap_or(&[])).collect();
-            let (spm, tw) = (&co.spm, fw.div_ceil(TILE));
-            spt.par_chunks_mut(fw * kn).enumerate().for_each(|(y, d)| {
-                for tx in (0..tw).filter(|&tx| spm[(y / TILE) * tw + tx]) {
-                    for x in tx * TILE..((tx + 1) * TILE).min(fw) {
-                        for q in 0..kn {
-                            d[x * kn + q] = cols[q][y * fw + x];
-                        }
-                    }
-                }
-            });
-        }
-        let st = &*spt;
-        let gdv = &w.gd;
-        let (uu, vv) = (&w.u, &w.v);
-        let spm = &co.spm;
-        let mut sp = std::mem::take(&mut w.sp);
-        // (Each row writes its own cells of the columns.)
-        let pcols: Vec<coarse::PM> = ks.iter().map(|&k| coarse::PM(sp.col_mut(k).as_mut_ptr())).collect();
-        let pcols = &pcols[..];
-        let fms = coarse::mask_spans(&live, spm, fw, TILE);
-        (0..if kn > 0 { fh } else { 0 }).into_par_iter().for_each(|y| {
-            let (up, dn) = row_nbs(y, fw, fh, wrap);
-            let row = y * fw;
-            for &(x0, x1) in spans_of(&fms, y) {
-                for x in x0..x1 {
-                    let i = row + x;
-                    let ci = cf[i];
-                    if ci & (F_OPEN | F_SEALED) != F_OPEN || !awake[(y / TILE) * tw + x / TILE] {
+                    if !gases_here(x) {
                         continue;
                     }
-                    let fl = flags[i];
-                    let nb = nbs(x, row, fw, up, dn, wrap);
-                    let pi = perm(ci);
-                    let gi = gdv[i];
-                    if gi <= 1e-6 || !spm[(y / TILE) * tw + x / TILE] {
-                        continue;
-                    }
-                    let mut d = [0.0f32; NS];
+                    // The other gases: as fast as still air spreads them,
+                    // and the flow's eddies.
+                    let mut dq = [0.0f32; NS];
                     let mut any = false;
                     let mut edge_x = [0.0f32; NS];
                     let own = &st[i * kn..i * kn + kn];
                     let si = uu[i].abs() + vv[i].abs();
                     for k in 0..4 {
-                        // (By amount: what one cell gives its neighbour
-                        // takes, however much gas each holds.)
                         let (wt, from) = if fl & (OPEN_BIT << k) != 0 {
                             let j = nb[k].unwrap();
-                            if cf[j] & F_SEALED != 0 || gdv[j] <= 0.0 {
+                            if cf[j] & F_SEALED != 0 || gdo[j] <= 0.0 {
                                 continue;
                             }
-                            let wt = pi.min(perm(cf[j])) * gi.min(gdv[j]) / gi * eddy(si.max(uu[j].abs() + vv[j].abs()), dt);
+                            let wt = pi.min(perm(cf[j])) * gi.min(gdo[j]) / gi * eddy(si.max(uu[j].abs() + vv[j].abs()), dt);
                             if spm[((j / fw) / TILE) * tw + (j % fw) / TILE] {
                                 (wt, &st[j * kn..j * kn + kn])
                             } else {
@@ -1182,7 +1175,7 @@ pub fn finish(w: &mut World, p: Pending) {
                         for q in 0..kn {
                             let df = from[q] - own[q];
                             if df != 0.0 {
-                                d[q] += wt * df;
+                                dq[q] += wt * df;
                                 any = true;
                             }
                         }
@@ -1190,12 +1183,13 @@ pub fn finish(w: &mut World, p: Pending) {
                     if any {
                         for q in 0..kn {
                             // SAFETY: cell i of column q, this row's alone.
-                            unsafe { *pcols[q].0.add(i) = (own[q] + d[q]).clamp(0.0, 1.0) };
+                            unsafe { *pcols[q].0.add(i) = (own[q] + dq[q]).clamp(0.0, 1.0) };
                         }
                     }
                 }
             }
         });
+        w.o2 = o2;
         w.sp = sp;
     }
     lap(7, &mut clock);

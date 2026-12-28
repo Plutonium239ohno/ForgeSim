@@ -1240,11 +1240,13 @@ pub(super) fn spread(c: &Ctx, live: &Spans, sp: &[f32], mf: &[[f32; 4]], out: &[
     let mixed = &*mixed;
     // What each cell has after; and what crosses the edge of the world,
     // each way: the totals after should be the totals before and that.
-    let edge: Vec<Vec<f64>> = after_k
+    // (And the totals before and after, in the same pass.)
+    let sums: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = after_k
         .par_chunks_mut(c.w * kn)
         .enumerate()
         .map(|(y, row)| {
             let mut net = vec![0.0f64; kn];
+            let (mut bsum, mut asum) = (vec![0.0f64; kn], vec![0.0f64; kn]);
             let mut a = [0.0f32; crate::gases::NS];
             for &(x0, x1) in spans_of(&ms, y) {
                 for x in x0..x1 {
@@ -1282,45 +1284,31 @@ pub(super) fn spread(c: &Ctx, live: &Spans, sp: &[f32], mf: &[[f32; 4]], out: &[
                         }
                     }
                     let gn = out[i][0] * c.phi[i];
+                    let (g0, g1) = (g as f64, gn as f64);
                     for q in 0..kn {
-                        row[x * kn + q] = if gn > 1e-12 { (a[q] / gn).max(0.0) } else { own[i * kn + q] };
+                        let v = if gn > 1e-12 { (a[q] / gn).max(0.0) } else { own[i * kn + q] };
+                        row[x * kn + q] = v;
+                        bsum[q] += own[i * kn + q] as f64 * g0;
+                        asum[q] += v as f64 * g1;
                     }
                 }
             }
-            net
+            (net, bsum, asum)
         })
         .collect();
     let after_k = &*after_k;
     // Totals kept: before, plus what came in over the edge, is after.
-    let (before, after) = (0..c.h)
-        .into_par_iter()
-        .map(|y| {
-            let (mut b, mut a) = (vec![0.0f64; kn], vec![0.0f64; kn]);
-            for &(x0, x1) in spans_of(&ms, y) {
-                for x in x0..x1 {
-                    let i = y * c.w + x;
-                    if !c.flows(i) {
-                        continue;
-                    }
-                    let (g0, g1) = ((c.g[i] * c.phi[i]) as f64, (out[i][0] * c.phi[i]) as f64);
-                    for q in 0..kn {
-                        b[q] += own[i * kn + q] as f64 * g0;
-                        a[q] += after_k[i * kn + q] as f64 * g1;
-                    }
-                }
-            }
-            (b, a)
-        })
-        .reduce(|| (vec![0.0f64; kn], vec![0.0f64; kn]), |(mut b1, mut a1), (b2, a2)| {
-            for q in 0..kn {
-                b1[q] += b2[q];
-                a1[q] += a2[q];
-            }
-            (b1, a1)
-        });
+    let (mut before, mut after, mut edge) = (vec![0.0f64; kn], vec![0.0f64; kn], vec![0.0f64; kn]);
+    for (n, b, a) in &sums {
+        for q in 0..kn {
+            edge[q] += n[q];
+            before[q] += b[q];
+            after[q] += a[q];
+        }
+    }
     let mut scale = vec![1.0f32; kn];
     for q in 0..kn {
-        let want = before[q] + edge.iter().map(|e| e[q]).sum::<f64>();
+        let want = before[q] + edge[q];
         if after[q] > 1e-12 {
             scale[q] = (want.max(0.0) / after[q]) as f32;
         }

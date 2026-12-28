@@ -295,10 +295,17 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
         let cols: Vec<&[f32]> = ks.iter().map(|&k| w.sp.col(k).unwrap_or(&[])).collect();
         let amb_w = crate::gases::mean_weight(ao2, &amix);
         let n = c.w * c.h;
-        c.sp.clear();
-        c.sp0.clear();
-        c.sp.resize(n * kn, 0.0);
-        c.sp0.resize(n * kn, 0.0);
+        // (Kept from last step, the same gases in the same order: outside
+        // the tiles looked at they're the atmosphere's still, as anything
+        // else was in those tiles. Else all set afresh to it. The amounts,
+        // sp0, are only read where the gases are.)
+        let full = c.sp_k != ks || c.sp.len() != n * kn || c.sp0.len() != n * kn;
+        if full {
+            c.sp.clear();
+            c.sp0.clear();
+            c.sp.resize(n * kn, 0.0);
+            c.sp0.resize(n * kn, 0.0);
+        }
         // The tiles the gases may be in: where they were last step and
         // the tiles about them (in a step they go no further), and where
         // the world is awake or has changed (gas made, dew fallen). Elsewhere
@@ -331,7 +338,7 @@ pub(super) fn gather(w: &World, fcf: &[u8], live: &Spans, c: &mut Coarse, cu: &[
             .map(|(cy, (((sr, s0r), tmr), tgr))| {
                 let mut there = [false; NS];
                 // (Cells left out: the atmosphere's.)
-                if kn > 0 {
+                if kn > 0 && full {
                     for cx in 0..cw {
                         for q in 0..kn {
                             sr[cx * kn + q] = amix[ks[q]];
@@ -837,30 +844,37 @@ const DEBT_ROUNDS: usize = 4;
 /// rest is taken from the air cells its gas went to, by how much went:
 /// nothing burnt twice. (Over the air grid's spans `live`.)
 #[allow(clippy::too_many_arguments)]
-pub(super) fn species_totals(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[[f32; 4]], spn: &[f32], mf: &[[f32; 4]], sp: &crate::gases::Shares, gd: &[f32]) -> Vec<f32> {
-    // (Packed: the gases there are, nk of them.)
+pub(super) fn species_totals(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[[f32; 4]], spn: &[f32], mf: &[[f32; 4]], sp: &crate::gases::Shares, gd: &[f32], tot: &mut Vec<f32>) {
+    // (Packed: the gases there are, nk of them. `tot` kept from step to
+    // step: only the cells of the spans are written, and only they read.)
     let nk = c.sp_k.len();
     let (fw, fh, cw) = (w.w, w.h, c.w);
     let lite = crate::mat::lite();
-    let mut tot = vec![0.0f32; c.w * c.h * nk];
+    tot.resize(c.w * c.h * nk, 0.0);
     if nk == 0 {
-        return tot;
+        return;
     }
     let cols: Vec<&[f32]> = c.sp_k.iter().map(|&k| sp.col(k).unwrap_or(&[])).collect();
     let mine = |ci: usize, i: usize| {
         let l = lite[w.mat[i] as usize];
         c.map[i] == ci as u32 && l.open && (l.kind == Kind::Gas) == (fcf[i] & F_VAPOUR != 0)
     };
-    let debts: Vec<(usize, usize, f32)> = tot
+    // Each cell's, and (in the same pass) the totals all told as they
+    // should be: the world cells' gases now, plus what the air brought in
+    // over the world's edge (what it carried less what it gathered); and
+    // as they are, before any debts are paid.
+    let rows: Vec<(Vec<(usize, usize, f32)>, Vec<f64>, Vec<f64>)> = tot
         .par_chunks_mut(cw * nk)
         .enumerate()
-        .flat_map_iter(|(cy, row)| {
+        .map(|(cy, row)| {
             let mut debts = Vec::new();
+            let (mut want, mut have) = (vec![0.0f64; nk], vec![0.0f64; nk]);
             for &(x0, x1) in cspans_of(live, cy) {
                 for cx in x0..x1 {
                     let ci = cy * cw + cx;
                     let kn = c.n[ci] as usize;
-                    if kn == 0 || !sp_on(&c.spm, fw, cx, cy) {
+                    if kn == 0 {
+                        row[cx * nk..cx * nk + nk].fill(0.0);
                         continue;
                     }
                     let mut xs = [0.0f32; crate::gases::NS];
@@ -881,21 +895,36 @@ pub(super) fn species_totals(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, ou
                     let ga = (out[ci][0] * kn as f32).max(1e-6);
                     for z in 0..nk {
                         let t = spn[ci * nk + z] * ga + (xs[z] - c.sp0[ci * nk + z]);
+                        want[z] += t as f64;
                         if t < 0.0 {
                             debts.push((ci, z, -t));
                             row[cx * nk + z] = 0.0;
                         } else {
                             row[cx * nk + z] = t;
+                            have[z] += t as f64;
                         }
                     }
                 }
             }
-            debts
+            (debts, want, have)
         })
         .collect();
+    let (mut want, mut have) = (vec![0.0f64; nk], vec![0.0f64; nk]);
+    let mut debts = Vec::new();
+    for (d, wr, hr) in rows {
+        debts.extend(d);
+        for z in 0..nk {
+            want[z] += wr[z];
+            have[z] += hr[z];
+        }
+    }
     // The debts, from the air cells the gas went to (left, right, up,
     // down), and what they can't pay on along their own (a few rounds).
-    let mut debts = debts;
+    // (Rare: a flame front burning through a mixture as it blows along.)
+    let in_spans = |j: usize| {
+        let (jx, jy) = (j % cw, j / cw);
+        cspans_of(live, jy).iter().any(|&(a, b)| a <= jx && jx < b)
+    };
     for _round in 0..DEBT_ROUNDS {
         if debts.is_empty() {
             break;
@@ -914,9 +943,14 @@ pub(super) fn species_totals(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, ou
                     continue;
                 }
                 let j = ny * cw + nx;
+                // (Outside the spans there's nothing to pay with.)
+                if !in_spans(j) {
+                    continue;
+                }
                 let owe = d * m / outs;
                 let paid = owe.min(tot[j * nk + z]);
                 tot[j * nk + z] -= paid;
+                have[z] -= paid as f64;
                 if owe - paid > 1e-9 {
                     left.push((j, z, owe - paid));
                 }
@@ -924,49 +958,6 @@ pub(super) fn species_totals(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, ou
         }
         debts = left;
     }
-    // And the totals, all told, as they should be: the world cells' gases
-    // now, plus what the air brought in over the world's edge (what it
-    // carried less what it gathered).
-    let (want, have) = (0..c.h)
-        .into_par_iter()
-        .map(|cy| {
-            let (mut want, mut have) = (vec![0.0f64; nk], vec![0.0f64; nk]);
-            for &(x0, x1) in cspans_of(live, cy) {
-                for cx in x0..x1 {
-                    let ci = cy * cw + cx;
-                    let kn = c.n[ci] as usize;
-                    if kn == 0 || !sp_on(&c.spm, fw, cx, cy) {
-                        continue;
-                    }
-                    let ga = (out[ci][0] * kn as f32).max(1e-6);
-                    for z in 0..nk {
-                        want[z] += (spn[ci * nk + z] * ga - c.sp0[ci * nk + z]) as f64;
-                        have[z] += tot[ci * nk + z] as f64;
-                    }
-                    for q in 0..4 {
-                        let (x, y) = (2 * cx + (q & 1), 2 * cy + (q >> 1));
-                        if x >= fw || y >= fh {
-                            continue;
-                        }
-                        let i = y * fw + x;
-                        if mine(ci, i) {
-                            let gi = gd[i].max(0.0) as f64;
-                            for z in 0..nk {
-                                want[z] += gi * cols[z][i] as f64;
-                            }
-                        }
-                    }
-                }
-            }
-            (want, have)
-        })
-        .reduce(|| (vec![0.0f64; nk], vec![0.0f64; nk]), |(mut a, mut b), (c2, d2)| {
-            for z in 0..nk {
-                a[z] += c2[z];
-                b[z] += d2[z];
-            }
-            (a, b)
-        });
     let mut k = vec![1.0f32; nk];
     for z in 0..nk {
         if have[z] > 1e-9 {
@@ -985,7 +976,6 @@ pub(super) fn species_totals(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, ou
             }
         });
     }
-    tot
 }
 
 

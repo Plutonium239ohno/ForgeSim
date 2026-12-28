@@ -481,7 +481,8 @@ fn burn_gases(w: &mut World, k: &Ctx) {
     if !FUELS.iter().any(|f| w.sp.has(f.k)) {
         return;
     }
-    let cells: Vec<usize> = w.awake_where_par(|i| fuelled(w, i));
+    // (Where the air's other gases are: elsewhere there's no fuel in it.)
+    let cells: Vec<usize> = w.awake_where_par_in(crate::air::gas_tiles(w), |i| fuelled(w, i));
     if cells.is_empty() {
         return;
     }
