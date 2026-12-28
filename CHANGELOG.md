@@ -1,0 +1,108 @@
+# Update log
+
+## 1.3.0: The Chemistry Update (2026-12-28)
+
+**Acids, bases and salts**
+- Hydrochloric, sulfuric and nitric acid, aqua regia and lye, painted at any
+  strength. Acids eat the metals above hydrogen, fizzing hydrogen and
+  leaving the metal's salt in solution; lye eats aluminium and zinc; acid
+  and lye neutralise, hot.
+- Every solution is a cation and an anion, with an amount (equivalents per
+  litre). Two buttons with an ion picker, Solution and Salt or oxide, make
+  over a hundred acids, bases, salts and oxides from two material slots.
+  Middle-click anything to pick up exactly what it is.
+- 53 real salts with handbook solubilities, cold and hot. Solutions swap
+  partners when a new pair can't stay dissolved: a precipitate drops out,
+  a gas comes off, or water forms.
+- Salts remember their acid: copper and nitric acid give copper nitrate,
+  never copper sulfate.
+- Iron(II) and iron(III), chromium and tin in both states; air turns
+  iron(II) brown, iron(III) chloride etches copper, an iron nail in copper
+  sulfate comes out coppered.
+- Heated salts lose their water (blue copper sulfate goes white) and break
+  down as they really do, giving off real amounts of gas.
+- Nitric acid eats copper and silver with brown fumes, passivates iron and
+  aluminium when strong, and makes nitroglycerin with glycerol.
+
+**Liquids that wet powders**
+- A liquid that reacts with a powder soaks into it, up to what the gaps
+  between the grains hold, and reacts all through it, not just at the top.
+
+**Electrolysis**
+- An anode and a cathode split water, brine (chlorine, hydrogen and lye),
+  metal salts (plating the metal), molten salt and molten alumina.
+- Metals, alloys, coke and charcoal carry the charge, across layers too.
+
+**Gases and industrial chemistry**
+- Chlorine, hydrogen chloride, ammonia, carbon monoxide, sulfur dioxide and
+  trioxide, nitrogen dioxide.
+- The Haber process (nitrogen and hydrogen over hot iron above ~50 atm),
+  the Ostwald process (ammonia over hot platinum), the contact process
+  (sulfur dioxide over hot platinum or vanadium), water gas, carbon
+  monoxide reducing hot ores, lime soaking up carbon dioxide.
+- A pressure tool (P): left pumps gas in, right takes it out.
+- Reactions draw on the air in the gaps of powders, not only open air.
+
+**Ores**
+- An Ores tab: one Ore material with 35 minerals (native metals, sulfides,
+  oxides, carbonates, bauxite, halite, niter, sulfur, diamond), mixed veins
+  or a random rock, at any grade.
+- A crush tool (K): crushes solids to powder, freeing an ore's mineral
+  grains from the gravel; right-click presses powders back to solid.
+- Sulfides roast in hot air to the oxide and sulfur dioxide; ores smelt on
+  hot charcoal; slag floats off the molten metal.
+
+**Conservation**
+- Melts freeze back into what they were; thermite is a reaction between
+  oxide and metal powder by the mole; reactions conserve what goes into
+  them.
+
+**Oil**
+- Cracking reworked: cracked gas is too rich to burn where it's made, and
+  vapour pressure no longer compounds.
+
+Saves from earlier versions still open.
+
+## 1.2.0: The Metallurgy update (2026-12-26)
+
+**Metals and alloys**
+- 34 metals (20 new: sodium, potassium, calcium, chromium, cobalt,
+  platinum, iridium, gallium, indium...), each melting and boiling.
+- An Alloys list in the picker: 36 named alloys (bronze, brass, solder,
+  stainless steel, Inconel, galinstan...), solid or molten. Middle-click an
+  alloy to paint with its exact make-up.
+- Low-melting alloys melt where they really do: galinstan and NaK are
+  liquid below freezing, Wood's metal melts at 70 °C.
+- A molten alloy boils its metals off one by one: hot brass loses its zinc
+  and leaves copper.
+- Heat goes to 8000 K, so even tungsten boils.
+- Sodium, potassium and calcium react with water.
+
+**Liquids**
+- Rewritten as a (simplified) FLIP fluid: liquids carry momentum and
+  pressure. Dam breaks surge, bubbles rise, and U-tubes level at any size.
+- Viscosity by liquid and temperature: acetone runs, honey and tar creep
+  until warmed, molten metals are sludgy just above melting.
+- New liquids: acetone, glycerol, honey, vegetable oil, motor oil, bromine.
+
+**Fixes**
+- U-tubes painted while paused, or wide ones, never levelled.
+- Hot brass could run away, its copper shooting past 2000 K.
+
+## 1.1.0 (2026-12-26)
+
+- More metals and liquids; viscosity by liquid and temperature; water that
+  finds its level.
+- Liquids as a simplified FLIP fluid.
+- Alloys in the palette, and alloys boiling off their metals one by one.
+
+## 1.0.1 (2026-12-25)
+
+- Saves in a window of their own (Ctrl+O).
+- The menu's scenes scroll instead of running off its bottom.
+- The port's layer slider sits inside the devices list.
+- New README screenshots.
+
+## 1.0.0 (2026-12-25)
+
+- First release.

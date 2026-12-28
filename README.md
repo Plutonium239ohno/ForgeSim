@@ -4,7 +4,8 @@
 breathe through its bed. Blow it with a fan and melt copper. Boil crude oil
 into gasoline, pour lava on ice, set off thermite, or build a two-stroke
 engine and a turbojet out of cells, then watch the heat, gas and pressure
-move through them.
+move through them. Dissolve copper ore in acid and plate the copper out,
+make ammonia at 50 atm, or crush an ore and smelt what's in it.
 
 ![A solid rocket motor firing in the heat view: the white-hot chamber, and the exhaust curling into a mushroom as it starts up](docs/long-rocket-heat.png)
 
@@ -26,6 +27,8 @@ unpack it and run `ForgeSim` (`ForgeSim.exe` on Windows).
 
 It needs a GPU with Vulkan, Metal or DX12. It starts fullscreen (F11 toggles
 it), and **Esc** opens the menu with the scenes and settings (**Ctrl+O**: the saves).
+
+What's new in each version: the [update log](CHANGELOG.md).
 
 ## What it does
 
@@ -238,7 +241,7 @@ and liquid propane boils and burns on the right.
   alumina gives aluminium and oxygen.
 - **Wetting**: a liquid that reacts with a powder soaks into it, up to
   what the gaps between the grains hold, and reacts all through it, not
-  just at the top.
+  just at the top (acid through a heap of limestone or iron filings).
 - **Gases**: hydrogen and chlorine, lit, flash through the mixture to
   hydrogen chloride; chlorine burns sodium to salt and hot metals to their
   salts. Hydrogen chloride dissolves in water into hydrochloric acid, and
