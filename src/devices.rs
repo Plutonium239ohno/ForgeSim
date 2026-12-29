@@ -159,7 +159,7 @@ pub fn step(w: &mut World, _dt: f32, _dh: f32) {
                                 && crate::gases::carried(s)
                                 && g0 >= 0.0
                                 && w.slice == 0
-                                && !w.settings.atmosphere.is_vacuum()
+                                && w.gas_flows()
                             {
                                 let amb = w.settings.ambient;
                                 let tg = if w.settings.gas_heat { crate::air::GAMMA * t } else { t };

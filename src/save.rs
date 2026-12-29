@@ -21,6 +21,8 @@ const GAS: &[u8; 4] = b"GAS1";
 const SET: &[u8; 4] = b"SET1";
 /// Marks the air's other gases (cells whose mix isn't the atmosphere's).
 const SPC: &[u8; 4] = b"SPC1";
+/// Marks the settings added after those: gases as flows or particles.
+const SE2: &[u8; 4] = b"SET2";
 
 /// Where saves go: $XDG_DATA_HOME/forge-sim/saves (or ~/.local/share/...;
 /// on Windows %APPDATA%\forge-sim\saves).
@@ -206,6 +208,8 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             o.extend_from_slice(&x.to_le_bytes());
         }
     }
+    o.extend_from_slice(SE2);
+    o.push(s.gas_flow as u8);
     // (Written aside, then moved over: a crash never leaves half a save,
     // and a save replaced is whole till the new one is.)
     let tmp = path.with_extension("part");
@@ -393,6 +397,13 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
                 let nc = u32::from_le_bytes(sp[5..9].try_into().unwrap()) as usize;
                 let rec = 4 + 4 * k;
                 let body = &sp[9..];
+                // (Saved before gases as particles were: as flows.)
+                if let Some(se) = body.get(nc * rec..)
+                    && se.len() >= 5
+                    && &se[..4] == SE2
+                {
+                    w.settings.gas_flow = se[4] != 0;
+                }
                 if body.len() >= nc * rec {
                     for r in body[..nc * rec].chunks_exact(rec) {
                         let i = u32::from_le_bytes(r[..4].try_into().unwrap()) as usize;

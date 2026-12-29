@@ -141,6 +141,8 @@ pub struct App {
     pub save_name: String,
     /// Typing in the name box.
     typing: bool,
+    /// Asked to make sure before gases go to particles (clearing them).
+    gas_sure: bool,
     /// The characters typed this frame.
     pub typed: Vec<char>,
     /// The save last loaded or saved (lit in the list).
@@ -159,6 +161,8 @@ pub struct Actions {
     pub atmosphere: Option<Atmosphere>,
     pub reset_temps: bool,
     pub reset_pressure: bool,
+    /// Gases to flows (true) or particles.
+    pub gas_flow: Option<bool>,
     pub save: bool,
     pub load: Option<PathBuf>,
     pub delete: Option<PathBuf>,
@@ -212,6 +216,7 @@ impl App {
             confirm: None,
             save_name: String::new(),
             typing: false,
+            gas_sure: false,
             typed: Vec::new(),
             loaded: None,
             message: None,
@@ -366,6 +371,7 @@ impl App {
         }
         self.saves.refresh();
         self.confirm = None;
+        self.gas_sure = false;
         self.typing = false;
         self.scroll = 0.0;
     }
@@ -1662,6 +1668,27 @@ fn menu(c: &mut Ctx, w: &mut World, app: &mut App, act: &mut Actions) {
             c.slider("Heat speed", &mut w.settings.heat_speed, 1.0, 200.0, true, |v| format!("×{v:.0}"));
             c.toggle("Gas carries heat", &mut w.settings.gas_heat);
             c.toggle("Thermal radiation", &mut w.settings.radiation);
+            // Gases as flows or particles (to particles, the gases in the
+            // air go: asked first, if there are any).
+            let gr = Rect::new(c.x, c.y, c.w, 18.0);
+            let mut flow = w.settings.gas_flow;
+            let label = if app.gas_sure { "Gases as flows: click again to clear the gases in the air" } else { "Gases as flows" };
+            if c.toggle(label, &mut flow) {
+                if !flow && !app.gas_sure && !w.sp.odd_cells().is_empty() {
+                    app.gas_sure = true;
+                } else {
+                    app.gas_sure = false;
+                    act.gas_flow = Some(flow);
+                }
+            } else if c.pressed && !c.hover(gr) {
+                app.gas_sure = false;
+            }
+            c.tip(gr, &[
+                "Gases as flows",
+                "On: carbon dioxide, hydrogen, chlorine, steam and the other common gases are part of the air, carried and mixed by it, seeping through powders, reacting where they meet.",
+                "Off: gases as particles, cells of their own. Faster.",
+                "Switching to particles clears the gases in the air (plain atmosphere in their place). Switching to flows turns gas cells into gas in the air.",
+            ]);
             c.y += 8.0;
             let bw = (c.w - GAP) / 2.0;
             if c.chip(Rect::new(c.x, c.y, bw, 24.0), "All to ambient temperature", false) {

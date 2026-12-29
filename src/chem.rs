@@ -159,9 +159,12 @@ pub fn step(w: &mut World, dh: f32) {
     // the many empty cells awake, few.)
     // (Where the air's other gases are; anywhere, if the atmosphere is
     // one that reacts, as carbon dioxide does.)
-    let tiles = if crate::airchem::in_atmosphere(w) { None } else { crate::air::gas_tiles(w) };
-    for i in w.awake_where_par_in(tiles, |i| crate::airchem::active(w, i)) {
-        crate::airchem::step(w, i, dh);
+    // (Gases as particles: none in the air, theirs the cells' reactions.)
+    if w.gas_flows() {
+        let tiles = if crate::airchem::in_atmosphere(w) { None } else { crate::air::gas_tiles(w) };
+        for i in w.awake_where_par_in(tiles, |i| crate::airchem::active(w, i)) {
+            crate::airchem::step(w, i, dh);
+        }
     }
     w.each_awake(|w, i| {
         let m = w.mat[i];

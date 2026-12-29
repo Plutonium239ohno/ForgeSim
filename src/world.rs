@@ -153,6 +153,10 @@ pub struct Settings {
     /// pressure waves slow enough to watch; higher, it is stiffer, closer
     /// to real air (68 000).
     pub sound: f32,
+    /// Gases as flows: the common gases (see `gases`) are shares of the
+    /// air in each cell, carried and mixed by it. Off: gases as particles,
+    /// cells of their own (faster: no gases but the air's to carry).
+    pub gas_flow: bool,
 }
 
 /// The range ambient pressure (atm) and the speed of sound (cells/s, up
@@ -172,6 +176,7 @@ impl Default for Settings {
             heat_speed: 40.0,
             pressure: 1.0,
             sound: crate::air::SOUND,
+            gas_flow: true,
         }
     }
 }
@@ -1414,6 +1419,32 @@ impl World {
         GAS_PER_HEAT_SPEED * self.settings.heat_speed.max(1.0) * self.settings.pressure
     }
 
+    /// Are gases flows here: shares of the air (not cells of their own)?
+    /// Not in a vacuum, with no air to carry them.
+    #[inline]
+    pub fn gas_flows(&self) -> bool {
+        self.settings.gas_flow && !self.settings.atmosphere.is_vacuum()
+    }
+
+    /// Gases to flows (`on`) or to particles. Particles: the gases in the
+    /// air go, plain atmosphere in their place. Flows: cells of the air's
+    /// gases fold into the air where they are, as they would be made.
+    pub fn set_gas_flow(&mut self, on: bool) {
+        if self.settings.gas_flow == on {
+            return;
+        }
+        self.settings.gas_flow = on;
+        self.wake_all();
+        if !on {
+            let amb_o2 = self.settings.atmosphere.gas().o2;
+            for i in self.sp.odd_cells() {
+                self.o2[i] = amb_o2;
+                self.soot[i] = 0.0;
+            }
+            self.sp.reset(self.mat.len(), ambient_mix(self.settings.atmosphere));
+        }
+    }
+
     /// The gas takes part in heat exchange.
     #[inline]
     pub fn gas_active(&self) -> bool {
@@ -1955,7 +1986,7 @@ impl World {
     /// holds); sulfur dioxide counting the trioxide.
     pub fn count(&self, m: Mat) -> usize {
         let cells = self.mat.iter().filter(|&&x| x == m).count();
-        if !crate::gases::carried(m) || self.settings.atmosphere.is_vacuum() {
+        if !crate::gases::carried(m) || !self.gas_flows() {
             return cells;
         }
         let a = crate::gases::made_volume(self, m);

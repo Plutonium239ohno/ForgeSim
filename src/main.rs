@@ -1184,6 +1184,10 @@ async fn main() {
         if let Some(a) = act.atmosphere {
             w.set_atmosphere(a);
         }
+        if let Some(on) = act.gas_flow {
+            w.set_gas_flow(on);
+            app.say(if on { "Gases as flows" } else { "Gases as particles" });
+        }
         if act.reset_temps {
             history.save(&w);
             let amb = w.settings.ambient;

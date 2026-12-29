@@ -16,6 +16,25 @@ pub struct Clip {
     pub latent: Vec<f32>,
     /// Wires with an end in it: (from, to, flipped).
     pub links: Vec<(Wend, Wend, bool)>,
+    /// The air in its cells that hold gas, gases as flows (the gases are
+    /// the air's: they go with what holds them). Empty: none taken.
+    pub gas: Vec<Option<Air>>,
+}
+
+/// A cell's gas: its other gases, oxygen, soot, how much (as the air step
+/// counts it) and how hot.
+#[derive(Clone, Copy)]
+pub struct Air {
+    pub mix: crate::gases::Mix,
+    pub o2: f32,
+    pub soot: f32,
+    pub gd: f32,
+    pub gt: f32,
+}
+
+/// Does cell i hold gas (open, not part of a moving object)?
+fn holds_gas(w: &World, i: usize) -> bool {
+    w.gd[i] >= 0.0 && mat::gas_open(w.mat[i]) && w.body[i] == 0
 }
 
 /// One end of a wire in a clip: a cell of it, or something outside it
@@ -65,7 +84,11 @@ fn turns(m: Mat) -> bool {
 impl Clip {
     pub fn copy(w: &World, r: Region) -> Clip {
         let n = r.w * r.h;
-        let mut c = Clip { w: r.w, h: r.h, mat: vec![EMPTY; n], t: vec![0.0; n], aux: vec![0; n], fuel: vec![1.0; n], latent: vec![0.0; n], links: Vec::new() };
+        let mut c = Clip { w: r.w, h: r.h, mat: vec![EMPTY; n], t: vec![0.0; n], aux: vec![0; n], fuel: vec![1.0; n], latent: vec![0.0; n], links: Vec::new(), gas: Vec::new() };
+        let air = w.edit == 0 && w.gas_flows();
+        if air {
+            c.gas = vec![None; n];
+        }
         let inside = |e: End| {
             let (x, y) = (e.cell as usize % w.w, e.cell as usize / w.w);
             if e.layer == w.edit && r.contains(x, y) { Wend::In((y - r.y) * r.w + (x - r.x)) } else { Wend::Out(e) }
@@ -97,6 +120,9 @@ impl Clip {
                 c.aux[k] = w.aux[i];
                 c.fuel[k] = w.fuel[i];
                 c.latent[k] = w.latent[i];
+                if air && holds_gas(w, i) {
+                    c.gas[k] = Some(Air { mix: w.sp.mix(i), o2: w.o2[i], soot: w.soot[i], gd: w.gd[i], gt: w.gt[i] });
+                }
             }
         }
         c
@@ -107,7 +133,8 @@ impl Clip {
     }
 
     fn remap(&mut self, nw: usize, nh: usize, from: impl Fn(usize, usize) -> usize, dir: impl Fn(u16) -> u16) {
-        let mut c = Clip { w: nw, h: nh, mat: vec![EMPTY; nw * nh], t: vec![0.0; nw * nh], aux: vec![0; nw * nh], fuel: vec![1.0; nw * nh], latent: vec![0.0; nw * nh], links: Vec::new() };
+        let gas = !self.gas.is_empty();
+        let mut c = Clip { w: nw, h: nh, mat: vec![EMPTY; nw * nh], t: vec![0.0; nw * nh], aux: vec![0; nw * nh], fuel: vec![1.0; nw * nh], latent: vec![0.0; nw * nh], links: Vec::new(), gas: if gas { vec![None; nw * nh] } else { Vec::new() } };
         // Where each old cell went (for the wires' ends).
         let mut to = vec![0; nw * nh];
         for y in 0..nh {
@@ -119,6 +146,9 @@ impl Clip {
                 c.aux[k] = if turns(self.mat[s]) { dir(self.aux[s] & 3) } else { self.aux[s] };
                 c.fuel[k] = self.fuel[s];
                 c.latent[k] = self.latent[s];
+                if gas {
+                    c.gas[k] = self.gas[s];
+                }
             }
         }
         let moved = |e: Wend| match e {
@@ -181,6 +211,30 @@ impl Clip {
                 w.latent[i] = self.latent[k];
             }
         }
+        // Its air, into the cells there that hold gas (gases as flows).
+        if !self.gas.is_empty() && w.edit == 0 && w.gas_flows() {
+            let amb = w.settings.ambient;
+            for y in 0..self.h {
+                for x in 0..self.w {
+                    let (wx, wy) = (x0 + x as i32, y0 + y as i32);
+                    let Some(a) = self.gas[y * self.w + x] else { continue };
+                    if wx < 0 || wy < 0 || wx as usize >= w.w || wy as usize >= w.h {
+                        continue;
+                    }
+                    let i = w.idx(wx as usize, wy as usize);
+                    if !holds_gas(w, i) {
+                        continue;
+                    }
+                    w.sp.put(i, &a.mix);
+                    (w.o2[i], w.soot[i], w.gd[i], w.gt[i]) = (a.o2, a.soot, a.gd, a.gt);
+                    if w.mat[i] == EMPTY {
+                        w.t[i] = a.gt;
+                    }
+                    w.pr[i] = a.gd * a.gt.max(1.0) / amb.max(1.0);
+                    w.mark(i);
+                }
+            }
+        }
         // Its wires, between the new cells (or to what they were wired to
         // outside it).
         let at = |w: &World, e: Wend| match e {
@@ -240,6 +294,25 @@ pub fn clear(w: &mut World, r: Region) {
                 }
             } else if w.mat[i] != EMPTY {
                 w.clear_cell(i);
+            }
+        }
+    }
+    // Its air (gases as flows): taken with it, plain atmosphere left.
+    if w.edit == 0 && w.gas_flows() {
+        let (amb, amb_o2) = (w.settings.ambient, w.settings.atmosphere.gas().o2);
+        let amb_mix = crate::world::ambient_mix(w.settings.atmosphere);
+        for y in r.y..(r.y + r.h).min(w.h) {
+            for x in r.x..(r.x + r.w).min(w.w) {
+                let i = w.idx(x, y);
+                if !holds_gas(w, i) {
+                    continue;
+                }
+                w.sp.put(i, &amb_mix);
+                (w.o2[i], w.soot[i], w.gd[i], w.gt[i], w.pr[i]) = (amb_o2, 0.0, 1.0, amb, 1.0);
+                if w.mat[i] == EMPTY {
+                    w.t[i] = amb;
+                }
+                w.mark(i);
             }
         }
     }

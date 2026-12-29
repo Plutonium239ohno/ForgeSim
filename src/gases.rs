@@ -517,8 +517,9 @@ pub fn unit(g: Gas) -> f32 {
 /// gas that gas (as much as it held: VAPOUR_GAS cells' worth at its
 /// temperature if it held none yet).
 pub fn fold(w: &mut World) {
-    // (In a vacuum there's no air to carry them: gas stays as cells.)
-    if w.slice != 0 || w.settings.atmosphere.is_vacuum() {
+    // (Gases as particles, or in a vacuum with no air to carry them: gas
+    // stays as cells.)
+    if w.slice != 0 || !w.gas_flows() {
         return;
     }
     let lite = mat::lite();
@@ -679,7 +680,7 @@ fn holds_at((t0, b): (f32, f32), t: f32) -> f32 {
 /// goes back to vapour, cooling it. (Vapour in open air, with nothing to
 /// condense on, stays vapour.)
 pub fn condense(w: &mut World) {
-    if w.slice != 0 {
+    if w.slice != 0 || !w.gas_flows() {
         return;
     }
     let cg = w.gas_capacity().max(1e-9);

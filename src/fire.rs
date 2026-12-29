@@ -142,6 +142,7 @@ pub fn step(w: &mut World, dt: f32) {
     let gas_mass = (w.settings.atmosphere.gas().rho * VOL * w.gas_factor()).max(1e-12); // kg of O2 in a cell of pure oxygen
     let amb_o2 = w.settings.atmosphere.gas().o2;
     let vacuum = w.settings.atmosphere.is_vacuum();
+    let flows = w.gas_flows();
     let ctx = Ctx { gas_on, cg, o2_cell, gas_mass, amb_o2, dt };
     w.each_awake(|w, i| {
         let m = w.mat[i];
@@ -185,7 +186,7 @@ pub fn step(w: &mut World, dt: f32) {
         }
     });
     let _ = n;
-    if !vacuum {
+    if flows {
         burn_gases(w, &ctx);
     }
     // Flame fronts: a flame runs through a fuel-air mixture far faster
@@ -326,6 +327,7 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
         w.o2[j] -= used;
         if let Some(p) = product
             && w.slice == 0
+            && w.gas_flows()
             && w.mat[j] != mat::FIRE
         {
             let v = (w.sp.get(j, p) + used).min(1.0);
@@ -357,7 +359,7 @@ fn burn_here(w: &mut World, i: usize, cx: usize, cy: usize, k: &Ctx) -> bool {
         w.fuel[i] -= burnt_total / mass;
         if w.fuel[i] <= 0.0 {
             let t = w.t[i];
-            if b.ash == EMPTY || crate::gases::carried(b.ash) || !w.rng.chance(b.ash_chance) {
+            if b.ash == EMPTY || (crate::gases::carried(b.ash) && w.gas_flows()) || !w.rng.chance(b.ash_chance) {
                 if gas_on {
                     leave_gas(w, i, t.min(flame_limit(amb_o2)), k.cg);
                 }

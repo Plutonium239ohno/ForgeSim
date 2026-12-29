@@ -174,7 +174,7 @@ pub fn vent(w: &mut World, live: &[u8]) {
                     // there, a cell's worth more.)
                     if let Some(g) = crate::gases::of(m, aux)
                         && crate::gases::carried(m)
-                        && !w.settings.atmosphere.is_vacuum()
+                        && w.gas_flows()
                     {
                         crate::gases::add(w, i, g, (p.max(0.2) * amb / t.max(1.0)).max(1e-4), t);
                         continue;
@@ -213,7 +213,7 @@ pub fn ports(w: &mut World) {
             if kind == Kind::Gas
                 && let Some(g) = crate::gases::of(tr.mat, tr.aux)
                 && crate::gases::carried(tr.mat)
-                && !w.settings.atmosphere.is_vacuum()
+                && w.gas_flows()
                 && w.mat[j] == EMPTY
             {
                 // (One of the air's own gases: into the air there.)
