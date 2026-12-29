@@ -1,5 +1,12 @@
 # Update log
 
+## 1.3.1 (2026-12-29)
+
+Fixes to the saves window:
+- Typing a name for a save works (the box ignored the keyboard).
+- Delete deletes on the second click (it often just asked "Sure?" again).
+- A double click on a save loads it more reliably.
+
 ## 1.3.0: The Chemistry Update (2026-12-28)
 
 **Acids, bases and salts**
