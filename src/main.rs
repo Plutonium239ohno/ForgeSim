@@ -300,6 +300,12 @@ async fn main() {
             }
         }
         let vmouse = cam.to_px(mouse);
+        // What was typed this frame, taken before the GUI's frame begins:
+        // it empties the queue for text fields of its own.
+        app.typed.clear();
+        while let Some(ch) = get_char_pressed() {
+            app.typed.push(ch);
+        }
         gui.begin();
         let over_ui = ui::blocks(&app, mouse);
         if dev_zoom {
