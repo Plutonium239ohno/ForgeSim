@@ -141,6 +141,8 @@ pub struct App {
     pub save_name: String,
     /// Typing in the name box.
     typing: bool,
+    /// The characters typed this frame.
+    pub typed: Vec<char>,
     /// The save last loaded or saved (lit in the list).
     pub loaded: Option<PathBuf>,
     pub message: Option<(String, f64)>,
@@ -210,6 +212,7 @@ impl App {
             confirm: None,
             save_name: String::new(),
             typing: false,
+            typed: Vec::new(),
             loaded: None,
             message: None,
             step_ms: 0.0,
@@ -1832,14 +1835,15 @@ fn saves_window(c: &mut Ctx, app: &mut App, act: &mut Actions) {
     c.tip(nb, &["Click to name it; Enter saves"]);
     let mut save_now = c.chip(sb, if there { "Replace" } else { "Save" }, false);
     c.tip(sb, &[if there { "Save over the one of this name" } else { "Save this world" }, "Ctrl+S"]);
+    let typed = std::mem::take(&mut app.typed);
     if c.pressed && over_box && !app.typing {
+        // (Typing from the next frame on.)
         app.typing = true;
-        while get_char_pressed().is_some() {}
     } else if c.pressed && !over_box && !c.hover(sb) {
         app.typing = false;
     }
     if app.typing {
-        while let Some(ch) = get_char_pressed() {
+        for &ch in &typed {
             if !ch.is_control() && app.save_name.chars().count() < 60 {
                 app.save_name.push(ch);
             }
@@ -1876,7 +1880,10 @@ fn saves_window(c: &mut Ctx, app: &mut App, act: &mut Actions) {
     let keep = c.clip;
     c.clip = list;
     let double = c.pressed && inside && double_click(c.mouse);
-    let mut sure = if c.pressed { None } else { app.confirm.clone() };
+    // (A press anywhere but on a Delete button drops the question: the
+    // button's click comes on letting go, after the press.)
+    let mut sure = app.confirm.clone();
+    let mut on_del = false;
     let (mut load, mut delete) = (None, None);
     for e in app.saves.entries.iter() {
         let k = app.saves.entries.iter().position(|x| x.path == e.path).unwrap_or(0);
@@ -1914,6 +1921,7 @@ fn saves_window(c: &mut Ctx, app: &mut App, act: &mut Actions) {
         let lw = c.tw(label, FS_S + 1.0);
         c.text(label, del.x + (del.w - lw) * 0.5, del.y + 5.0, FS_S + 1.0, if asked { WHITE } else { col::TEXT });
         c.tip(del, &["Delete this save (click twice)"]);
+        on_del |= c.pressed && c.hover(del);
         let hit_del = c.click(del);
         if hit_del {
             if asked { delete = Some(e.path.clone()) } else { sure = Some(e.path.clone()) }
@@ -1927,8 +1935,12 @@ fn saves_window(c: &mut Ctx, app: &mut App, act: &mut Actions) {
         let bar = list.h * list.h / (most + list.h);
         draw_rectangle(list.x + list.w - 4.0, list.y + (list.h - bar) * app.scroll / most, 3.0, bar, col::HOVER);
     }
+    if c.pressed && !on_del && sure == app.confirm {
+        sure = None;
+    }
     app.confirm = sure;
     if delete.is_some() {
+        app.confirm = None;
         act.delete = delete;
     }
     if let Some(p) = load {
@@ -1951,7 +1963,7 @@ fn double_click(at: Vec2) -> bool {
     static LAST: Mutex<(f64, Vec2)> = Mutex::new((-1.0, Vec2::ZERO));
     let now = get_time();
     let mut l = LAST.lock().unwrap();
-    let double = now - l.0 < 0.35 && at.distance(l.1) < 6.0;
+    let double = now - l.0 < 0.5 && at.distance(l.1) < 8.0;
     *l = if double { (-1.0, at) } else { (now, at) };
     double
 }
