@@ -180,7 +180,10 @@ and liquid propane boils and burns on the right.
   does: chlorine tints it yellow-green, nitrogen dioxide and bromine
   brown. They drift, spread and seep through powders, heavy ones sink
   and light ones rise, and they burn or react wherever they meet.
-  Steam is humidity that condenses on cold surfaces.
+  Steam is humidity that condenses on cold surfaces. Moving or pasting
+  a vessel takes the gas inside along. On a slow computer, switch the
+  world to gases as particles (World tab): each gas is then cells of its
+  own, as before 1.3.2, and the sim runs faster.
 - A compressible gas: heat a closed vessel and its pressure climbs. A blast
   pushes outward; gas warms as it's squeezed and cools as it expands.
 - Fans, pumps, valves and turbines; a refrigerant that boils at −26 °C and
