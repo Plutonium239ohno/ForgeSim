@@ -203,3 +203,49 @@ fn acid_soaks_into_a_powder_it_eats_but_not_into_sand() {
     assert!((10..=160).contains(&wet), "acid in the zinc bed's bottom rows: {wet} of 320 (no more than its gaps hold)");
     assert_eq!(soaked(SAND, SULFURIC), 0, "sand isn't soaked");
 }
+
+#[test]
+fn acid_takes_the_zinc_out_of_brass_and_leaves_the_copper() {
+    let mut w = world(60, 60);
+    tank(&mut w, 10, 20, 50, 50);
+    let brass = forge_sim::alloy::PRESETS.iter().position(|p| p.0 == "Brass").unwrap();
+    let id = w.alloys.id(forge_sim::alloy::preset(brass));
+    for y in 44..50 {
+        for x in 10..50 {
+            let i = w.idx(x, y);
+            w.set_aux(i, ALLOY, 293.0, id);
+        }
+    }
+    pour(&mut w, 10, 25, 50, 44, HCL, 0.8);
+    let (cu, zn) = (1, METALS.iter().position(|m| m.symbol == "Zn").unwrap());
+    // Moles (a m³ of cell, summed) of metal k: in the metal, in solution.
+    let count = |w: &World, k: usize| {
+        let (mut metal, mut sol) = (0.0f64, 0.0f64);
+        for i in 0..w.mat.len() {
+            let m = w.mat[i];
+            if is_alloy(m) {
+                let a = w.alloys.get(w.aux[i]);
+                metal += (w.fuel[i] * a.rho * a.comp[k] as f32 / forge_sim::alloy::UNITS as f32 / METAL_BOIL[k].2) as f64;
+            } else if get(m).metal == Some(k) && get(m).kind != Kind::Gas {
+                metal += (w.fuel[i] * METALS[k].rho / METAL_BOIL[k].2) as f64;
+            }
+            if let Some((p, n)) = solution::ions_at(w, i)
+                && let salts::Cat::M(q, _) = p.c
+                && q == k
+            {
+                sol += (n * 1000.0 / salts::charge(p.c) as f32) as f64;
+            }
+        }
+        (metal, sol)
+    };
+    let (z0, c0) = (count(&w, zn), count(&w, cu));
+    run(&mut w, 1200);
+    let (z1, c1) = (count(&w, zn), count(&w, cu));
+    assert!(z1.1 > 0.03 * z0.0, "zinc dissolved: {:.0} of {:.0}", z1.1, z0.0);
+    assert!(c1.1 == 0.0, "copper left alone by hydrochloric acid: {:.0}", c1.1);
+    // Nothing made or lost (the make-up kept in half-percent steps,
+    // rounded at random).
+    let (zt0, zt1) = (z0.0 + z0.1, z1.0 + z1.1);
+    assert!((zt1 - zt0).abs() < 0.005 * zt0, "zinc kept: {zt0:.0} -> {zt1:.0}");
+    assert!((c1.0 - c0.0).abs() < 0.005 * c0.0, "copper kept: {:.0} -> {:.0}", c0.0, c1.0);
+}

@@ -176,7 +176,9 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
     {
         return true;
     }
-    if metal_in(w, j).is_some() && on_metal(w, i, j, (p, n), dt) {
+    if let Some(k) = metal_in(w, j).or_else(|| alloy_pick(w, j))
+        && on_metal(w, i, j, k, (p, n), dt)
+    {
         return true;
     }
     if oxidise(w, i, j, (p, n), dt) {
@@ -490,16 +492,12 @@ fn bubble(w: &mut World, i: usize, g: Mat, mol: f32, t: f32) {
 /// Solution i (p at n) on metal j: acid dissolving it; nitric acid, aqua
 /// regia; lye on aluminium and zinc; a more reactive metal taking another's
 /// place; iron(III) eating metals.
-fn on_metal(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> bool {
-    let Some(k) = metal_in(w, j) else { return false };
+/// (k: the metal, the cell's own or, in an alloy, one of its metals.)
+fn on_metal(w: &mut World, i: usize, j: usize, k: usize, (p, n): (Pair, f32), dt: f32) -> bool {
     let r = reactivity(k);
     let s = sym(k);
     let fine = if mat::get(w.mat[j]).kind == Kind_::Powder { 4.0 } else { 1.0 } * 3.0;
-    let per_cell = METALS[k].rho / METAL_BOIL[k].2;
-    let consume = |w: &mut World, mol: f32| {
-        w.fuel[j] -= mol / per_cell;
-        w.mark(j);
-    };
+    let consume = |w: &mut World, mol: f32| take_metal(w, j, k, mol);
     match p.c {
         Cat::H => {
             let Some(Kind::Acid { cap }) = salts::kind(p) else { return false };
@@ -530,6 +528,9 @@ fn on_metal(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> 
                 // + 4 HNO₃ → Cu(NO₃)₂ + 2 NO₂ + 2 H₂O).
                 let salt = 0.5 * n;
                 let mol = salt * 1000.0 / salts::charge(prod.c) as f32;
+                if !enough(w, j, k, mol) {
+                    return true;
+                }
                 consume(w, mol);
                 let q = r.heat.max(60e3) * mol * VOL;
                 w.t[i] += q / w.cap(i).max(1e-9);
@@ -552,6 +553,9 @@ fn on_metal(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> 
             }
             // M + 2 H⁺ → M²⁺ + H₂.
             let mol = n * 1000.0 / salts::charge(prod.c) as f32;
+            if !enough(w, j, k, mol) {
+                return true;
+            }
             consume(w, mol);
             w.t[i] += r.heat * mol * VOL / w.cap(i).max(1e-9);
             write(w, i, prod, n);
@@ -574,6 +578,9 @@ fn on_metal(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> 
                     return true;
                 }
                 let mol = n * metal_per_eq * 1000.0;
+                if !enough(w, j, k, mol) {
+                    return true;
+                }
                 consume(w, mol);
                 w.t[i] += r.heat * 0.5 * mol * VOL / w.cap(i).max(1e-9);
                 write(w, i, prod, n);
@@ -597,6 +604,9 @@ fn on_metal(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> 
                 }
                 // n/3 moles of iron(III) a litre take n/3 electrons.
                 let mol = n / 3.0 * 1000.0 / salts::charge(Cat::M(k, false)) as f32;
+                if !enough(w, j, k, mol) {
+                    return true;
+                }
                 consume(w, mol);
                 let into = if k == kc || w.rng.chance(2.0 / 3.0) { fe2 } else { other };
                 write(w, i, into, n);
@@ -620,6 +630,9 @@ fn on_metal(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> 
             // The metal that comes out, as cells of it (by chance) where
             // the solution was, beside the one going in.
             let mol = n * 1000.0 / salts::charge(prod.c) as f32;
+            if !enough(w, j, k, mol) {
+                return true;
+            }
             let out_mol = n * 1000.0 / salts::charge(p.c) as f32;
             let jm = w.mat[j];
             let out = if mat::get(jm).kind == Kind_::Liquid {
@@ -633,13 +646,87 @@ fn on_metal(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> 
             if !place(w, &[i], &[(prod, n)], &[(out, 0, cells)]) {
                 return true;
             }
-            w.fuel[j] -= mol / per_cell;
+            consume(w, mol);
             let t = w.t[j];
             metal_gone(w, j, t);
             true
         }
         Cat::Nh4 => false,
     }
+}
+
+/// One of alloy cell j's metals, picked at random by how many atoms of
+/// each it holds (what a solution touching it meets at its surface).
+fn alloy_pick(w: &mut World, j: usize) -> Option<usize> {
+    if !mat::is_alloy(w.mat[j]) {
+        return None;
+    }
+    let f = crate::chem::fractions(w, j);
+    let atoms: Vec<f32> = (0..NMETALS).map(|k| f[k] / METAL_BOIL[k].2).collect();
+    let mut r = w.rng.f32() * atoms.iter().sum::<f32>();
+    for (k, &a) in atoms.iter().enumerate() {
+        if a > 0.0 {
+            if r < a {
+                return Some(k);
+            }
+            r -= a;
+        }
+    }
+    (0..NMETALS).rev().find(|&k| atoms[k] > 0.0)
+}
+
+/// Moles (a m³ of cell) of metal k in cell j.
+fn metal_mol(w: &World, j: usize, k: usize) -> f32 {
+    let f = crate::chem::fractions(w, j)[k];
+    w.fuel[j].max(0.0) * w.mass(j) / VOL * f / METAL_BOIL[k].2
+}
+
+/// Does cell j hold `mol` of metal k to give? An alloy holding less of
+/// it: by chance, as far as it goes (and then all of it goes), so that
+/// on average no metal is made. (A pure metal cell: as it always has.)
+fn enough(w: &mut World, j: usize, k: usize, mol: f32) -> bool {
+    if !mat::is_alloy(w.mat[j]) {
+        return true;
+    }
+    let have = metal_mol(w, j, k);
+    have >= mol || w.rng.chance(have / mol.max(1e-9))
+}
+
+/// `mol` (a m³ of cell) of metal k taken out of cell j: a pure metal's
+/// cell eaten away by as much; an alloy's make-up without it (by mass),
+/// the cell as much smaller.
+fn take_metal(w: &mut World, j: usize, k: usize, mol: f32) {
+    w.mark(j);
+    let m = w.mat[j];
+    if !mat::is_alloy(m) {
+        w.fuel[j] -= mol / (METALS[k].rho / METAL_BOIL[k].2);
+        return;
+    }
+    // Each metal's mass (kg a m³ of cell), less what went.
+    let f = crate::chem::fractions(w, j);
+    let total = w.fuel[j].max(0.0) * w.mass(j) / VOL;
+    let mut kg: [f32; NMETALS] = std::array::from_fn(|q| total * f[q]);
+    kg[k] = (kg[k] - mol * METAL_BOIL[k].2).max(0.0);
+    let left: f32 = kg.iter().sum();
+    if left <= 1e-6 * total.max(1e-9) {
+        w.fuel[j] = 0.0;
+        return;
+    }
+    let comp = crate::alloy::quantize(&kg, w.rng.f32());
+    // (As much of the cell as the metal left fills, at its density now.)
+    let rho = match crate::alloy::pure(&comp) {
+        Some(q) => {
+            w.mat[j] = if m == MOLTEN_ALLOY { metal_molten(q) } else { metal_solid(q) };
+            w.aux[j] = 0;
+            METALS[q].rho
+        }
+        None => {
+            let id = w.alloys.id(comp);
+            w.aux[j] = id;
+            w.alloys.get(id).rho
+        }
+    };
+    w.fuel[j] = left / rho;
 }
 
 /// A metal cell eaten away: gone if nothing's left of it.
