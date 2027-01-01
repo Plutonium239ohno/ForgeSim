@@ -157,7 +157,7 @@ pub fn oxide_color(aux: u16) -> [u8; 3] {
 /// What melt `aux` came from (the material), and for a metal oxide its
 /// metal's code.
 fn melt_source(aux: u16) -> Mat {
-    (aux & 0xFF) as Mat
+    aux & crate::mat::SRC_BITS
 }
 
 /// What a melt freezes to: what it was (dust fused solid: brick dust to

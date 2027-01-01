@@ -71,7 +71,7 @@ fn electrolyte(m: Mat, aux: u16) -> f32 {
     match m {
         // Molten alumina (aluminium smelting: in industry dissolved in
         // molten cryolite, to work at ~960 °C rather than 2070).
-        MELT if (aux & 0xFF) as Mat == ALUMINA => 0.5,
+        MELT if aux & crate::mat::SRC_BITS == ALUMINA => 0.5,
         WATER => 0.03,
         MOLTEN_NACL | SALT_WATER | HCL | SULFURIC | NITRIC | LYE | METAL_SALT_SOL => 1.0,
         SUGAR_WATER => 0.05,

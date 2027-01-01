@@ -209,14 +209,14 @@ pub fn ore_weight(aux: u16) -> f32 {
 
 // ---- Crushed ----
 
-/// A CRUSHED cell's extra: what it was (and that cell's extra's top
-/// byte: a metal oxide's metal).
+/// A CRUSHED cell's extra: what it was (low 9 bits) and that cell's
+/// extra's top bits (a metal oxide's metal and state).
 pub fn crushed_aux(from: Mat, aux: u16) -> u16 {
-    from as u16 | (aux & 0xff00)
+    (from & mat::SRC_BITS) | (aux & !mat::SRC_BITS)
 }
 
 pub fn crushed_from(aux: u16) -> (Mat, u16) {
-    ((aux & 0xff) as Mat, aux & 0xff00)
+    (aux & mat::SRC_BITS, aux & !mat::SRC_BITS)
 }
 
 pub fn crushed_color(aux: u16) -> [u8; 3] {

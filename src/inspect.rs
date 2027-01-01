@@ -91,7 +91,7 @@ fn describe(w: &World, app: &App, i: usize, layer: u8) -> Vec<String> {
         v.push(format!("burning: {:.0} % left", w.fuel[i] * 100.0));
     }
     match m {
-        mat::SPAWNER => v.push(if w.aux[i] & 0xff == 0 { "makes: (touch it with something)".into() } else { format!("makes {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
+        mat::SPAWNER => v.push(if w.aux[i] == 0 { "makes: (touch it with something)".into() } else { format!("makes {}", mat::get(w.aux[i] as mat::Mat).name.to_lowercase()) }),
         mat::HEATER | mat::COOLER => v.push(format!("holds {}", app.fmt_t((w.aux[i] & !signals::OFF) as f32))),
         mat::DETECTOR | mat::AIR_THERMOMETER => v.push(format!("on above {}", app.fmt_t((w.aux[i] & !signals::LIT) as f32))),
         mat::PRESSURE_SENSOR => v.push(format!("on above {:.2} atm", (w.aux[i] & !signals::LIT) as f32 / 100.0)),
@@ -99,7 +99,7 @@ fn describe(w: &World, app: &App, i: usize, layer: u8) -> Vec<String> {
         mat::CHECK_VALVE | mat::CHECK_OPEN => v.push(format!("lets by {}{}", ["→", "↓", "←", "↑"][(w.aux[i] & 3) as usize], if m == mat::CHECK_OPEN { ", open" } else { ", shut" })),
         mat::HOT_FILTER => v.push(format!("passes above {}", app.fmt_t(w.aux[i] as f32))),
         mat::COLD_FILTER => v.push(format!("passes below {}", app.fmt_t(w.aux[i] as f32))),
-        mat::ONLY_FILTER => v.push(if w.aux[i] == 0 { "passes: (the first thing to try)".into() } else { format!("passes only {}", mat::get(w.aux[i] as u8).name.to_lowercase()) }),
+        mat::ONLY_FILTER => v.push(if w.aux[i] == 0 { "passes: (the first thing to try)".into() } else { format!("passes only {}", mat::get(w.aux[i] as mat::Mat).name.to_lowercase()) }),
         mat::CLOCK => v.push(format!("every {:.2} s", (w.aux[i] & !signals::LIT) as f32 / 60.0)),
         mat::VALVE => v.push("closed".into()),
         mat::VALVE_OPEN => v.push("open".into()),

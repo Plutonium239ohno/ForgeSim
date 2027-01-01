@@ -112,7 +112,7 @@ fn device_look(w: &World, i: usize, m: mat::Mat, aux: u16, d: Device, c: [f32; 3
             c.map(|v| v * f)
         }
         Device::Spawner if aux != 0 && (x + y).rem_euclid(2) == 0 => {
-            let k = mat::get(aux as u8).color;
+            let k = mat::get(aux as mat::Mat).color;
             [0.5 * c[0] + 0.5 * k[0] as f32 / 255.0, 0.5 * c[1] + 0.5 * k[1] as f32 / 255.0, 0.5 * c[2] + 0.5 * k[2] as f32 / 255.0]
         }
         Device::Spark => {

@@ -18,7 +18,7 @@ pub(super) struct Arrow {
 /// Arrows for fans and pumps: one per 12-cell patch of each.
 pub(super) fn arrows(w: &World) -> Vec<Arrow> {
     use std::collections::HashMap;
-    let mut tiles: HashMap<(usize, usize, u8, u8), (f32, f32, f32)> = HashMap::new();
+    let mut tiles: HashMap<(usize, usize, mat::Mat, u8), (f32, f32, f32)> = HashMap::new();
     for i in 0..w.mat.len() {
         let m = w.mat[i];
         if m != mat::FAN && m != mat::PUMP {

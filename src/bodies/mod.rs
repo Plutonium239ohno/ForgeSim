@@ -791,7 +791,7 @@ pub fn write(b: &Bodies, o: &mut Vec<u8>) {
         for c in &x.cells {
             o.extend_from_slice(&(c.ix as i16).to_le_bytes());
             o.extend_from_slice(&(c.iy as i16).to_le_bytes());
-            o.push(c.mat);
+            o.extend_from_slice(&c.mat.to_le_bytes());
             for v in [c.t, c.latent, c.fuel] {
                 f(o, v);
             }
@@ -808,7 +808,8 @@ pub fn write(b: &Bodies, o: &mut Vec<u8>) {
     }
 }
 
-pub fn read(r: &mut &[u8]) -> Option<Bodies> {
+/// `wide`: materials as two bytes (saves from version 5), else one.
+pub fn read(r: &mut &[u8], wide: bool) -> Option<Bodies> {
     fn take<'a>(r: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
         if r.len() < n {
             return None;
@@ -836,7 +837,7 @@ pub fn read(r: &mut &[u8]) -> Option<Bodies> {
         for _ in 0..nc {
             let ix = i16::from_le_bytes(take(r, 2)?.try_into().unwrap()) as i32;
             let iy = i16::from_le_bytes(take(r, 2)?.try_into().unwrap()) as i32;
-            let m = take(r, 1)?[0];
+            let m: mat::Mat = if wide { u16_(r)? } else { take(r, 1)?[0] as mat::Mat };
             let (t, latent, fuel) = (f32_(r)?, f32_(r)?, f32_(r)?);
             let aux = u16_(r)?;
             if m as usize >= mat::count() || ix < 0 || iy < 0 {

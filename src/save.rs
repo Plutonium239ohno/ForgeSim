@@ -8,7 +8,9 @@ use crate::world::{P_RANGE, SOUND_RANGE, Atmosphere, Edges, Gravity, Settings, W
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 6] = b"FORGE4";
+const MAGIC: &[u8; 6] = b"FORGE5";
+/// Before materials were two bytes.
+const MAGIC_4: &[u8; 6] = b"FORGE4";
 /// Before solutions kept their amount in `fuel` (and layers saved it).
 const MAGIC_3: &[u8; 6] = b"FORGE3";
 /// Before metal salts knew their acid.
@@ -86,7 +88,7 @@ pub struct Peek {
     pub atmosphere: Atmosphere,
     /// Simulated time (s).
     pub time: f64,
-    pub mat: Vec<u8>,
+    pub mat: Vec<crate::mat::Mat>,
     pub t: Vec<f32>,
 }
 
@@ -95,7 +97,7 @@ pub fn peek(path: &Path) -> io::Result<Peek> {
     let mut f = std::io::BufReader::new(std::fs::File::open(path)?);
     let mut head = [0u8; 35];
     f.read_exact(&mut head)?;
-    if ![MAGIC, MAGIC_3, MAGIC_2, MAGIC_1].iter().any(|m| &head[..6] == *m) {
+    if ![MAGIC, MAGIC_4, MAGIC_3, MAGIC_2, MAGIC_1].iter().any(|m| &head[..6] == *m) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Forge Sim save"));
     }
     let u = |k: usize| u32::from_le_bytes(head[k..k + 4].try_into().unwrap()) as usize;
@@ -105,8 +107,10 @@ pub fn peek(path: &Path) -> io::Result<Peek> {
     }
     let atmosphere = Atmosphere::ALL[(head[16] as usize).min(Atmosphere::ALL.len() - 1)];
     let time = f64::from_le_bytes(head[27..35].try_into().unwrap());
-    let mut mat = vec![0u8; w * h];
-    f.read_exact(&mut mat)?;
+    let wide = &head[..6] == MAGIC;
+    let mut raw = vec![0u8; w * h * if wide { 2 } else { 1 }];
+    f.read_exact(&mut raw)?;
+    let mat = if wide { raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect() } else { raw.iter().map(|&b| b as crate::mat::Mat).collect() };
     let mut raw = vec![0u8; w * h * 4];
     f.read_exact(&mut raw)?;
     let t = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
@@ -138,7 +142,9 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     put(&mut o, &s.ambient.to_le_bytes())?;
     put(&mut o, &s.heat_speed.to_le_bytes())?;
     put(&mut o, &w.time.to_le_bytes())?;
-    put(&mut o, &w.mat)?;
+    for m in &w.mat {
+        put(&mut o, &m.to_le_bytes())?;
+    }
     for v in [&w.t, &w.latent, &w.fuel, &w.gt, &w.o2, &w.soot] {
         for x in v.iter() {
             put(&mut o, &x.to_le_bytes())?;
@@ -168,7 +174,7 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         o.extend_from_slice(&(cells.len() as u32).to_le_bytes());
         for (i, m, a, t, b) in cells {
             o.extend_from_slice(&i.to_le_bytes());
-            o.push(m);
+            o.extend_from_slice(&m.to_le_bytes());
             o.extend_from_slice(&a.to_le_bytes());
             o.extend_from_slice(&t.to_le_bytes());
             o.extend_from_slice(&b.to_le_bytes());
@@ -241,9 +247,10 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?.read_to_end(&mut bytes)?;
     let mut r = Rd(&bytes);
-    // (Version: 4 now.)
+    // (Version: 5 now.)
     let (old, version) = match r.take(6)? {
-        m if m == MAGIC => (false, 4),
+        m if m == MAGIC => (false, 5),
+        m if m == MAGIC_4 => (false, 4),
         m if m == MAGIC_3 => (false, 3),
         m if m == MAGIC_2 => (false, 2),
         m if m == MAGIC_1 => (true, 1),
@@ -268,8 +275,17 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
     let mut w = World::new(ww, hh, s, seed);
     w.time = time;
     let n = ww * hh;
-    let count = crate::mat::count() as u8;
-    w.mat.copy_from_slice(r.take(n)?);
+    let count = crate::mat::count() as crate::mat::Mat;
+    let wide = version >= 5;
+    if wide {
+        for (m, c) in w.mat.iter_mut().zip(r.take(n * 2)?.chunks_exact(2)) {
+            *m = u16::from_le_bytes([c[0], c[1]]);
+        }
+    } else {
+        for (m, &b) in w.mat.iter_mut().zip(r.take(n)?) {
+            *m = b as crate::mat::Mat;
+        }
+    }
     for m in w.mat.iter_mut() {
         if *m >= count {
             *m = 0;
@@ -324,7 +340,7 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
         }
         let mut gas: &[u8] = &[];
         let mut rest = r.0;
-        w.bodies = crate::bodies::read(&mut rest).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad moving objects"))?;
+        w.bodies = crate::bodies::read(&mut rest, wide).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad moving objects"))?;
         let mut r = Rd(rest);
         if !r.0.is_empty() {
             let nl = r.take(1)?[0] as usize;
@@ -335,7 +351,7 @@ pub fn load(path: &Path, seed: u64) -> io::Result<World> {
                 let mut fuels = Vec::with_capacity(nc.min(n));
                 for _ in 0..nc {
                     let i = r.u32()?;
-                    let m = r.take(1)?[0];
+                    let m: crate::mat::Mat = if wide { u16::from_le_bytes(r.take(2)?.try_into().unwrap()) } else { r.take(1)?[0] as crate::mat::Mat };
                     let mut a = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
                     let t = r.f32()?;
                     let b = u16::from_le_bytes(r.take(2)?.try_into().unwrap());

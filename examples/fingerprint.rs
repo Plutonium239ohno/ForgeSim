@@ -14,7 +14,15 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 
 fn print(name: &str, w: &World) {
     let mut h = 0xcbf29ce484222325u64;
-    fnv(&mut h, &w.mat);
+    // (Ids under 256 as the byte they were: fingerprints from before
+    // materials were two bytes still compare.)
+    for &m in &w.mat {
+        if m < 256 {
+            fnv(&mut h, &[m as u8]);
+        } else {
+            fnv(&mut h, &m.to_le_bytes());
+        }
+    }
     for v in [&w.t, &w.gt, &w.gd, &w.pr, &w.u, &w.v, &w.o2, &w.soot, &w.fuel, &w.latent] {
         for x in v.iter() {
             fnv(&mut h, &x.to_bits().to_le_bytes());

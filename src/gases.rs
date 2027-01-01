@@ -209,10 +209,10 @@ pub fn carried(m: Mat) -> bool {
     m == OXYGEN || m == NITROGEN || lut()[m as usize].is_some()
 }
 
-fn lut() -> &'static [Option<usize>; 256] {
-    static T: std::sync::OnceLock<[Option<usize>; 256]> = std::sync::OnceLock::new();
+fn lut() -> &'static [Option<usize>; crate::mat::MAX_MATS] {
+    static T: std::sync::OnceLock<[Option<usize>; crate::mat::MAX_MATS]> = std::sync::OnceLock::new();
     T.get_or_init(|| {
-        let mut t = [None; 256];
+        let mut t = [None; crate::mat::MAX_MATS];
         for (k, &(m, a)) in SPECIES.iter().enumerate() {
             if a == 0 {
                 t[m as usize] = Some(k);

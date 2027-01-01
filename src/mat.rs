@@ -10,7 +10,14 @@
 
 use std::sync::LazyLock;
 
-pub type Mat = u8;
+pub type Mat = u16;
+
+/// Room for materials: tables indexed by one are this long. (A melt or a
+/// crushed solid keeps what it was in the low 9 bits of its extra, so
+/// no more than 512.)
+pub const MAX_MATS: usize = 512;
+/// The bits of a melt's or crushed cell's extra that say what it was.
+pub const SRC_BITS: u16 = 0x1ff;
 
 /// Cell size (m), and a cell's volume and face area.
 pub const DX: f32 = 0.005;
@@ -672,9 +679,9 @@ pub struct Lite {
     pub open: bool,
 }
 
-static LITE: LazyLock<[Lite; 256]> = LazyLock::new(|| {
-    let mut t = [Lite { kind: Kind::Solid, open: false }; 256];
-    for (i, m) in MATERIALS.iter().enumerate().take(256) {
+static LITE: LazyLock<[Lite; MAX_MATS]> = LazyLock::new(|| {
+    let mut t = [Lite { kind: Kind::Solid, open: false }; MAX_MATS];
+    for (i, m) in MATERIALS.iter().enumerate().take(MAX_MATS) {
         t[i] = Lite { kind: m.kind, open: m.gas_open || matches!(m.kind, Kind::Empty | Kind::Gas | Kind::Powder) };
     }
     t
@@ -682,7 +689,7 @@ static LITE: LazyLock<[Lite; 256]> = LazyLock::new(|| {
 
 /// The table of `Lite`s (fetch it once outside a loop).
 #[inline]
-pub fn lite() -> &'static [Lite; 256] {
+pub fn lite() -> &'static [Lite; MAX_MATS] {
     &LITE
 }
 
@@ -1519,7 +1526,8 @@ mod tests {
         assert_eq!(get(SPARK).name, "Spark plug");
         assert_eq!(get(AIR_FILTER).name, "Air filter");
         assert_eq!(get(CHECK_OPEN).name, "One-way valve (open)");
-        // (Ids are a byte, and saves check them against count() as a byte.)
-        assert!(count() <= 255);
+        // (Tables indexed by material are MAX_MATS long; melts and crushed
+        // cells keep what they were in 9 bits.)
+        assert!(count() <= MAX_MATS);
     }
 }
