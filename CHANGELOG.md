@@ -1,5 +1,64 @@
 # Update log
 
+## Unreleased
+
+**Fifteen new elements**
+- Silicon, germanium, arsenic, selenium, tellurium, rhodium, ruthenium,
+  osmium, hafnium, barium, strontium, caesium, lanthanum, cerium and
+  neodymium, each with its properties, place in the reactivity series,
+  oxide, salts and an ore (23 new minerals, also for palladium, iridium,
+  zirconium, niobium, tantalum, vanadium, lithium and beryllium).
+- Materials are stored as two bytes (room for 512); old saves load.
+- Titanium, zirconium and hafnium are 4+ (titania is TiO₂), vanadium,
+  niobium and tantalum 5+, molybdenum and tungsten 6+. The ion picker
+  shows each salt's formula.
+- Aqua regia no longer takes iridium (nor rhodium, ruthenium, osmium).
+- Silicon from molten silica on carbon, arc-hot. Arsenic sublimes.
+- Caesium explodes in water; barium and strontium bubble.
+
+**New anions** (in the ion picker)
+- Bromide, iodide, fluoride: silver bromide and iodide, lead iodide's
+  golden rain, scarlet mercury iodide, fluorite. Chlorine sets bromine
+  and iodine free from their salts; iodine sublimes to a violet vapour.
+- Hydrofluoric acid etches glass and sand, and takes titanium,
+  zirconium, hafnium, niobium and tantalum; tantalum's fluoride is far
+  less soluble than niobium's (crystallise them apart).
+- Concentrated sulfuric acid sets hydrogen chloride free from salt,
+  hydrofluoric acid from fluorite, nitric acid from saltpetre.
+- Cyanide with air dissolves gold, silver and copper; zinc brings the
+  gold back. Acid on a cyanide gives hydrogen cyanide.
+- Chromate (yellow) and dichromate (orange), turned into each other by
+  acid and lye; lead, silver and barium chromates precipitate. Ammonium
+  dichromate, lit, burns through to green chromium oxide (the volcano).
+- Permanganate with hydrochloric acid gives chlorine; heated, oxygen.
+- Dimethylglyoxime: nickel comes down red, palladium yellow; cobalt and
+  the rest stay dissolved.
+- Ammonia water dissolves copper (deep blue), nickel, cobalt, zinc,
+  cadmium and silver hydroxides, and silver chloride; acid or boiling
+  brings them back.
+
+**Processes**
+- Volatile chlorides (titanium, silicon, germanium, tin, vanadium,
+  zirconium, hafnium, niobium, tantalum, molybdenum, tungsten...): from
+  the hot metal, or its oxide with carbon, in chlorine. Distil them
+  apart; water takes them back to the oxide and hydrochloric acid.
+- Kroll and Hunter: molten magnesium or sodium takes the chlorine from
+  the chloride, leaving the metal. Hydrogen, white hot, for silicon.
+- Mond: nickel takes up carbon monoxide just warm as nickel carbonyl,
+  which gives the nickel back, pure, when heated.
+- Osmium heated in air gives off its tetroxide; selenium and arsenic burn
+  to their oxides' vapours.
+- Cupellation: molten lead in air burns to litharge, leaving silver and
+  gold.
+- Cerium(III) hydroxide yellows in air; rhodium dissolves only in hot
+  concentrated sulfuric acid.
+
+**Fixes**
+- Alkali metals in water gave off a thousand times too much hydrogen.
+- A salt giving off two gases could give off the first twice.
+- The pressure tool pumps gas in at room temperature (the gas it pumped
+  into a sealed box froze); air cells that went NaN heal.
+
 ## 1.3.2: The Chemistry Rework (2026-12-29)
 
 **Gases as flows**
