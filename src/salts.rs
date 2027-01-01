@@ -132,7 +132,7 @@ pub fn metal_index(s: &str) -> usize {
 
 /// Metals with two common oxidation states here.
 pub fn has_high(k: usize) -> bool {
-    matches!(sym(k), "Fe" | "Cr" | "Sn")
+    matches!(sym(k), "Fe" | "Cr" | "Sn" | "Ce")
 }
 
 /// A cation's charge.
@@ -141,8 +141,8 @@ pub fn charge(c: Cat) -> u32 {
         Cat::H | Cat::Nh4 => 1,
         Cat::M(k, high) => match (sym(k), high) {
             ("Fe", false) | ("Cr", false) | ("Sn", false) => 2,
-            ("Fe", true) | ("Cr", true) => 3,
-            ("Sn", true) => 4,
+            ("Fe", true) | ("Cr", true) | ("Ce", false) => 3,
+            ("Sn", true) | ("Ce", true) => 4,
             ("Pt", _) => 4,
             ("Au", _) => 3,
             ("Hg", _) => 2,
@@ -329,7 +329,7 @@ pub fn kind(p: Pair) -> Option<Kind> {
     let sy = sym(k);
     // Metals whose carbonate doesn't exist (in water: the hydroxide and
     // carbon dioxide).
-    if a == CARBONATE && charge(p.c) >= 3 {
+    if a == CARBONATE && charge(p.c) >= 3 && !matches!(sy, "La" | "Ce" | "Nd") {
         return Some(Kind::Hydrolyses { c: p.c, per_eq: 1.0 / charge(p.c) as f32, gas: Some((mat::CO2, 0.5)) });
     }
     let salt = match (a, sy, high) {
@@ -356,6 +356,17 @@ pub fn kind(p: Pair) -> Option<Kind> {
         (SULFATE, "Ca", _) => w(0.24, 0.16, 2.32),
         (SULFATE, "Ag", _) => breaks(w(0.79, 1.33, 5.45), 1358.0, Metal),
         (SULFATE, "Pb", _) => breaks(w(0.0044, 0.0056, 6.29), 1273.0, Oxide),
+        // Barite: the test for sulfate (and barium). Celestine.
+        (SULFATE, "Ba", _) => breaks(w(0.00024, 0.00041, 4.50), 1853.0, Oxide),
+        (SULFATE, "Sr", _) => breaks(w(0.0135, 0.0114, 3.96), 1853.0, Oxide),
+        (SULFATE, "Cs", _) => w(179.0, 220.0, 4.24),
+        // The rare earths' sulfates dissolve less hot (crystallise by
+        // warming).
+        (SULFATE, "La", _) => breaks(w(3.0, 0.69, 3.60), 1423.0, Oxide),
+        (SULFATE, "Ce", false) => breaks(w(9.6, 0.43, 3.91), 1173.0, Oxide),
+        (SULFATE, "Ce", true) => breaks(s(9.8, 9.8, 3.91, [240, 200, 60], [235, 190, 60]), 623.0, Oxide),
+        (SULFATE, "Nd", _) => breaks(s(7.0, 1.2, 2.85, [200, 170, 210], [210, 175, 220]), 1173.0, Oxide),
+        (SULFATE, "Rh", _) => breaks(s(50.0, 80.0, 3.0, [200, 150, 60], [190, 110, 50]), 773.0, Metal),
         // ---- Chlorides ----
         (CHLORIDE, "Cu", _) => dries(s(73.0, 108.0, 2.51, [40, 160, 140], [50, 150, 140]), 373.0, [150, 95, 50]),
         (CHLORIDE, "Fe", false) => s(64.0, 95.0, 3.16, [150, 185, 110], [160, 200, 140]),
@@ -385,6 +396,14 @@ pub fn kind(p: Pair) -> Option<Kind> {
         // (Chloroplatinic acid, what aqua regia makes of it.)
         (CHLORIDE, "Pt", _) => breaks(s(140.0, 140.0, 2.43, [220, 160, 50], [200, 130, 40]), 773.0, Metal),
         (CHLORIDE, "Pd", _) => breaks(s(40.0, 40.0, 4.00, [190, 130, 70], [150, 90, 50]), 952.0, Metal),
+        (CHLORIDE, "Ba", _) => w(35.8, 59.4, 3.86),
+        (CHLORIDE, "Sr", _) => w(53.8, 100.8, 3.05),
+        (CHLORIDE, "Cs", _) => w(186.5, 270.5, 3.99),
+        (CHLORIDE, "La", _) => w(95.0, 105.0, 3.84),
+        (CHLORIDE, "Ce", false) => w(100.0, 110.0, 3.97),
+        (CHLORIDE, "Nd", _) => s(96.0, 106.0, 4.13, [205, 180, 215], [210, 175, 220]),
+        (CHLORIDE, "Rh", _) => breaks(s(80.0, 80.0, 5.38, [170, 60, 50], [150, 50, 50]), 1073.0, Metal),
+        (CHLORIDE, "Ru", _) => breaks(s(60.0, 60.0, 3.11, [110, 60, 40], [60, 40, 35]), 773.0, Metal),
         // ---- Nitrates ----
         (NITRATE, "Cu", _) => breaks(s(125.0, 247.0, 2.32, [40, 110, 235], [40, 100, 220]), 443.0, Oxide),
         (NITRATE, "Fe", false) => breaks(s(87.0, 167.0, 1.60, [160, 190, 120], [170, 200, 150]), 333.0, Oxide),
@@ -402,6 +421,15 @@ pub fn kind(p: Pair) -> Option<Kind> {
         (NITRATE, "Pb", _) => breaks(w(54.0, 127.0, 4.53), 743.0, Oxide),
         (NITRATE, "Ag", _) => breaks(w(216.0, 733.0, 4.35), 713.0, Metal),
         (NITRATE, "Hg", _) => breaks(w(100.0, 100.0, 4.30), 473.0, Metal),
+        (NITRATE, "Ba", _) => breaks(w(9.0, 34.4, 3.24), 865.0, Oxide),
+        (NITRATE, "Sr", _) => breaks(w(70.9, 101.0, 2.99), 843.0, Oxide),
+        (NITRATE, "Cs", _) => breaks(w(23.0, 197.0, 3.66), 687.0, Leaves::Salt(NITRITE)),
+        // The rare earths' nitrates: near twins, lanthanum's a little
+        // less soluble (they're parted by crystallising, again and again).
+        (NITRATE, "La", _) => breaks(w(136.0, 240.0, 2.05), 773.0, Oxide),
+        (NITRATE, "Ce", false) => breaks(w(150.0, 265.0, 2.38), 473.0, Oxide),
+        (NITRATE, "Ce", true) => breaks(s(140.0, 200.0, 2.50, [240, 140, 40], [230, 120, 40]), 473.0, Oxide),
+        (NITRATE, "Nd", _) => breaks(s(165.0, 290.0, 2.26, [205, 180, 215], [210, 175, 220]), 473.0, Oxide),
         // Saltpetres: melt (here, not followed), then hotter give off
         // oxygen and leave the nitrite.
         (NITRATE, "Na", _) => breaks(w(87.6, 180.0, 2.26), 653.0, Leaves::Salt(NITRITE)),
@@ -437,6 +465,17 @@ pub fn kind(p: Pair) -> Option<Kind> {
         // yellow; hot, they give back the metal.)
         (HYDROXIDE, "Ag", _) => ins(7.14, [80, 60, 50], 553.0, Metal),
         (HYDROXIDE, "Hg", _) => ins(11.1, [225, 170, 40], 773.0, Metal),
+        (HYDROXIDE, "Ba", _) => breaks(w(3.89, 101.4, 3.74), 1073.0, Oxide),
+        (HYDROXIDE, "Sr", _) => breaks(w(0.41, 21.8, 3.63), 983.0, Oxide),
+        (HYDROXIDE, "Cs", _) => w(300.0, 400.0, 3.68),
+        (HYDROXIDE, "La", _) => ins(4.35, WHITE, 773.0, Oxide),
+        // Cerium(III)'s white, going yellow in air (cerium(IV)), which
+        // only strong acid takes back.
+        (HYDROXIDE, "Ce", false) => ins(4.30, [240, 236, 226], 573.0, Oxide),
+        (HYDROXIDE, "Ce", true) => ins(4.30, [232, 208, 120], 623.0, Oxide),
+        (HYDROXIDE, "Nd", _) => ins(4.60, [205, 185, 215], 573.0, Oxide),
+        (HYDROXIDE, "Zr" | "Hf", _) => ins(3.25, WHITE, 723.0, Oxide),
+        (HYDROXIDE, "Rh", _) => ins(4.0, [220, 190, 60], 673.0, Oxide),
         // ---- Carbonates ----
         (CARBONATE, "Na", _) => w(21.5, 44.7, 2.54),
         (CARBONATE, "K", _) => w(111.0, 156.0, 2.43),
@@ -454,6 +493,11 @@ pub fn kind(p: Pair) -> Option<Kind> {
         (CARBONATE, "Cd", _) => ins(5.00, WHITE, 773.0, Oxide),
         (CARBONATE, "Pb", _) => ins(6.60, WHITE, 588.0, Oxide),
         (CARBONATE, "Ag", _) => breaks(s(0.0032, 0.05, 6.08, CLEAR, [230, 220, 150]), 491.0, Metal),
+        (CARBONATE, "Ba", _) => breaks(w(0.0024, 0.0065, 4.29), 1633.0, Oxide),
+        (CARBONATE, "Sr", _) => breaks(w(0.0011, 0.065, 3.50), 1767.0, Oxide),
+        (CARBONATE, "Cs", _) => w(261.0, 300.0, 4.07),
+        (CARBONATE, "La" | "Ce", false) => ins(2.6, WHITE, 773.0, Oxide),
+        (CARBONATE, "Nd", _) => ins(2.8, [210, 190, 220], 773.0, Oxide),
         // ---- Sulfites (going to sulfate in air) ----
         (SULFITE, "Na", _) => w(27.0, 28.0, 2.63),
         (SULFITE, "K", _) => w(106.0, 111.0, 2.0),
@@ -475,6 +519,8 @@ pub fn kind(p: Pair) -> Option<Kind> {
         (SULFIDE, "Mo", _) => ins(5.06, [100, 105, 115], 850.0, Oxide),
         (SULFIDE, "Sb", _) => ins(4.63, [90, 95, 105], 700.0, Oxide),
         (SULFIDE, "Cd", _) => ins(4.82, [230, 180, 30], 950.0, Oxide),
+        // Orpiment: roasted, white arsenic fumes off.
+        (SULFIDE, "As", _) => ins(3.49, [230, 190, 40], 650.0, Oxide),
         _ => return None,
     };
     Some(Kind::Salt(salt))
@@ -707,7 +753,7 @@ pub fn crystal_mat(p: Pair) -> (Mat, u16) {
     }
     match (p.c, p.a) {
         (Cat::M(k, _), CHLORIDE) if sym(k) == "Na" => (NACL, 0),
-        (Cat::M(k, _), HYDROXIDE) if !matches!(sym(k), "Na" | "K" | "Li") => (HYDROXIDE_MAT, encode(p)),
+        (Cat::M(k, _), HYDROXIDE) if !matches!(sym(k), "Na" | "K" | "Li" | "Cs") => (HYDROXIDE_MAT, encode(p)),
         _ => (METAL_SALT, encode(p)),
     }
 }
@@ -748,7 +794,9 @@ pub fn picked_pair(m: Mat, aux: u16) -> Option<Pair> {
 /// The cations the picker offers, in order of atomic number (hydrogen
 /// and ammonium first).
 pub fn picker_cations() -> Vec<Cat> {
-    const ORDER: [&str; 25] = ["Li", "Be", "Na", "Mg", "Al", "K", "Ca", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Pd", "Ag", "Cd", "Sn", "Pt", "Au", "Hg", "Pb", "Ga", "Ti", "U"];
+    const ORDER: [&str; 39] = [
+        "Li", "Be", "Na", "Mg", "Al", "K", "Ca", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "Sr", "Zr", "Nb", "Mo", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Cs", "Ba", "La", "Ce", "Nd", "Hf", "Ta", "Pt", "Au", "Hg",
+    ];
     let all = cations();
     let mut v = vec![Cat::H, Cat::Nh4];
     for s in ORDER {

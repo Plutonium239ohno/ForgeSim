@@ -176,7 +176,7 @@ pub fn step(w: &mut World, dh: f32) {
         if m == EMPTY {
             return;
         }
-        if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) && !(m == SAND && w.t[i] > 1420.0) && !(m == STEAM && w.t[i] > 700.0) {
+        if m < METAL0 && m != OIL_VAPOUR && m != TAR && m != MOLTEN_ALLOY && !((m == COKE || m == CHARCOAL) && w.aux[i] > 0) && !(m == SAND && w.t[i] > 1420.0) && !(m == MOLTEN_GLASS && w.t[i] > 2040.0) && !(m == STEAM && w.t[i] > 700.0) {
             return;
         }
         let (x, y) = (i % w.w, i / w.w);
@@ -256,9 +256,15 @@ pub fn step(w: &mut World, dh: f32) {
                 let (rate, per_kg) = water_reaction(m).unwrap_or_default();
                 for (dx, dy) in N4 {
                     let Some(j) = w.nb(x, y, dx, dy) else { continue };
-                    if w.mat[j] != WATER {
-                        continue;
-                    }
+                    // Water, or the metal's own hydroxide already made in
+                    // it (still mostly water: sodium in lye goes on).
+                    let Some(k) = mat::metal_or_powder(m) else { break };
+                    let own = crate::salts::Pair::metal(k, crate::salts::an::HYDROXIDE);
+                    let had = match crate::solution::ions_at(w, j) {
+                        Some((p, n)) if p == own => n,
+                        _ if w.mat[j] == WATER => 0.0,
+                        _ => continue,
+                    };
                     w.mark(i);
                     if !w.rng.chance((rate * dh).min(1.0)) {
                         continue;
@@ -273,14 +279,22 @@ pub fn step(w: &mut World, dh: f32) {
                     let p = crate::salts::Pair::metal(k, crate::salts::an::HYDROXIDE);
                     let mol = used * METALS[k].rho / METAL_BOIL[k].2;
                     let eq = mol * crate::salts::charge(p.c) as f32 / 1000.0;
+                    // (The heat shared with the water, which it boils: all
+                    // of it in the metal set it burning in the air.)
                     let tj = w.t[j].max(373.15);
                     w.t[j] = tj;
-                    crate::solution::write(w, j, p, eq);
+                    crate::solution::write(w, j, p, had + eq);
+                    let cj = w.cap(j);
+                    w.t[j] += 0.6 * heat / cj.max(1e-9);
                     let ci = w.cap(i);
-                    w.t[i] += heat / ci;
+                    w.t[i] += 0.4 * heat / ci;
                     w.fuel[i] -= used;
                     let ti = w.t[i];
-                    crate::salts::put_gas(w, i, false, HYDROGEN, mol * 500.0, ti);
+                    // (Half a mole of hydrogen an equivalent: mol × 500
+                    // here gave a thousand times that, some hundred
+                    // thousand atmospheres' worth from a cell of
+                    // potassium, the air round it 30 000 K.)
+                    crate::salts::put_gas(w, i, false, HYDROGEN, eq * 500.0, ti);
                     if w.fuel[i] <= 0.01 {
                         w.clear_cell(i);
                         break;
@@ -579,6 +593,13 @@ fn water_reaction(m: Mat) -> Option<(f32, f32)> {
         k if k == mat::OLD_METALS => Some((0.2, 8.0e6)),
         k if k == mat::OLD_METALS + 1 => Some((0.6, 5.0e6)),
         k if k == mat::OLD_METALS + 2 => Some((0.01, 10e6)),
-        _ => None,
+        // Caesium explodes in water; barium and strontium bubble, faster
+        // than calcium.
+        k => match METALS[k].symbol {
+            "Cs" => Some((1.0, 1.47e6)),
+            "Ba" => Some((0.03, 2.8e6)),
+            "Sr" => Some((0.02, 4.5e6)),
+            _ => None,
+        },
     }
 }

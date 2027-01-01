@@ -23,6 +23,21 @@ use crate::world::World;
 /// of oxygen (kJ). Higher takes oxygen from lower.
 pub fn affinity(k: usize) -> f32 {
     match METALS[k].symbol {
+        "Nd" => 603.0,
+        "La" => 598.0,
+        "Sr" => 592.0,
+        "Hf" => 572.0,
+        "Ba" => 548.0,
+        "Ce" => 544.0,
+        "Si" => 455.0,
+        "Cs" => 346.0,
+        "Ge" => 290.0,
+        "As" => 219.0,
+        "Te" => 161.0,
+        "Ru" => 152.0,
+        "Rh" => 114.0,
+        "Se" => 112.0,
+        "Os" => 98.0,
         "Ca" => 635.0,
         "Be" => 609.0,
         "Mg" => 601.0,
@@ -102,6 +117,8 @@ pub fn oxide_of(k: usize) -> (Mat, u16) {
         "Sn" => (CASSITERITE, 0),
         "Al" => (ALUMINA, 0),
         "Ca" => (QUICKLIME, 0),
+        // (Silica: sand.)
+        "Si" => (SAND, 0),
         _ => (OXIDE, metal_code(k)),
     }
 }
@@ -126,6 +143,21 @@ pub fn oxide_melt(k: usize) -> f32 {
         "Sb" => 929.0,
         "Mo" => 1068.0,
         "W" => 1746.0,
+        "Hf" => 3031.0,
+        "Ba" => 2196.0,
+        "Sr" => 2804.0,
+        "Cs" => 763.0,
+        "La" => 2588.0,
+        "Ce" => 2670.0,
+        "Nd" => 2506.0,
+        "Ge" => 1388.0,
+        "Te" => 1006.0,
+        "Rh" => 1373.0,
+        "Ru" => 1473.0,
+        // (Sublime before they melt: see the volatile oxides.)
+        "As" => 585.0,
+        "Se" => 613.0,
+        "Os" => 314.0,
         _ => 2000.0,
     }
 }
@@ -136,6 +168,10 @@ pub fn oxide_name(aux: u16) -> String {
         "Mg" => "Magnesia (magnesium oxide)".into(),
         "Ti" => "Titania (titanium dioxide)".into(),
         "Zn" => "Zinc oxide".into(),
+        "Ce" => "Ceria (cerium oxide)".into(),
+        "Hf" => "Hafnia (hafnium oxide)".into(),
+        "La" => "Lanthana (lanthanum oxide)".into(),
+        "As" => "White arsenic (arsenic trioxide)".into(),
         _ => format!("{} oxide", METALS[k].name),
     }
 }
@@ -148,6 +184,13 @@ pub fn oxide_color(aux: u16) -> [u8; 3] {
         "Mn" => [50, 40, 40],
         "Pb" => [210, 160, 60],
         "W" | "Mo" => [200, 200, 120],
+        "Nd" => [170, 150, 190],
+        "Ce" => [236, 226, 190],
+        "Ge" | "Hf" | "La" | "Ba" | "Sr" | "As" | "Cs" => [238, 236, 230],
+        "Te" => [240, 238, 220],
+        "Se" => [220, 190, 200],
+        "Rh" => [120, 90, 70],
+        "Ru" | "Os" => [40, 40, 50],
         _ => [236, 236, 230],
     }
 }
@@ -224,9 +267,10 @@ pub fn is_oxide(m: Mat) -> bool {
 /// 0.5).
 fn oxygen_per_atom(k: usize) -> f32 {
     match METALS[k].symbol {
-        "Li" | "Na" | "K" | "Cu" | "Ag" => 0.5,
-        "Al" | "Cr" | "Ga" | "In" | "Bi" | "Sb" => 1.5,
-        "Ti" | "Zr" | "Sn" | "Mo" | "W" | "Nb" | "Ta" | "U" => 2.0,
+        "Li" | "Na" | "K" | "Cu" | "Ag" | "Cs" => 0.5,
+        "Al" | "Cr" | "Ga" | "In" | "Bi" | "Sb" | "La" | "Nd" | "As" | "Rh" => 1.5,
+        "Ti" | "Zr" | "Sn" | "Mo" | "W" | "Nb" | "Ta" | "U" | "Hf" | "Ce" | "Si" | "Ge" | "Se" | "Te" | "Ru" => 2.0,
+        "Os" => 4.0,
         "V" => 2.5,
         _ => 1.0,
     }
@@ -417,7 +461,40 @@ const N4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 /// Ores and what flux reacts here.
 pub fn reacts(m: Mat) -> bool {
-    matches!(m, MALACHITE | COPPER_OXIDE | CASSITERITE | CALAMINE | SAND | OXIDE)
+    matches!(m, MALACHITE | COPPER_OXIDE | CASSITERITE | CALAMINE | SAND | OXIDE | MOLTEN_GLASS)
+}
+
+/// Molten silica on carbon, arc-hot (~1800 °C and up): SiO₂ + 2 C → Si
+/// + 2 CO. By the mole: a cell of silica holds ~0.45 of a cell of
+/// silicon's atoms, and takes ~0.7 of a cell of carbon.
+fn silica_carbon(w: &mut World, i: usize, dh: f32) -> bool {
+    let t = w.t[i];
+    if t < 2050.0 {
+        return false;
+    }
+    let (x, y) = (i % w.w, i / w.w);
+    let (dx, dy) = N4[w.rng.below(4)];
+    let Some(c) = w.nb(x, y, dx, dy) else { return true };
+    if !is_carbon(w.mat[c]) {
+        return true;
+    }
+    w.mark(i);
+    if !w.rng.chance((0.01 * dh * ((t - 2050.0) / 150.0 + 0.3).min(2.0)).min(1.0)) {
+        return true;
+    }
+    let si = metal("Si");
+    // (Taking the oxygen away costs heat: ~690 kJ a mole of silicon.)
+    let tn = t - 250.0;
+    if w.rng.chance(0.45) {
+        w.set(i, metal_at(si, tn), tn);
+    } else {
+        w.set(i, CO, tn);
+    }
+    if w.rng.chance(0.7) {
+        let tc = w.t[c];
+        w.set(c, CO, tc);
+    }
+    true
 }
 
 fn metal(symbol: &str) -> usize {
@@ -456,6 +533,9 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
     }
     if m == SAND {
         return flux(w, i, x, y, dh);
+    }
+    if m == MOLTEN_GLASS {
+        return silica_carbon(w, i, dh);
     }
     if m == OXIDE {
         return carbon_frees(w, i, dh);

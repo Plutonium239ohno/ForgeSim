@@ -354,7 +354,7 @@ pub const MATTER_SENSOR: Mat = ALCOHOL + 22;
 /// Metal vapours: METAL_VAPOUR0 + k boils off molten METALS[k].
 pub const METAL_VAPOUR0: Mat = ALCOHOL + 23;
 pub const fn metal_vapour(k: usize) -> Mat {
-    if k < OLD_METALS { METAL_VAPOUR0 + k as Mat } else { METAL1 + 3 * (k - OLD_METALS) as Mat + 2 }
+    if k < OLD_METALS { METAL_VAPOUR0 + k as Mat } else { metal_solid(k) + 2 }
 }
 pub const ROCK_VAPOUR: Mat = METAL_VAPOUR0 + OLD_METALS as Mat;
 pub const SILICA_VAPOUR: Mat = ROCK_VAPOUR + 1;
@@ -381,7 +381,7 @@ pub const PORT: Mat = ROCK_VAPOUR + 14;
 pub const METAL1: Mat = 154;
 const _: () = assert!(METAL1 == PORT + 1);
 /// Liquids added after the second block of metals.
-pub const ACETONE: Mat = METAL1 + 3 * (NMETALS - OLD_METALS) as Mat;
+pub const ACETONE: Mat = METAL1 + 3 * (MID_METALS - OLD_METALS) as Mat;
 pub const ACETONE_VAPOUR: Mat = ACETONE + 1;
 pub const GLYCEROL: Mat = ACETONE + 2;
 pub const HONEY: Mat = ACETONE + 3;
@@ -443,6 +443,11 @@ pub const ORE: Mat = ACETONE + 39;
 /// A solid crushed that has no powder of its own (what it was in its
 /// extra: see `minerals`).
 pub const CRUSHED: Mat = ACETONE + 40;
+/// The third block of metals (ids past 255): metal k (from MID_METALS)
+/// is METAL2 + 3 (k - MID_METALS) solid, + 1 molten, + 2 vapour.
+pub const METAL2: Mat = CRUSHED + 1;
+/// What comes after the third block of metals.
+pub const AFTER_METAL2: Mat = METAL2 + 3 * (NMETALS - MID_METALS) as Mat;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -490,6 +495,22 @@ pub const METAL_BOIL: [(f32, f32, f32); NMETALS] = [
     (2673.0, 3.65e6, 0.0697),
     (2345.0, 2.02e6, 0.1148),
     (1860.0, 1.59e6, 0.1218),
+    (3538.0, 13.63e6, 0.02809),
+    (3106.0, 4.6e6, 0.07263),
+    // (Arsenic sublimes at 615 °C: solid straight to vapour.)
+    (887.0, 0.48e6, 0.07492),
+    (958.0, 1.21e6, 0.07897),
+    (1261.0, 0.894e6, 0.1276),
+    (3968.0, 4.79e6, 0.10291),
+    (4423.0, 5.85e6, 0.10107),
+    (5285.0, 3.88e6, 0.19023),
+    (4876.0, 3.63e6, 0.17849),
+    (2118.0, 1.02e6, 0.13733),
+    (1655.0, 1.56e6, 0.08762),
+    (944.0, 0.48e6, 0.13291),
+    (3737.0, 2.88e6, 0.13891),
+    (3716.0, 2.84e6, 0.14012),
+    (3347.0, 2.0e6, 0.14424),
 ];
 
 /// A filter (of any kind).
@@ -603,9 +624,12 @@ pub struct Metal {
 }
 
 /// The metals with ids in the first block (older saves know only these);
-/// the rest come after the last material of the first table.
+/// the second block comes after PORT, the third after CRUSHED (when
+/// materials became two bytes).
 pub const OLD_METALS: usize = 14;
-pub const NMETALS: usize = OLD_METALS + 20;
+/// Metals in the first two blocks.
+pub const MID_METALS: usize = OLD_METALS + 20;
+pub const NMETALS: usize = MID_METALS + 15;
 
 pub static METALS: [Metal; NMETALS] = [
     Metal { name: "Iron", molten: "Molten iron", symbol: "Fe", color: [92, 94, 100], rho: 7870.0, cp: 450.0, k: 80.0, cp_l: 820.0, k_l: 35.0, rho_l: 7000.0, melt: 1811.0, latent: 247e3, eps: 0.7, burn: None, visc: 6.0, desc: "glows red from ~525 °C, melts at 1538 °C" },
@@ -637,16 +661,38 @@ pub static METALS: [Metal; NMETALS] = [
     Metal { name: "Zirconium", molten: "Molten zirconium", symbol: "Zr", color: [176, 178, 168], rho: 6520.0, cp: 278.0, k: 22.6, cp_l: 430.0, k_l: 35.0, rho_l: 5800.0, melt: 2128.0, latent: 230e3, eps: 0.4, burn: None, visc: 4.7, desc: "clads nuclear fuel; melts at 1855 °C" },
     Metal { name: "Platinum", molten: "Molten platinum", symbol: "Pt", color: [222, 222, 216], rho: 21450.0, cp: 133.0, k: 72.0, cp_l: 180.0, k_l: 50.0, rho_l: 19770.0, melt: 2041.0, latent: 113e3, eps: 0.1, burn: None, visc: 5.0, desc: "very heavy, never tarnishes; melts at 1768 °C" },
     Metal { name: "Palladium", molten: "Molten palladium", symbol: "Pd", color: [208, 206, 198], rho: 12020.0, cp: 244.0, k: 72.0, cp_l: 330.0, k_l: 50.0, rho_l: 10380.0, melt: 1828.0, latent: 157e3, eps: 0.1, burn: None, visc: 4.2, desc: "with gold: white gold; melts at 1555 °C" },
-    Metal { name: "Iridium", molten: "Molten iridium", symbol: "Ir", color: [210, 212, 214], rho: 22560.0, cp: 131.0, k: 147.0, cp_l: 180.0, k_l: 60.0, rho_l: 19000.0, melt: 2719.0, latent: 213e3, eps: 0.2, burn: None, visc: 6.0, desc: "the densest metal there is; melts at 2446 °C" },
+    Metal { name: "Iridium", molten: "Molten iridium", symbol: "Ir", color: [210, 212, 214], rho: 22560.0, cp: 131.0, k: 147.0, cp_l: 180.0, k_l: 60.0, rho_l: 19000.0, melt: 2719.0, latent: 213e3, eps: 0.2, burn: None, visc: 6.0, desc: "nearly as dense as osmium, and the one metal nothing dissolves: not even aqua regia; melts at 2446 °C" },
     Metal { name: "Bismuth", molten: "Molten bismuth", symbol: "Bi", color: [206, 186, 204], rho: 9780.0, cp: 122.0, k: 8.0, cp_l: 145.0, k_l: 12.0, rho_l: 10050.0, melt: 544.6, latent: 54e3, eps: 0.3, burn: None, visc: 1.8, desc: "expands as it freezes, like water; the base of low-melting alloys; melts at 271 °C" },
     Metal { name: "Cadmium", molten: "Molten cadmium", symbol: "Cd", color: [170, 176, 186], rho: 8650.0, cp: 231.0, k: 97.0, cp_l: 264.0, k_l: 42.0, rho_l: 8000.0, melt: 594.0, latent: 55e3, eps: 0.3, burn: None, visc: 2.3, desc: "soft, in Wood's metal; melts at 321 °C" },
     Metal { name: "Gallium", molten: "Molten gallium", symbol: "Ga", color: [184, 190, 200], rho: 5910.0, cp: 371.0, k: 40.6, cp_l: 410.0, k_l: 29.0, rho_l: 6095.0, melt: 302.9, latent: 80e3, eps: 0.2, burn: None, visc: 2.0, desc: "melts in your hand, at 30 °C; with indium and tin: galinstan, liquid in the cold" },
     Metal { name: "Indium", molten: "Molten indium", symbol: "In", color: [186, 188, 202], rho: 7310.0, cp: 233.0, k: 82.0, cp_l: 260.0, k_l: 42.0, rho_l: 7020.0, melt: 429.7, latent: 28.6e3, eps: 0.2, burn: None, visc: 1.8, desc: "soft enough to cut with a nail; melts at 157 °C" },
     Metal { name: "Antimony", molten: "Molten antimony", symbol: "Sb", color: [176, 180, 190], rho: 6690.0, cp: 207.0, k: 24.0, cp_l: 260.0, k_l: 25.0, rho_l: 6530.0, melt: 903.8, latent: 162e3, eps: 0.3, burn: None, visc: 1.3, desc: "brittle; hardens tin and lead (babbitt, type metal); melts at 631 °C" },
+    // ---- (Third block: ids after CRUSHED) ----
+    Metal { name: "Silicon", molten: "Molten silicon", symbol: "Si", color: [96, 104, 124], rho: 2329.0, cp: 705.0, k: 149.0, cp_l: 970.0, k_l: 56.0, rho_l: 2570.0, melt: 1687.0, latent: 1787e3, eps: 0.6, burn: None, visc: 0.7, desc: "blue-grey semiconductor, brittle: made from sand and carbon arc-hot (~1900 °C); denser molten than solid, like water; only hydrofluoric acid and hot lye take it; melts at 1414 °C" },
+    Metal { name: "Germanium", molten: "Molten germanium", symbol: "Ge", color: [150, 152, 158], rho: 5323.0, cp: 320.0, k: 60.0, cp_l: 380.0, k_l: 39.0, rho_l: 5600.0, melt: 1211.4, latent: 509e3, eps: 0.5, burn: None, visc: 0.73, desc: "grey-white semiconductor that expands as it freezes; its chloride boils at 84 °C (how it's purified); melts at 938 °C" },
+    Metal { name: "Arsenic", molten: "Molten arsenic", symbol: "As", color: [110, 112, 118], rho: 5727.0, cp: 329.0, k: 50.0, cp_l: 400.0, k_l: 10.0, rho_l: 5220.0, melt: 1090.0, latent: 326e3, eps: 0.5, burn: None, visc: 1.0, desc: "steel-grey, brittle, poisonous: turns straight to vapour at 615 °C (melts only under ~36 atm); burnt, its white oxide sublimes" },
+    Metal { name: "Selenium", molten: "Molten selenium", symbol: "Se", color: [82, 78, 82], rho: 4810.0, cp: 321.0, k: 0.52, cp_l: 445.0, k_l: 0.3, rho_l: 3990.0, melt: 494.0, latent: 85e3, eps: 0.6, burn: None, visc: 200.0, desc: "grey, conducts when lit; burns to a dioxide that sublimes at 315 °C, whose acid sulfur dioxide turns back to red selenium; melts at 221 °C into a thick liquid" },
+    Metal { name: "Tellurium", molten: "Molten tellurium", symbol: "Te", color: [150, 150, 160], rho: 6240.0, cp: 202.0, k: 2.4, cp_l: 235.0, k_l: 2.5, rho_l: 5700.0, melt: 722.7, latent: 137e3, eps: 0.5, burn: None, visc: 2.0, desc: "silvery, brittle: from the slimes of copper refining; melts at 450 °C" },
+    Metal { name: "Rhodium", molten: "Molten rhodium", symbol: "Rh", color: [222, 220, 216], rho: 12410.0, cp: 243.0, k: 150.0, cp_l: 350.0, k_l: 70.0, rho_l: 10700.0, melt: 2237.0, latent: 258e3, eps: 0.1, burn: None, visc: 5.0, desc: "the dearest of the platinum metals, bright: aqua regia won't touch it, only hot strong sulfuric acid, slowly; melts at 1964 °C" },
+    Metal { name: "Ruthenium", molten: "Molten ruthenium", symbol: "Ru", color: [192, 194, 198], rho: 12370.0, cp: 238.0, k: 117.0, cp_l: 350.0, k_l: 60.0, rho_l: 10650.0, melt: 2607.0, latent: 382e3, eps: 0.2, burn: None, visc: 6.0, desc: "hard platinum metal that aqua regia won't take; white hot in air (~1000 °C) it goes off as a volatile oxide; melts at 2334 °C" },
+    Metal { name: "Osmium", molten: "Molten osmium", symbol: "Os", color: [176, 186, 204], rho: 22590.0, cp: 130.0, k: 87.6, cp_l: 200.0, k_l: 50.0, rho_l: 20000.0, melt: 3306.0, latent: 304e3, eps: 0.2, burn: None, visc: 7.0, desc: "bluish, the densest element: aqua regia won't take it, but hot in air (from ~400 °C) it goes off as a poisonous tetroxide that condenses at 130 °C; melts at 3033 °C" },
+    Metal { name: "Hafnium", molten: "Molten hafnium", symbol: "Hf", color: [172, 174, 170], rho: 13310.0, cp: 144.0, k: 23.0, cp_l: 200.0, k_l: 30.0, rho_l: 12000.0, melt: 2506.0, latent: 152e3, eps: 0.4, burn: None, visc: 5.2, desc: "zirconium's twin, always found with it and barely told apart: their salts differ only a little in how well they dissolve; melts at 2233 °C" },
+    Metal { name: "Barium", molten: "Molten barium", symbol: "Ba", color: [192, 192, 172], rho: 3510.0, cp: 204.0, k: 18.4, cp_l: 228.0, k_l: 10.0, rho_l: 3338.0, melt: 1000.0, latent: 52e3, eps: 0.3, burn: burn(800.0, 4.0e6, 0.117, 5e-6, OXIDE, 0.01), visc: 1.5, desc: "soft, reactive: bubbles in water, burns green; its sulfate is so insoluble it finds sulfate anywhere; melts at 727 °C" },
+    Metal { name: "Strontium", molten: "Molten strontium", symbol: "Sr", color: [204, 198, 170], rho: 2640.0, cp: 301.0, k: 35.4, cp_l: 340.0, k_l: 15.0, rho_l: 2375.0, melt: 1050.0, latent: 85e3, eps: 0.3, burn: burn(900.0, 6.76e6, 0.183, 5e-6, OXIDE, 0.01), visc: 1.5, desc: "soft, yellowish, reactive: fizzes in water, burns crimson; melts at 777 °C" },
+    Metal { name: "Caesium", molten: "Molten caesium", symbol: "Cs", color: [214, 196, 130], rho: 1930.0, cp: 242.0, k: 35.9, cp_l: 250.0, k_l: 20.0, rho_l: 1843.0, melt: 301.6, latent: 15.7e3, eps: 0.3, burn: burn(310.0, 1.3e6, 0.06, 6e-6, OXIDE, 0.01), visc: 0.68, desc: "golden and soft, melts at 28 °C: catches fire in air and explodes in water, the most reactive of the metals" },
+    Metal { name: "Lanthanum", molten: "Molten lanthanum", symbol: "La", color: [198, 198, 188], rho: 6162.0, cp: 195.0, k: 13.4, cp_l: 240.0, k_l: 15.0, rho_l: 5940.0, melt: 1193.0, latent: 44.6e3, eps: 0.3, burn: None, visc: 2.6, desc: "first of the rare earths, soft: their salts are near twins, parted by crystallising again and again; melts at 920 °C" },
+    Metal { name: "Cerium", molten: "Molten cerium", symbol: "Ce", color: [190, 186, 172], rho: 6770.0, cp: 192.0, k: 11.3, cp_l: 240.0, k_l: 15.0, rho_l: 6550.0, melt: 1068.0, latent: 39e3, eps: 0.3, burn: burn(450.0, 7.77e6, 0.228, 1e-5, OXIDE, 0.0), visc: 3.2, desc: "the commonest rare earth: scraped, it sparks (lighter flints); alone among them it goes to cerium(IV), which drops out of weak acid: that's how it's parted from the rest; melts at 795 °C" },
+    Metal { name: "Neodymium", molten: "Molten neodymium", symbol: "Nd", color: [192, 192, 198], rho: 7010.0, cp: 190.0, k: 16.5, cp_l: 240.0, k_l: 15.0, rho_l: 6890.0, melt: 1297.0, latent: 49.5e3, eps: 0.3, burn: None, visc: 3.0, desc: "the rare earth of the strongest magnets; its salts are lilac; melts at 1024 °C" },
 ];
 
 pub const fn metal_solid(k: usize) -> Mat {
-    if k < OLD_METALS { METAL0 + 2 * k as Mat } else { METAL1 + 3 * (k - OLD_METALS) as Mat }
+    if k < OLD_METALS {
+        METAL0 + 2 * k as Mat
+    } else if k < MID_METALS {
+        METAL1 + 3 * (k - OLD_METALS) as Mat
+    } else {
+        METAL2 + 3 * (k - MID_METALS) as Mat
+    }
 }
 
 pub const fn metal_molten(k: usize) -> Mat {
@@ -706,7 +752,7 @@ fn metal_solid_mat(k: usize) -> Material {
         cp: m.cp,
         k: m.k,
         eps: m.eps,
-        up: tr(m.melt, metal_molten(k), m.latent),
+        up: if METAL_BOIL[k].0 < m.melt { tr(METAL_BOIL[k].0, metal_vapour(k), m.latent + METAL_BOIL[k].1) } else { tr(m.melt, metal_molten(k), m.latent) },
         burn: m.burn,
         metal: Some(k),
         desc: m.desc,
@@ -758,7 +804,8 @@ fn metal_vapour_mat(k: usize) -> Material {
         cp: 2.5 * R_GAS / molar,
         k: 0.05,
         eps: 0.05,
-        down: tr(boil, metal_molten(k), lv),
+        // (Arsenic's deposits as the solid: it has no liquid in the open.)
+        down: if boil < m.melt { tr(boil, metal_solid(k), lv + m.latent) } else { tr(boil, metal_molten(k), lv) },
         molar,
         desc,
         // Magnesium (and the alkali metals, calcium) burn as vapour, in a
@@ -1180,7 +1227,7 @@ fn build() -> Vec<Material> {
     v.push(dev("Port", [120, 110, 190], Device::Port, 30.0, false, "what falls, flows or is pumped into it comes out at the same place on another layer (set when painted; scroll over it with the wire tool, W, to change which)"));
     assert_eq!(v.len() - 1, PORT as usize);
     // ---- The second block of metals ----
-    for k in OLD_METALS..NMETALS {
+    for k in OLD_METALS..MID_METALS {
         assert_eq!(v.len(), metal_solid(k) as usize);
         v.push(metal_solid_mat(k));
         v.push(metal_molten_mat(k));
@@ -1379,6 +1426,14 @@ fn build() -> Vec<Material> {
     v.push(Material { name: "Ore", group: G::Ores, color: [112, 106, 98], rho: 3200.0, weight: 3200.0, cp: 800.0, k: 1.5, desc: "rock with a mineral in it: pick the element (or several, or random) and how rich. Crush it (the crush tool) to free the mineral's grains from the gravel, then work them: acid, lye, roasting in air, charcoal, electrolysis", ..BASE });
     v.push(Material { name: "Crushed", kind: K::Powder, group: G::Hidden, color: [150, 150, 150], rho: 3000.0, weight: 1800.0, cp: 600.0, k: 0.3, eps: 0.6, desc: "a solid crushed to powder: press it (right-click with the crush tool) to make it solid again; heated, it melts as the solid does", ..BASE });
     assert_eq!(v.len() - 1, CRUSHED as usize);
+    // ---- The third block of metals ----
+    for k in MID_METALS..NMETALS {
+        assert_eq!(v.len(), metal_solid(k) as usize);
+        v.push(metal_solid_mat(k));
+        v.push(metal_molten_mat(k));
+        v.push(metal_vapour_mat(k));
+    }
+    assert_eq!(v.len(), AFTER_METAL2 as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);

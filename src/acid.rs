@@ -50,10 +50,17 @@ pub struct Reactivity {
 
 pub fn reactivity(k: usize) -> Reactivity {
     let (series, rate, heat, valence) = match METALS[k].symbol {
+        "Cs" => (10.5, 30.0, 260e3, 1.0),
         "K" => (10.0, 20.0, 250e3, 1.0),
         "Na" => (9.0, 10.0, 240e3, 1.0),
         "Li" => (9.5, 6.0, 280e3, 1.0),
+        "Ba" => (8.8, 5.0, 537e3, 2.0),
+        "Sr" => (8.7, 4.5, 546e3, 2.0),
         "Ca" => (8.5, 4.0, 540e3, 2.0),
+        // The rare earths: as reactive as magnesium, nearly.
+        "La" => (7.8, 1.0, 707e3, 3.0),
+        "Ce" => (7.7, 1.0, 696e3, 3.0),
+        "Nd" => (7.6, 1.0, 696e3, 3.0),
         "Mg" => (8.0, 3.0, 467e3, 2.0),
         "Be" => (7.5, 0.6, 380e3, 2.0),
         "Al" => (7.0, 0.5, 530e3, 3.0),
@@ -68,17 +75,25 @@ pub fn reactivity(k: usize) -> Reactivity {
         "Ni" => (4.8, 0.1, 64e3, 2.0),
         "Sn" => (4.5, 0.1, 10e3, 2.0),
         "Pb" => (4.4, 0.03, 2e3, 2.0),
+        "Ge" => (3.7, 0.0, 0.0, 4.0),
         "Bi" => (3.5, 0.0, 0.0, 3.0),
+        "As" => (3.3, 0.0, 0.0, 3.0),
+        "Se" => (2.6, 0.0, 0.0, 4.0),
+        "Te" => (2.5, 0.0, 0.0, 4.0),
         "Sb" => (3.6, 0.0, 0.0, 3.0),
         "Cu" => (3.0, 0.0, 0.0, 2.0),
         "Hg" => (2.2, 0.0, 0.0, 2.0),
         "Ag" => (2.0, 0.0, 0.0, 1.0),
         "Pd" => (1.5, 0.0, 0.0, 2.0),
         "Pt" => (1.2, 0.0, 0.0, 4.0),
+        "Ru" => (1.35, 0.0, 0.0, 3.0),
+        "Rh" => (1.3, 0.0, 0.0, 3.0),
+        "Os" => (1.25, 0.0, 0.0, 4.0),
+        "Ir" => (1.1, 0.0, 0.0, 4.0),
         "Au" => (1.0, 0.0, 0.0, 3.0),
         // (Passivated, or barely: titanium, tungsten, tantalum... at the
         // state of their oxides: TiO₂, V₂O₅, WO₃.)
-        "Ti" | "Zr" | "Ir" => (3.8, 0.0, 0.0, 4.0),
+        "Ti" | "Zr" | "Hf" | "Si" => (3.8, 0.0, 0.0, 4.0),
         "V" | "Nb" | "Ta" => (3.8, 0.0, 0.0, 5.0),
         "Mo" | "W" => (3.8, 0.0, 0.0, 6.0),
         _ => (3.8, 0.0, 0.0, 2.0),
@@ -96,7 +111,42 @@ use crate::mat::Kind as Kind_;
 
 /// Cells that react here (solutions, lime, hydroxides in air).
 pub fn reacts(m: Mat) -> bool {
-    matches!(m, HCL | SULFURIC | NITRIC | LYE | METAL_SALT_SOL | SALT_WATER | QUICKLIME | LIMESTONE | COKE | CHARCOAL | HYDROXIDE)
+    matches!(m, HCL | SULFURIC | NITRIC | LYE | METAL_SALT_SOL | SALT_WATER | QUICKLIME | LIMESTONE | COKE | CHARCOAL | HYDROXIDE | OXIDE)
+}
+
+/// Metal k's oxide dissolves in water to its hydroxide (the alkali
+/// metals', barium's, strontium's: Na₂O + H₂O → 2 NaOH).
+fn dissolves_in_water(k: usize) -> bool {
+    matches!(sym(k), "Li" | "Na" | "K" | "Cs" | "Ba" | "Sr")
+}
+
+/// Oxide i (of such a metal) in water j: its hydroxide in the water, hot.
+/// By the mole: a cell of the oxide holds ~80 000 moles of oxygen, two
+/// equivalents each; the water takes 20 eq/L of it at a time.
+fn oxide_slakes(w: &mut World, i: usize, j: usize, k: usize, dt: f32) -> bool {
+    let p = Pair::metal(k, an::HYDROXIDE);
+    let had = match ions_at(w, j) {
+        Some((q, n)) if q == p => n,
+        _ if w.mat[j] == WATER => 0.0,
+        _ => return false,
+    };
+    let room = (salts::saturated(p, w.t[j].max(293.0)) - had).min(20.0);
+    if room < 0.5 {
+        return false;
+    }
+    w.mark(i);
+    if !w.rng.chance((2.0 * dt).min(1.0)) {
+        return true;
+    }
+    let eq = room;
+    // (~150 kJ a mole of the oxide, into the water.)
+    w.t[j] += 150e3 * eq * 500.0 * VOL / w.cap(j).max(1e-9);
+    write(w, j, p, had + eq);
+    if w.rng.chance(eq / 160.0) {
+        w.clear_cell(i);
+    }
+    w.mark(j);
+    true
 }
 
 fn charrable(w: &World, j: usize) -> bool {
@@ -158,6 +208,10 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
     }
     if m == QUICKLIME {
         return n_m == WATER && slake(w, i, j, dt);
+    }
+    if m == OXIDE {
+        let k = solution::metal_of(w.aux[i]);
+        return dissolves_in_water(k) && oxide_slakes(w, i, j, k, dt);
     }
     let Some((p, n)) = ions_at(w, i) else { return false };
     if let Some((q, nq)) = ions_at(w, j)
@@ -512,8 +566,8 @@ fn on_metal(w: &mut World, i: usize, j: usize, k: usize, (p, n): (Pair, f32), dt
                 // too (giving off brown nitrogen dioxide, not hydrogen);
                 // strong, it leaves iron, aluminium and chromium alone (a
                 // skin of oxide); aqua regia takes gold and the platinum
-                // metals.
-                let noble = matches!(s, "Au" | "Pt" | "Pd" | "Ir");
+                // metals (not rhodium, ruthenium, osmium, iridium).
+                let noble = matches!(s, "Au" | "Pt" | "Pd");
                 let aqua = p.a == an::AQUA;
                 let passive = p.a == an::NITRATE && strength > 0.6 && matches!(s, "Fe" | "Al" | "Cr");
                 if passive || (noble && !aqua) || (!noble && r.series <= 1.9) {

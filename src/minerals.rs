@@ -50,7 +50,7 @@ const fn m(name: &'static str, formula: &'static str, el: &'static str, grain: G
 use Grain::{Metal as Native, Pair as P};
 
 /// The minerals (in saves by their place here: only ever add at the end).
-pub const MINERALS: [Mineral; 35] = [
+pub const MINERALS: [Mineral; 58] = [
     m("Native copper", "Cu", "Cu", Native("Cu"), [190, 110, 60], 0.5),
     m("Malachite", "Cu₂CO₃(OH)₂", "Cu", Grain::Mat(MALACHITE), [40, 150, 90], 1.0),
     m("Covellite", "CuS", "Cu", P("Cu", false, an::SULFIDE), [40, 60, 130], 1.0),
@@ -86,6 +86,30 @@ pub const MINERALS: [Mineral; 35] = [
     m("Niter", "KNO₃", "K", P("K", false, an::NITRATE), [242, 242, 242], 0.3),
     m("Native sulfur", "S", "S", Grain::Mat(SULFUR), [232, 212, 60], 0.6),
     m("Diamond", "C", "C", Grain::Mat(DIAMOND), [220, 240, 250], 0.1),
+    // (Added when materials became two bytes.)
+    m("Quartz", "SiO₂", "Si", Grain::Mat(mat::SAND), [230, 226, 218], 1.0),
+    m("Argutite", "GeO₂", "Ge", P("Ge", false, an::OXIDE), [214, 210, 200], 0.1),
+    m("Orpiment", "As₂S₃", "As", P("As", false, an::SULFIDE), [230, 190, 40], 0.5),
+    m("Native selenium", "Se", "Se", Native("Se"), [90, 84, 88], 0.1),
+    m("Native tellurium", "Te", "Te", Native("Te"), [160, 160, 170], 0.1),
+    m("Native palladium", "Pd", "Pd", Native("Pd"), [208, 206, 198], 0.1),
+    m("Native rhodium", "Rh", "Rh", Native("Rh"), [222, 220, 216], 0.05),
+    m("Native ruthenium", "Ru", "Ru", Native("Ru"), [192, 194, 198], 0.05),
+    m("Native osmium", "Os", "Os", Native("Os"), [176, 186, 204], 0.05),
+    m("Native iridium", "Ir", "Ir", Native("Ir"), [210, 212, 214], 0.05),
+    m("Zircon", "ZrSiO₄", "Zr", P("Zr", false, an::OXIDE), [170, 100, 60], 0.6),
+    m("Hafnon", "HfSiO₄", "Hf", P("Hf", false, an::OXIDE), [180, 150, 110], 0.05),
+    m("Columbite", "(Fe,Mn)Nb₂O₆", "Nb", P("Nb", false, an::OXIDE), [40, 36, 36], 0.3),
+    m("Tantalite", "(Fe,Mn)Ta₂O₆", "Ta", P("Ta", false, an::OXIDE), [50, 40, 36], 0.2),
+    m("Shcherbinaite", "V₂O₅", "V", P("V", false, an::OXIDE), [190, 140, 50], 0.2),
+    m("Zabuyelite", "Li₂CO₃", "Li", P("Li", false, an::CARBONATE), [240, 238, 236], 0.2),
+    m("Bromellite", "BeO", "Be", P("Be", false, an::OXIDE), [236, 236, 236], 0.1),
+    m("Barite", "BaSO₄", "Ba", P("Ba", false, an::SULFATE), [230, 222, 210], 0.8),
+    m("Celestine", "SrSO₄", "Sr", P("Sr", false, an::SULFATE), [200, 214, 235], 0.4),
+    m("Pollucite", "Cs₂O·Al₂O₃·4SiO₂", "Cs", P("Cs", false, an::OXIDE), [226, 226, 230], 0.1),
+    m("Lanthanite", "La₂(CO₃)₃·8H₂O", "La", P("La", false, an::CARBONATE), [236, 232, 226], 0.3),
+    m("Bastnäsite", "(Ce,La)CO₃F", "Ce", P("Ce", false, an::CARBONATE), [200, 160, 100], 0.5),
+    m("Lanthanite-(Nd)", "Nd₂(CO₃)₃·8H₂O", "Nd", P("Nd", false, an::CARBONATE), [214, 180, 214], 0.2),
 ];
 
 /// The elements, in the picker's order.
