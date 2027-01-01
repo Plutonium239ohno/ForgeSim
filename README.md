@@ -190,7 +190,7 @@ and liquid propane boils and burns on the right.
   makes a working fridge.
 
 **Materials and chemistry**
-- 34 metals, from sodium and gallium to tungsten and iridium, each of
+- 49 metals, from caesium and gallium to tungsten and osmium, each of
   which melts and boils. Molten metals mix into alloys that melt lower and
   conduct worse than their metals, and about 35 of them have names:
   bronze, brass, stainless steel, nichrome, Ti-6Al-4V, magnalium, sterling
@@ -272,7 +272,7 @@ and liquid propane boils and burns on the right.
 - **Ores** (their own tab): one Ore material, rock with a mineral through
   it. Pick the element (or several, for a mixed vein, or Random for a
   mystery rock), which of its minerals if you like, and the grade (how
-  much of the rock is mineral). 35 minerals: native copper, gold, silver,
+  much of the rock is mineral). 58 minerals: native copper, gold, silver,
   platinum and bismuth; galena, sphalerite, cinnabar, covellite, acanthite,
   millerite, molybdenite, stibnite and other sulfides; hematite, magnetite,
   cassiterite, pyrolusite, rutile, eskolaite, tungstite; malachite,
@@ -320,7 +320,8 @@ and liquid propane boils and burns on the right.
   - Every solution is two parts, a cation (H⁺, NH₄⁺ or a metal, iron,
     chromium and tin in either of their two states) and an anion (sulfate,
     chloride, nitrate, hydroxide, carbonate, nitrite, sulfite, aluminate,
-    zincate). Acids are the H⁺ ones; lye is sodium with hydroxide. A cell
+    zincate, bromide, iodide, fluoride, cyanide, chromate, dichromate,
+    permanganate, the nickel test dimethylglyoxime, and ammines). Acids are the H⁺ ones; lye is sodium with hydroxide. A cell
     remembers its pair and how much of it there is (equivalents per litre).
   - Two solutions meet and swap partners when one of the new pairs can't
     stay in solution. Water forms (neutralising, hot); a gas comes off
@@ -345,6 +346,17 @@ and liquid propane boils and burns on the right.
   - Chalk and copper ores in acid, and oxides, become the metal's salt;
     aluminium and zinc hydroxides dissolve in lye (aluminate, zincate).
   - Potassium or sodium nitrate crystals work as saltpetre in gunpowder.
+- **More chemistry**: hydrofluoric acid etches glass and takes titanium,
+  tantalum and niobium; concentrated sulfuric acid frees hydrogen chloride
+  from salt; cyanide with air dissolves gold; chlorine frees bromine and
+  iodine; dimethylglyoxime drops nickel out red and leaves cobalt; ammonia
+  turns copper hydroxide deep blue; ammonium dichromate burns as a volcano.
+  Volatile chlorides (titanium, silicon, zirconium, tantalum...) come from
+  the metal, or its oxide with carbon, in hot chlorine, and distil apart;
+  molten magnesium takes titanium tetrachloride back to titanium (Kroll).
+  Nickel takes up carbon monoxide just warm and gives it back hot (Mond);
+  osmium in hot air smokes off its tetroxide; molten lead in air burns
+  away from silver and gold (cupellation).
 - Crude oil boils off as gasoline, kerosene and diesel and leaves tar.
   Heavy oil cracks into lighter oil, coke and gas (propane, methane,
   hydrogen). The vapour fills its vessel and is too rich to burn there.

@@ -1,6 +1,26 @@
 # Update log
 
-## Unreleased
+## 1.3.2: The Chemistry Rework (2027-01-01)
+
+**Gases as flows**
+- The common gases (carbon dioxide, hydrogen, chlorine, ammonia, steam,
+  nitrogen dioxide, sulfur dioxide and the rest, 18 of them) are now part
+  of the air, as oxygen is: each cell holds a share of each. They tint
+  the air, drift and spread, sink or rise by their weight, seep through
+  powders, and burn or react wherever they meet.
+- Fuel gases burn where the mixture is within its flammable limits,
+  lit by a flame, a spark or their own heat; burning things give carbon
+  dioxide, sulfur dioxide and steam into the air.
+- Gases react with each other and with what they touch: dissolving in
+  water and acids, the Haber, Ostwald and contact processes, water gas,
+  ammonia and hydrogen chloride making smoke.
+- Steam is humidity: it condenses on cold surfaces.
+- Copying, cutting, moving and pasting take the gas in the selection
+  along: a sealed flask keeps what's in it.
+- **Gases as particles** (World tab): each gas as cells of its own, as
+  before, for slower computers. Switching to particles clears the gases
+  in the air (it asks first); switching to flows turns gas cells into
+  gas in the air. Saved with each world.
 
 **Fifteen new elements**
 - Silicon, germanium, arsenic, selenium, tellurium, rhodium, ruthenium,
@@ -53,35 +73,7 @@
 - Cerium(III) hydroxide yellows in air; rhodium dissolves only in hot
   concentrated sulfuric acid.
 
-**Fixes**
-- Alkali metals in water gave off a thousand times too much hydrogen.
-- A salt giving off two gases could give off the first twice.
-- The pressure tool pumps gas in at room temperature (the gas it pumped
-  into a sealed box froze); air cells that went NaN heal.
-
-## 1.3.2: The Chemistry Rework (2026-12-29)
-
-**Gases as flows**
-- The common gases (carbon dioxide, hydrogen, chlorine, ammonia, steam,
-  nitrogen dioxide, sulfur dioxide and the rest, 18 of them) are now part
-  of the air, as oxygen is: each cell holds a share of each. They tint
-  the air, drift and spread, sink or rise by their weight, seep through
-  powders, and burn or react wherever they meet.
-- Fuel gases burn where the mixture is within its flammable limits,
-  lit by a flame, a spark or their own heat; burning things give carbon
-  dioxide, sulfur dioxide and steam into the air.
-- Gases react with each other and with what they touch: dissolving in
-  water and acids, the Haber, Ostwald and contact processes, water gas,
-  ammonia and hydrogen chloride making smoke.
-- Steam is humidity: it condenses on cold surfaces.
-- Copying, cutting, moving and pasting take the gas in the selection
-  along: a sealed flask keeps what's in it.
-- **Gases as particles** (World tab): each gas as cells of its own, as
-  before, for slower computers. Switching to particles clears the gases
-  in the air (it asks first); switching to flows turns gas cells into
-  gas in the air. Saved with each world.
-
-**Chemistry**
+**Alloys in solution**
 - Solutions dissolve metals out of alloys: brass in hydrochloric acid
   loses its zinc and leaves copper, nitric acid takes both, copper
   sulfate trades zinc for copper.
@@ -89,6 +81,12 @@
 **Speed**
 - Gases as flows cost 10 to 20 % more than particles; the work is done
   only where there are gases.
+
+**Fixes**
+- Alkali metals in water gave off a thousand times too much hydrogen.
+- A salt giving off two gases could give off the first twice.
+- The pressure tool pumps gas in at room temperature (the gas it pumped
+  into a sealed box froze); air cells that went NaN heal.
 
 ## 1.3.1 (2026-12-29)
 
