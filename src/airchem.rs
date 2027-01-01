@@ -116,7 +116,9 @@ pub fn step(w: &mut World, i: usize, dh: f32) -> bool {
     if let Some(j) = j {
         let n = w.mat[j];
         let tj = w.t[j];
-        if x[s::CO] > TRACE && carbon_monoxide(w, i, j, t) {
+        if x[s::CO] > TRACE && crate::volatile::mond(w, i, j, dt * 4.0) {
+            any = true;
+        } else if x[s::CO] > TRACE && carbon_monoxide(w, i, j, t) {
             any = true;
         } else if x[s::CO2] > TRACE && is_carbon(n) && t.max(tj) > 1000.0 {
             // C + CO₂ → 2 CO (taking heat).
@@ -140,6 +142,8 @@ pub fn step(w: &mut World, i: usize, dh: f32) -> bool {
             let a = w.gd[i] * x[s::CO2] * (2.0 * dt).min(1.0);
             gases::take(w, i, Gas::S(s::CO2), a);
             wear(w, j, a * MOL_PER_GD / 30_000.0, Some(LIMESTONE));
+            any = true;
+        } else if x[s::CL2] > TRACE && crate::volatile::chlorinate(w, i, j, dt * 4.0) {
             any = true;
         } else if x[s::CL2] > TRACE && chlorine_on_metal(w, i, j, dt) {
             any = true;

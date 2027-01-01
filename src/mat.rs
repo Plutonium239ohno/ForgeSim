@@ -456,6 +456,12 @@ pub const SIF4: Mat = AFTER_METAL2 + 2;
 /// Hydrogen cyanide.
 pub const HCN: Mat = AFTER_METAL2 + 3;
 pub const AFTER_HALIDES: Mat = AFTER_METAL2 + 4;
+/// The volatile compounds (see `volatile`): solid, liquid, vapour; which,
+/// in the extra.
+pub const VOLATILE: Mat = AFTER_HALIDES;
+pub const VOLATILE_LIQUID: Mat = AFTER_HALIDES + 1;
+pub const VOLATILE_VAPOUR: Mat = AFTER_HALIDES + 2;
+pub const AFTER_VOLATILE: Mat = AFTER_HALIDES + 3;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -578,7 +584,19 @@ pub fn powdered(m: Mat) -> Option<Mat> {
 /// The metal m is: solid, molten, vapour or powdered (a powder's own
 /// `metal` is None, so powders don't mix and alloy as metals do).
 pub fn metal_or_powder(m: Mat) -> Option<usize> {
-    get(m).metal.or_else(|| unpowdered(m).and_then(|b| get(b).metal)).or_else(|| (0..NMETALS).find(|&k| metal_vapour(k) == m))
+    // (Looked up once for every material: it's asked of every cell.)
+    static T: LazyLock<Vec<Option<u8>>> = LazyLock::new(|| {
+        (0..MAX_MATS)
+            .map(|m| {
+                let m = m as Mat;
+                if (m as usize) >= MATERIALS.len() {
+                    return None;
+                }
+                get(m).metal.or_else(|| unpowdered(m).and_then(|b| get(b).metal)).or_else(|| (0..NMETALS).find(|&k| metal_vapour(k) == m)).map(|k| k as u8)
+            })
+            .collect()
+    });
+    T.get(m as usize).copied().flatten().map(|k| k as usize)
 }
 
 pub fn unpowdered(m: Mat) -> Option<Mat> {
@@ -1464,6 +1482,12 @@ fn build() -> Vec<Material> {
     v.push(Material { molar: 0.104, rho: 1660.0, ..gas("Silicon tetrafluoride", [214, 218, 224], 4.7, 740.0, "what hydrofluoric acid makes of glass and sand: colourless, fuming, heavy") });
     v.push(Material { molar: 0.027, rho: 690.0, ..gas("Hydrogen cyanide", [220, 226, 212], 1.15, 1330.0, "a little lighter than air, smelling of bitter almonds, deadly: from acid on a cyanide") });
     assert_eq!(v.len(), AFTER_HALIDES as usize);
+    // ---- Volatile compounds (their boiling, colour, name by the extra:
+    // see `volatile`) ----
+    v.push(Material { name: "Volatile compound", kind: K::Powder, group: G::Hidden, color: [236, 236, 230], rho: 3000.0, weight: 1800.0, cp: 600.0, k: 0.2, eps: 0.6, up: tr(500.0, VOLATILE_LIQUID, 60e3), desc: "a metal's volatile chloride or oxide, or nickel carbonyl", ..BASE });
+    v.push(Material { name: "Volatile liquid", kind: K::Liquid, group: G::Hidden, color: [222, 224, 214], rho: 2000.0, weight: 2000.0, cp: 800.0, k: 0.15, eps: 0.3, up: tr(400.0, VOLATILE_VAPOUR, 180e3), down: tr(250.0, VOLATILE, 60e3), flow: Flow::Fluid(1.0), desc: "a metal's volatile chloride (titanium tetrachloride...), or nickel carbonyl: fumes in moist air", ..BASE });
+    v.push(Material { down: tr(400.0, VOLATILE_LIQUID, 180e3), ..gas("Volatile vapour", [226, 228, 222], 8.0, 500.0, "a volatile compound's vapour, heavy") });
+    assert_eq!(v.len(), AFTER_VOLATILE as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);

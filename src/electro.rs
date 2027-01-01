@@ -358,6 +358,7 @@ pub fn gas(w: &mut World, i: usize, dh: f32) {
         (CHLORINE, _) if crate::solution::ions_at(w, j).is_some_and(|(q, _)| matches!(q.a, crate::salts::an::BROMIDE | crate::salts::an::IODIDE)) => {
             crate::acid::absorb(w, i, j, dt);
         }
+        (CHLORINE, _) if crate::volatile::chlorinate(w, i, j, dt) => {}
         (CHLORINE, _) if metal_in(w, j).is_some() => {
             let k = metal_in(w, j).unwrap_or(0);
             let r = reactivity(k);

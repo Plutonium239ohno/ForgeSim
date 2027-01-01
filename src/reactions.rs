@@ -80,7 +80,11 @@ pub fn react(w: &mut World, i: usize, dh: f32) -> bool {
         NITROGEN => haber(w, i, t, dt),
         AMMONIA => dissolves(w, i, m, dt) || ammonia(w, i, t, dt),
         NO2 | SO2 => dissolves(w, i, m, dt) || (m == SO2 && contact(w, i)),
-        CO => carbon_monoxide(w, i, t),
+        CO => {
+            let (dx, dy) = N4[w.rng.below(4)];
+            let j = w.nb(i % w.w, i / w.w, dx, dy);
+            j.is_some_and(|j| crate::volatile::mond(w, i, j, dt * 4.0)) || carbon_monoxide(w, i, t)
+        }
         CO2 => dissolves(w, i, m, dt) || carbon_dioxide(w, i, t),
         STEAM => water_gas(w, i, t),
         SULFUR => gunpowder(w, i, t),

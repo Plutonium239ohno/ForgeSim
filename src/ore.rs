@@ -111,6 +111,10 @@ fn oxygen_in(m: Mat) -> f32 {
 
 /// What metal k burns or is oxidised to: (material, extra).
 pub fn oxide_of(k: usize) -> (Mat, u16) {
+    // (Osmium's, arsenic's, selenium's: volatile.)
+    if let Some(v) = crate::volatile::oxide_of(k) {
+        return (VOLATILE, v);
+    }
     match METALS[k].symbol {
         "Fe" => (WUSTITE, 0),
         "Cu" => (COPPER_OXIDE, 0),
@@ -258,6 +262,55 @@ pub fn melt_weight(aux: u16) -> f32 {
 
 // ---- Thermites ----
 
+/// Molten lead, or a molten alloy with lead in it: see `cupel`.
+pub fn cupels(m: Mat) -> bool {
+    m == MOLTEN_ALLOY || m == metal_molten(crate::salts::metal_index("Pb"))
+}
+
+/// Molten lead (or lead in a molten alloy) in air, hot (past ~830 °C): the
+/// lead burns to litharge (2 Pb + O₂ → 2 PbO), which runs off molten,
+/// leaving the silver and gold (cupellation). As fast as the air brings
+/// oxygen (a cell of it standing for `gas_factor` in heat time, as for a
+/// fire).
+pub fn cupel(w: &mut World, i: usize, dh: f32) -> bool {
+    let pb = crate::salts::metal_index("Pb");
+    if w.t[i] < 1100.0 {
+        return false;
+    }
+    if w.mat[i] == MOLTEN_ALLOY && crate::chem::fractions(w, i)[pb] < 0.002 {
+        return false;
+    }
+    let (x, y) = (i % w.w, i / w.w);
+    let (dx, dy) = N4[w.rng.below(4)];
+    let Some(j) = w.nb(x, y, dx, dy) else { return false };
+    let o2 = crate::acid::oxygen_at(w, j);
+    if o2 <= 0.0 {
+        return false;
+    }
+    w.mark(i);
+    let dt = dh / w.settings.heat_speed.max(1.0) * 4.0;
+    if !w.rng.chance((2.0 * dt).min(1.0)) {
+        return true;
+    }
+    let lead = 2.0 * o2 * w.gas_factor().max(1.0);
+    if !crate::acid::enough(w, i, pb, lead) {
+        return true;
+    }
+    crate::acid::take_oxygen(w, j, o2);
+    crate::acid::take_metal(w, i, pb, lead);
+    let t = w.t[i];
+    // (~220 kJ a mole of litharge.)
+    w.t[i] += 220e3 * lead * VOL / w.cap(i).max(1e-9);
+    if w.fuel[i] <= 1e-3 {
+        w.clear_cell(i);
+    }
+    if w.mat[j] == EMPTY && w.rng.chance((lead / (0.55 * moles(pb))).min(1.0)) {
+        let (om, oa) = oxide_of(pb);
+        w.set_aux(j, om, t, oa);
+    }
+    true
+}
+
 /// Is m an oxide that a more reactive metal can take the oxygen from?
 pub fn is_oxide(m: Mat) -> bool {
     matches!(m, HEMATITE | MAGNETITE | WUSTITE | COPPER_OXIDE | CASSITERITE | ALUMINA | QUICKLIME | OXIDE | MELT)
@@ -265,7 +318,7 @@ pub fn is_oxide(m: Mat) -> bool {
 
 /// Oxygen atoms a metal atom takes, burnt (Al₂O₃: 1.5; MgO: 1; Na₂O:
 /// 0.5).
-fn oxygen_per_atom(k: usize) -> f32 {
+pub(crate) fn oxygen_per_atom(k: usize) -> f32 {
     match METALS[k].symbol {
         "Li" | "Na" | "K" | "Cu" | "Ag" | "Cs" => 0.5,
         "Al" | "Cr" | "Ga" | "In" | "Bi" | "Sb" | "La" | "Nd" | "As" | "Rh" => 1.5,

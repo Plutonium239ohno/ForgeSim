@@ -1222,6 +1222,7 @@ impl World {
             mat::OXIDE => crate::ore::oxide_color(self.aux[i]),
             mat::ORE => crate::minerals::ore_color(self.aux[i]),
             mat::CRUSHED => crate::minerals::crushed_color(self.aux[i]),
+            m if crate::volatile::is_volatile(m) => crate::volatile::color(m, self.aux[i]),
             m if crate::solution::is_solution(m) => crate::solution::color(m, self.aux[i], self.fuel[i]),
             _ => mat::get(m).color,
         }
@@ -1242,6 +1243,7 @@ impl World {
             mat::OXIDE => crate::ore::oxide_name(self.aux[i]),
             mat::ORE => crate::minerals::ore_name(self.aux[i]),
             mat::CRUSHED => crate::minerals::crushed_name(self.aux[i]),
+            m if crate::volatile::is_volatile(m) => crate::volatile::name(m, self.aux[i]),
             m if crate::solution::is_solution(m) => crate::solution::name(m, self.aux[i], self.fuel[i], self.t[i]),
             _ => mat::get(m).name.to_string(),
         }
@@ -1274,6 +1276,7 @@ impl World {
                 (Some(Transition { t, to: mat::MELT, latent: 450e3 }), None)
             }
             mat::CRUSHED => (crate::minerals::crushed_up(self.aux[i]), None),
+            m if crate::volatile::is_volatile(m) => crate::volatile::transitions(m, self.aux[i], self.pressure_at(i)),
             // Rock vapour from a melt condenses back to it.
             mat::ROCK_VAPOUR if self.aux[i] != 0 => (None, x.down.map(|d| Transition { to: mat::MELT, ..d })),
             mat::OIL_VAPOUR => {

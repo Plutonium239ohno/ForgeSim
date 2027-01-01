@@ -41,6 +41,7 @@ const NEUTRAL_HEAT: f32 = 57e3;
 /// A metal and acid: its place in the reactivity series (hydrogen 4),
 /// how fast strong acid takes it (a contact a second), heat a mole (J),
 /// ions a mole takes (its usual valence).
+#[derive(Clone, Copy, Debug)]
 pub struct Reactivity {
     pub series: f32,
     pub rate: f32,
@@ -49,6 +50,11 @@ pub struct Reactivity {
 }
 
 pub fn reactivity(k: usize) -> Reactivity {
+    static T: std::sync::LazyLock<[Reactivity; NMETALS]> = std::sync::LazyLock::new(|| std::array::from_fn(reactivity_of));
+    T[k]
+}
+
+fn reactivity_of(k: usize) -> Reactivity {
     let (series, rate, heat, valence) = match METALS[k].symbol {
         "Cs" => (10.5, 30.0, 260e3, 1.0),
         "K" => (10.0, 20.0, 250e3, 1.0),
@@ -807,6 +813,29 @@ fn on_metal(w: &mut World, i: usize, j: usize, k: usize, (p, n): (Pair, f32), dt
                 bubble(w, i, NO2, salt * 1000.0, t);
                 return true;
             }
+            // Rhodium: only hot concentrated sulfuric acid takes it (to
+            // its sulfate and sulfur dioxide).
+            if p.a == an::SULFATE && s == "Rh" {
+                if strength < 0.8 || w.t[i] < 500.0 {
+                    return false;
+                }
+                let prod = Pair::metal(k, an::SULFATE);
+                w.mark(i);
+                if !w.rng.chance((0.1 * fine * dt).min(1.0)) {
+                    return true;
+                }
+                let salt = 0.5 * n;
+                let mol = salt * 1000.0 / salts::charge(prod.c) as f32;
+                if !enough(w, j, k, mol) {
+                    return true;
+                }
+                consume(w, mol);
+                write(w, i, prod, salt);
+                let t = w.t[i];
+                metal_gone(w, j, t);
+                bubble(w, i, SO2, salt * 500.0, t);
+                return true;
+            }
             // Hydrofluoric acid takes titanium, zirconium, hafnium,
             // niobium, tantalum through their skin of oxide.
             let hf = p.a == an::FLUORIDE && matches!(s, "Ti" | "Zr" | "Hf" | "Nb" | "Ta");
@@ -961,7 +990,7 @@ fn metal_mol(w: &World, j: usize, k: usize) -> f32 {
 /// Does cell j hold `mol` of metal k to give? An alloy holding less of
 /// it: by chance, as far as it goes (and then all of it goes), so that
 /// on average no metal is made. (A pure metal cell: as it always has.)
-fn enough(w: &mut World, j: usize, k: usize, mol: f32) -> bool {
+pub(crate) fn enough(w: &mut World, j: usize, k: usize, mol: f32) -> bool {
     if !mat::is_alloy(w.mat[j]) {
         return true;
     }
@@ -972,7 +1001,7 @@ fn enough(w: &mut World, j: usize, k: usize, mol: f32) -> bool {
 /// `mol` (a m³ of cell) of metal k taken out of cell j: a pure metal's
 /// cell eaten away by as much; an alloy's make-up without it (by mass),
 /// the cell as much smaller.
-fn take_metal(w: &mut World, j: usize, k: usize, mol: f32) {
+pub(crate) fn take_metal(w: &mut World, j: usize, k: usize, mol: f32) {
     w.mark(j);
     let m = w.mat[j];
     if !mat::is_alloy(m) {
@@ -1014,7 +1043,7 @@ fn metal_gone(w: &mut World, j: usize, _t: f32) {
 }
 
 /// Oxygen (moles, a m³ of the cell) in air or oxygen cell j.
-pub(crate) fn oxygen_at(w: &World, j: usize) -> f32 {
+pub fn oxygen_at(w: &World, j: usize) -> f32 {
     match w.mat[j] {
         OXYGEN => w.gd[j].max(0.0) * MOL_PER_GD,
         EMPTY => w.air_o2(j) * w.gd[j].max(0.0) * MOL_PER_GD,
@@ -1131,7 +1160,9 @@ fn leach(w: &mut World, i: usize, j: usize, k: usize, (p, n): (Pair, f32), fine:
 fn rust_hydroxide(w: &mut World, i: usize, j: usize, dt: f32) -> bool {
     let p = Pair { a: an::HYDROXIDE, ..salts::decode(w.aux[i]) };
     let Cat::M(k, false) = p.c else { return false };
-    if !matches!(sym(k), "Fe" | "Cr") {
+    // (Cerium(III)'s white hydroxide goes yellow too, to cerium(IV)'s:
+    // how cerium is parted from the other rare earths.)
+    if !matches!(sym(k), "Fe" | "Cr" | "Ce") {
         return false;
     }
     let air = oxygen_at(w, j);

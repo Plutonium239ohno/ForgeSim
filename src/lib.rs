@@ -16,6 +16,7 @@ pub mod ore;
 pub mod minerals;
 pub mod reactions;
 pub mod salts;
+pub mod volatile;
 pub mod gases;
 pub mod airchem;
 pub mod heat;

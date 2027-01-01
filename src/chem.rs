@@ -12,6 +12,9 @@ pub fn changed(w: &mut World, i: usize, from: Mat) {
     // A melted oxide or ceramic remembers what it was, through boiling and
     // back, and freezes back to it.
     let old = w.aux[i];
+    if crate::volatile::is_volatile(from) && crate::volatile::is_volatile(to) {
+        return;
+    }
     match (from, to) {
         (ROCK_VAPOUR, MELT) | (MELT, ROCK_VAPOUR) => return,
         (CRUSHED, MELT) => {
@@ -191,6 +194,10 @@ pub fn step(w: &mut World, dh: f32) {
                     mix(w, i, j);
                 }
             }
+            // Lead burning out of it in air (cupellation).
+            if crate::ore::cupels(w.mat[i]) {
+                crate::ore::cupel(w, i, dh);
+            }
             return;
         }
         match m {
@@ -247,6 +254,8 @@ pub fn step(w: &mut World, dh: f32) {
             // ---- Dissolving, solutions evening out, crystals ----
             _ if crate::ore::reacts(m) && crate::ore::react(w, i, dh) => {}
             CHLORINE | HCL_GAS | NH4CL => crate::electro::gas(w, i, dh),
+            _ if crate::volatile::is_volatile(m) && crate::volatile::react(w, i, dh) => {}
+            _ if crate::volatile::burns(m) && crate::volatile::burn(w, i, dh) => {}
             _ if crate::acid::reacts(m) && crate::acid::react(w, i, dh) => {}
             _ if crate::solution::is_solution(m) || crate::solution::is_crystal(m) => crate::solution::step(w, i, dh),
             // ---- Alkali metals + water → hydroxide + hydrogen + heat ----
@@ -595,11 +604,16 @@ fn water_reaction(m: Mat) -> Option<(f32, f32)> {
         k if k == mat::OLD_METALS + 2 => Some((0.01, 10e6)),
         // Caesium explodes in water; barium and strontium bubble, faster
         // than calcium.
-        k => match METALS[k].symbol {
-            "Cs" => Some((1.0, 1.47e6)),
-            "Ba" => Some((0.03, 2.8e6)),
-            "Sr" => Some((0.02, 4.5e6)),
-            _ => None,
-        },
+        k => {
+            static T: std::sync::LazyLock<[Option<(f32, f32)>; mat::NMETALS]> = std::sync::LazyLock::new(|| {
+                std::array::from_fn(|k| match METALS[k].symbol {
+                    "Cs" => Some((1.0, 1.47e6)),
+                    "Ba" => Some((0.03, 2.8e6)),
+                    "Sr" => Some((0.02, 4.5e6)),
+                    _ => None,
+                })
+            });
+            T[k]
+        }
     }
 }

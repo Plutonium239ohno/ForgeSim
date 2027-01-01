@@ -316,8 +316,38 @@ const fn ins(rho: f32, c: [u8; 3], t: f32, l: Leaves) -> Salt {
 
 use Leaves::{Gas, Metal, Oxide};
 
-/// What pair p is, if there's such a thing.
+/// What pair p is, if there's such a thing. (Looked up once for every
+/// pair, then from the table.)
 pub fn kind(p: Pair) -> Option<Kind> {
+    static T: std::sync::LazyLock<Vec<Option<Kind>>> = std::sync::LazyLock::new(|| {
+        let mut v = Vec::with_capacity(KIND_CATS * COUNT as usize);
+        for c in 0..KIND_CATS {
+            let cat = match c {
+                0 => Cat::H,
+                1 => Cat::Nh4,
+                c => Cat::M((c - 2) / 2, (c - 2) % 2 == 1),
+            };
+            for a in 0..COUNT {
+                v.push(kind_of(Pair::new(cat, a)));
+            }
+        }
+        v
+    });
+    if p.a >= COUNT {
+        return None;
+    }
+    let c = match p.c {
+        Cat::H => 0,
+        Cat::Nh4 => 1,
+        Cat::M(k, h) if k < mat::NMETALS => 2 + 2 * k + h as usize,
+        Cat::M(..) => return None,
+    };
+    T[c * COUNT as usize + p.a as usize]
+}
+
+const KIND_CATS: usize = 2 + 2 * mat::NMETALS;
+
+fn kind_of(p: Pair) -> Option<Kind> {
     let a = p.a;
     let (k, high) = match p.c {
         Cat::H => {
