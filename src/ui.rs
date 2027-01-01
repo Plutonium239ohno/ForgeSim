@@ -1415,7 +1415,7 @@ fn flyout(c: &mut Ctx, app: &mut App, gk: usize) {
         if let Some(k) = c.chips(&labels, on, 3, 18.0) {
             app.salt_acid = ans[k];
         }
-        let name = salt_label(app.salt_pair());
+        let name = format!("{} · {}", salt_label(app.salt_pair()), salts::formula_text(app.salt_pair()));
         c.text(&name, c.x, c.y + 2.0, FS_S, col::FAINT);
         c.y += 18.0;
     }

@@ -76,7 +76,11 @@ pub fn reactivity(k: usize) -> Reactivity {
         "Pd" => (1.5, 0.0, 0.0, 2.0),
         "Pt" => (1.2, 0.0, 0.0, 4.0),
         "Au" => (1.0, 0.0, 0.0, 3.0),
-        // (Passivated, or barely: titanium, tungsten, tantalum...)
+        // (Passivated, or barely: titanium, tungsten, tantalum... at the
+        // state of their oxides: TiO₂, V₂O₅, WO₃.)
+        "Ti" | "Zr" | "Ir" => (3.8, 0.0, 0.0, 4.0),
+        "V" | "Nb" | "Ta" => (3.8, 0.0, 0.0, 5.0),
+        "Mo" | "W" => (3.8, 0.0, 0.0, 6.0),
         _ => (3.8, 0.0, 0.0, 2.0),
     };
     Reactivity { series, rate, heat, valence }

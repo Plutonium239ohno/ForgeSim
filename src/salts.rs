@@ -561,6 +561,45 @@ pub fn an_name(a: u16) -> &'static str {
 }
 
 /// "Copper sulfate", "Iron(III) chloride", "Hydrochloric acid".
+/// A pair's formula, written: TiO₂, Fe₂(SO₄)₃, NH₄Cl. (Aqua regia's
+/// metal salts are chlorides; an acid is its H⁺ pair, HNO₃.)
+pub fn formula_text(p: Pair) -> String {
+    fn sub(n: u32) -> String {
+        if n <= 1 {
+            return String::new();
+        }
+        n.to_string().chars().map(|d| ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'][d as usize - '0' as usize]).collect()
+    }
+    let p = with_metal(p);
+    let c = match p.c {
+        Cat::H => "H",
+        Cat::Nh4 => "NH₄",
+        Cat::M(k, _) => sym(k),
+    };
+    let (a, multi) = match p.a {
+        SULFATE => ("SO₄", true),
+        CHLORIDE => ("Cl", false),
+        NITRATE => ("NO₃", true),
+        HYDROXIDE => ("OH", true),
+        CARBONATE => ("CO₃", true),
+        NITRITE => ("NO₂", true),
+        ALUMINATE => ("Al(OH)₄", true),
+        ZINCATE => ("Zn(OH)₄", true),
+        AQUA => ("NO₃ + HCl", false),
+        SULFITE => ("SO₃", true),
+        SULFIDE => ("S", false),
+        _ => ("O", false),
+    };
+    if p.a == AQUA {
+        return "HNO₃ + 3 HCl".into();
+    }
+    let (nc, na, _) = formula(p);
+    let (nc, na) = (nc as u32, na as u32);
+    let cpart = if nc > 1 && p.c == Cat::Nh4 { format!("(NH₄){}", sub(nc)) } else { format!("{c}{}", sub(nc)) };
+    let apart = if na > 1 && multi { format!("({a}){}", sub(na)) } else { format!("{a}{}", sub(na)) };
+    format!("{cpart}{apart}")
+}
+
 pub fn name(p: Pair) -> String {
     match (p.c, p.a) {
         (Cat::H, CHLORIDE) => "Hydrochloric acid".into(),
@@ -731,7 +770,9 @@ pub fn cat_formula(c: Cat) -> String {
         1 => "⁺",
         2 => "²⁺",
         3 => "³⁺",
-        _ => "⁴⁺",
+        4 => "⁴⁺",
+        5 => "⁵⁺",
+        _ => "⁶⁺",
     };
     format!("{base}{q}")
 }

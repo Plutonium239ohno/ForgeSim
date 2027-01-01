@@ -134,7 +134,7 @@ pub fn oxide_name(aux: u16) -> String {
     let k = metal_of(aux);
     match METALS[k].symbol {
         "Mg" => "Magnesia (magnesium oxide)".into(),
-        "Ti" => "Titania (titanium oxide)".into(),
+        "Ti" => "Titania (titanium dioxide)".into(),
         "Zn" => "Zinc oxide".into(),
         _ => format!("{} oxide", METALS[k].name),
     }
