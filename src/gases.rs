@@ -11,7 +11,7 @@ use crate::mat::{self, Kind, Mat, *};
 use crate::world::World;
 
 /// How many gases the air carries besides oxygen and nitrogen.
-pub const NS: usize = 18;
+pub const NS: usize = 21;
 /// A cell's shares of each.
 pub type Mix = [f32; NS];
 
@@ -161,6 +161,9 @@ pub const SPECIES: [(Mat, u16); NS] = [
     (ACETONE_VAPOUR, 0),
     (BROMINE_VAPOUR, 0),
     (REFRIGERANT_GAS, 0),
+    (IODINE_VAPOUR, 0),
+    (SIF4, 0),
+    (HCN, 0),
 ];
 
 /// Each gas's index in a mix.
@@ -183,6 +186,9 @@ pub mod s {
     pub const ACETONE: usize = 15;
     pub const BR2: usize = 16;
     pub const REFRIGERANT: usize = 17;
+    pub const I2: usize = 18;
+    pub const SIF4: usize = 19;
+    pub const HCN: usize = 20;
 }
 
 /// A gas in the air: one of the mix, oxygen, or nitrogen (the rest).
@@ -260,7 +266,7 @@ pub fn color(k: usize) -> [u8; 3] {
 /// faintly, to be seen at all.
 pub fn tint_strength(k: usize) -> f32 {
     match k {
-        s::CL2 | s::BR2 | s::NO2 => 0.85,
+        s::CL2 | s::BR2 | s::NO2 | s::I2 => 0.85,
         s::STEAM | s::SO3 => 0.5,
         _ => 0.3,
     }
@@ -607,7 +613,7 @@ pub fn tint(w: &World, i: usize) -> Option<([f32; 3], f32)> {
 
 /// Gas k's short name (its formula, mostly).
 pub fn formula(k: usize) -> &'static str {
-    const F: [&str; NS] = ["H₂O", "CO₂", "CO", "H₂", "CH₄", "C₃H₈", "NH₃", "HCl", "Cl₂", "SO₂", "SO₃", "NO₂", "He", "Ar", "ethanol", "acetone", "Br₂", "refrigerant"];
+    const F: [&str; NS] = ["H₂O", "CO₂", "CO", "H₂", "CH₄", "C₃H₈", "NH₃", "HCl", "Cl₂", "SO₂", "SO₃", "NO₂", "He", "Ar", "ethanol", "acetone", "Br₂", "refrigerant", "I₂", "SiF₄", "HCN"];
     F[k]
 }
 

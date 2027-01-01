@@ -1015,7 +1015,28 @@ const SALT_COLS: usize = 4;
 /// solutions: salts, acids, ammonia water, aqua regia).
 pub fn salt_anions(c: forge_sim::salts::Cat, crystal: bool) -> Vec<u16> {
     use forge_sim::salts::{self, an, Kind, Pair};
-    const ALL: [u16; 11] = [an::SULFATE, an::CHLORIDE, an::NITRATE, an::AQUA, an::HYDROXIDE, an::CARBONATE, an::NITRITE, an::SULFITE, an::ALUMINATE, an::ZINCATE, an::OXIDE];
+    const ALL: [u16; 20] = [
+        an::SULFATE,
+        an::CHLORIDE,
+        an::NITRATE,
+        an::AQUA,
+        an::HYDROXIDE,
+        an::CARBONATE,
+        an::NITRITE,
+        an::SULFITE,
+        an::BROMIDE,
+        an::IODIDE,
+        an::FLUORIDE,
+        an::CYANIDE,
+        an::CHROMATE,
+        an::DICHROMATE,
+        an::PERMANGANATE,
+        an::DMG,
+        an::AMMINE,
+        an::ALUMINATE,
+        an::ZINCATE,
+        an::OXIDE,
+    ];
     ALL.into_iter()
         .filter(|&a| {
             if a == an::OXIDE {
@@ -1043,6 +1064,15 @@ fn anion_label(a: u16) -> &'static str {
         an::SULFITE => "SO₃²⁻",
         an::ALUMINATE => "AlO₂⁻",
         an::ZINCATE => "ZnO₂²⁻",
+        an::BROMIDE => "Br⁻",
+        an::IODIDE => "I⁻",
+        an::FLUORIDE => "F⁻",
+        an::CYANIDE => "CN⁻",
+        an::CHROMATE => "CrO₄²⁻",
+        an::DICHROMATE => "Cr₂O₇²⁻",
+        an::PERMANGANATE => "MnO₄⁻",
+        an::DMG => "DMG⁻",
+        an::AMMINE => "NH₃",
         _ => "O²⁻",
     }
 }

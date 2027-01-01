@@ -317,6 +317,30 @@ pub fn step(w: &mut World, i: usize, dh: f32) {
         return;
     }
     let Some((p, n)) = ions_at(w, i) else { return };
+    // ---- An ammine complex, hot: the ammonia goes off, the hydroxide
+    // (silver's oxide) comes back down ----
+    if p.a == salts::an::AMMINE && w.t[i] > 330.0 {
+        w.mark(i);
+        let rate = 0.5 * ((w.t[i] - 330.0) / 30.0).min(3.0);
+        if !w.rng.chance((rate * dh).min(1.0)) {
+            return;
+        }
+        let salts::Cat::M(k, _) = p.c else { return };
+        let l = crate::acid::ammines(k).unwrap_or(2.0);
+        let t = w.t[i];
+        if !salts::put_gas(w, i, false, mat::AMMONIA, l * n * 1000.0, t) {
+            return;
+        }
+        let hp = salts::Pair::metal(k, salts::an::HYDROXIDE);
+        let cells_of = n * 1000.0 / salts::charge(hp.c) as f32 / salts::cat_mol_per_cell(hp);
+        if w.rng.chance(cells_of.min(1.0)) {
+            let (cm, ca) = salts::crystal_mat(hp);
+            w.set_aux(i, cm, t, ca);
+        } else {
+            write(w, i, hp, 0.0);
+        }
+        return;
+    }
     // ---- Too strong for its temperature: crystals (or gas) come out ----
     let sat = salts::saturated(p, w.t[i]);
     if n > sat * 1.02 + LEAST {

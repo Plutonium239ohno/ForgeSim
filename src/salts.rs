@@ -49,7 +49,29 @@ pub mod an {
     pub const OXIDE: u16 = 10;
     /// Sulfide (S²⁻): solids only, the ores (galena, cinnabar...).
     pub const SULFIDE: u16 = 11;
-    pub const COUNT: u16 = 12;
+    pub const BROMIDE: u16 = 12;
+    pub const IODIDE: u16 = 13;
+    /// F⁻: hydrofluoric acid etches glass (to silicon tetrafluoride) and
+    /// takes the metals other acids can't (titanium, zirconium, niobium,
+    /// tantalum: as their fluoro-complexes).
+    pub const FLUORIDE: u16 = 14;
+    /// CN⁻: with air, dissolves gold and silver (as their cyanide
+    /// complexes); with acid, hydrogen cyanide.
+    pub const CYANIDE: u16 = 15;
+    /// CrO₄²⁻ (yellow); acid makes it dichromate.
+    pub const CHROMATE: u16 = 16;
+    /// Cr₂O₇²⁻ (orange); lye makes it chromate again.
+    pub const DICHROMATE: u16 = 17;
+    /// MnO₄⁻ (purple): oxidises.
+    pub const PERMANGANATE: u16 = 18;
+    /// Dimethylglyoximate: nickel's (red) and palladium's (yellow) are
+    /// insoluble, nothing else's forms.
+    pub const DMG: u16 = 19;
+    /// A metal's ammine complex with its hydroxide ([Cu(NH₃)₄](OH)₂): what
+    /// ammonia water dissolves of copper's, nickel's, cobalt's, zinc's,
+    /// cadmium's and silver's hydroxides (and silver chloride).
+    pub const AMMINE: u16 = 20;
+    pub const COUNT: u16 = 21;
 }
 use an::*;
 
@@ -154,7 +176,7 @@ pub fn charge(c: Cat) -> u32 {
 /// An anion's charge.
 pub fn an_charge(a: u16) -> u32 {
     match a {
-        SULFATE | CARBONATE | ZINCATE | SULFITE | OXIDE | SULFIDE => 2,
+        SULFATE | CARBONATE | ZINCATE | SULFITE | OXIDE | SULFIDE | CHROMATE | DICHROMATE => 2,
         _ => 1,
     }
 }
@@ -180,6 +202,16 @@ fn an_mass(a: u16) -> f32 {
         AQUA => 0.05,
         SULFITE => 0.08006,
         SULFIDE => 0.03206,
+        BROMIDE => 0.0799,
+        IODIDE => 0.1269,
+        FLUORIDE => 0.019,
+        CYANIDE => 0.026,
+        CHROMATE => 0.116,
+        DICHROMATE => 0.216,
+        PERMANGANATE => 0.1189,
+        DMG => 0.1151,
+        // (OH⁻ and two ammonias a charge.)
+        AMMINE => 0.051,
         _ => 0.016,
     }
 }
@@ -253,6 +285,9 @@ pub enum Kind {
 }
 
 const WHITE: [u8; 3] = [236, 236, 232];
+const YELLOW_CR: [u8; 3] = [245, 215, 40];
+const ORANGE_CR: [u8; 3] = [245, 135, 30];
+const PURPLE_MN: [u8; 3] = [130, 20, 140];
 const CLEAR: [u8; 3] = [205, 212, 220];
 
 const fn s(s20: f32, s100: f32, rho: f32, sol: [u8; 3], crystal: [u8; 3]) -> Salt {
@@ -303,6 +338,14 @@ pub fn kind(p: Pair) -> Option<Kind> {
                 NITRITE => Kind::Volatile { cap20: 0.05, cap100: 0.0, gas: mat::NO2, per_eq: 0.5 },
                 ALUMINATE => Kind::Hydrolyses { c: Cat::M(metal_index("Al"), false), per_eq: 1.0, gas: None },
                 ZINCATE => Kind::Hydrolyses { c: Cat::M(metal_index("Zn"), false), per_eq: 0.5, gas: None },
+                // Concentrated: 48 % hydrobromic, 57 % hydroiodic, 48 %
+                // hydrofluoric.
+                BROMIDE => Kind::Acid { cap: 8.9 },
+                IODIDE => Kind::Acid { cap: 7.6 },
+                FLUORIDE => Kind::Acid { cap: 27.6 },
+                // Hydrogen cyanide boils at 26 °C: acid on a cyanide sets it
+                // free as gas.
+                CYANIDE => Kind::Volatile { cap20: 1.0, cap100: 0.0, gas: mat::HCN, per_eq: 1.0 },
                 _ => return None,
             });
         }
@@ -321,12 +364,25 @@ pub fn kind(p: Pair) -> Option<Kind> {
                 // lab.)
                 NITRITE => Kind::Salt(breaks(w(118.0, 160.0, 1.69), 333.0, Gas)),
                 SULFITE => Kind::Salt(breaks(w(65.0, 150.0, 1.41), 423.0, Gas)),
+                BROMIDE => Kind::Salt(w(76.0, 146.0, 2.43)),
+                IODIDE => Kind::Salt(w(172.0, 250.0, 2.51)),
+                FLUORIDE => Kind::Salt(w(83.5, 118.0, 1.01)),
+                CHROMATE => Kind::Salt(s(40.5, 40.5, 1.90, YELLOW_CR, [240, 200, 30])),
+                // Orange; lit, the volcano: it burns by itself to green
+                // chromium oxide, nitrogen and steam.
+                DICHROMATE => Kind::Salt(breaks(s(36.0, 156.0, 2.15, ORANGE_CR, [230, 100, 30]), 453.0, Oxide)),
                 _ => return None,
             });
         }
         Cat::M(k, h) => (k, h),
     };
     let sy = sym(k);
+    // Silica in hydrofluoric acid: fluorosilicic acid, which gives off
+    // silicon tetrafluoride past what the water holds (a mole of it to four
+    // equivalents).
+    if a == FLUORIDE && sy == "Si" {
+        return Some(Kind::Volatile { cap20: 3.0, cap100: 0.3, gas: mat::SIF4, per_eq: 0.25 });
+    }
     // Metals whose carbonate doesn't exist (in water: the hydroxide and
     // carbon dioxide).
     if a == CARBONATE && charge(p.c) >= 3 && !matches!(sy, "La" | "Ce" | "Nd") {
@@ -521,6 +577,124 @@ pub fn kind(p: Pair) -> Option<Kind> {
         (SULFIDE, "Cd", _) => ins(4.82, [230, 180, 30], 950.0, Oxide),
         // Orpiment: roasted, white arsenic fumes off.
         (SULFIDE, "As", _) => ins(3.49, [230, 190, 40], 650.0, Oxide),
+        // ---- Bromides ----
+        (BROMIDE, "Na", _) => w(90.8, 121.0, 3.21),
+        (BROMIDE, "K", _) => w(65.3, 104.0, 2.74),
+        (BROMIDE, "Li", _) => w(166.0, 266.0, 3.46),
+        (BROMIDE, "Ca", _) => w(143.0, 312.0, 3.38),
+        (BROMIDE, "Mg", _) => w(101.0, 125.0, 3.72),
+        (BROMIDE, "Ba", _) => w(98.0, 149.0, 4.78),
+        (BROMIDE, "Sr", _) => w(100.0, 222.0, 4.22),
+        (BROMIDE, "Cs", _) => w(108.0, 200.0, 4.44),
+        (BROMIDE, "Zn", _) => w(447.0, 675.0, 4.20),
+        (BROMIDE, "Cd", _) => w(98.0, 160.0, 5.19),
+        (BROMIDE, "Cu", _) => s(126.0, 126.0, 4.71, [110, 120, 60], [45, 35, 35]),
+        (BROMIDE, "Fe", false) => s(117.0, 184.0, 4.64, [150, 185, 110], [160, 170, 120]),
+        (BROMIDE, "Ni", _) => s(131.0, 155.0, 5.10, [70, 180, 110], [170, 150, 80]),
+        (BROMIDE, "Co", _) => s(112.0, 257.0, 4.91, [215, 90, 135], [120, 60, 110]),
+        (BROMIDE, "Mn", _) => s(146.0, 228.0, 4.38, [230, 170, 180], [235, 180, 190]),
+        // Cream curds, between silver chloride's and iodide's.
+        (BROMIDE, "Ag", _) => s(0.000014, 0.00037, 6.47, CLEAR, [236, 226, 176]),
+        (BROMIDE, "Pb", _) => w(0.97, 4.75, 6.66),
+        (BROMIDE, "Hg", _) => w(0.6, 25.0, 6.05),
+        // ---- Iodides ----
+        (IODIDE, "Na", _) => w(178.0, 302.0, 3.67),
+        (IODIDE, "K", _) => w(144.0, 206.0, 3.12),
+        (IODIDE, "Li", _) => w(165.0, 435.0, 4.08),
+        (IODIDE, "Ca", _) => w(209.0, 426.0, 3.96),
+        (IODIDE, "Mg", _) => w(146.0, 186.0, 4.43),
+        (IODIDE, "Ba", _) => w(221.0, 271.0, 5.15),
+        (IODIDE, "Sr", _) => w(178.0, 383.0, 5.45),
+        (IODIDE, "Cs", _) => w(76.0, 160.0, 4.51),
+        (IODIDE, "Zn", _) => w(432.0, 510.0, 4.74),
+        (IODIDE, "Cd", _) => w(86.0, 128.0, 5.64),
+        (IODIDE, "Ni", _) => s(148.0, 188.0, 5.83, [70, 180, 110], [60, 60, 50]),
+        (IODIDE, "Co", _) => s(159.0, 420.0, 5.60, [215, 90, 135], [50, 50, 50]),
+        // Yellow: not even ammonia takes it back.
+        (IODIDE, "Ag", _) => s(0.0000003, 0.000003, 5.68, CLEAR, [240, 222, 110]),
+        // Golden rain: dissolves in boiling water, glitters out cooling.
+        (IODIDE, "Pb", _) => s(0.076, 0.42, 6.16, CLEAR, [250, 205, 40]),
+        // Scarlet.
+        (IODIDE, "Hg", _) => s(0.006, 0.04, 6.36, CLEAR, [228, 60, 35]),
+        // ---- Fluorides ----
+        (FLUORIDE, "Na", _) => w(4.0, 5.0, 2.56),
+        (FLUORIDE, "K", _) => w(95.0, 150.0, 2.48),
+        (FLUORIDE, "Li", _) => w(0.13, 0.13, 2.64),
+        (FLUORIDE, "Cs", _) => w(367.0, 400.0, 4.12),
+        // Fluorite, often purple: sulfuric acid on it sets hydrofluoric
+        // acid free.
+        (FLUORIDE, "Ca", _) => s(0.0016, 0.0017, 3.18, CLEAR, [170, 130, 210]),
+        (FLUORIDE, "Mg", _) => w(0.013, 0.013, 3.15),
+        (FLUORIDE, "Ba", _) => w(0.16, 0.16, 4.89),
+        (FLUORIDE, "Sr", _) => w(0.012, 0.012, 4.24),
+        (FLUORIDE, "Ag", _) => w(172.0, 205.0, 5.85),
+        (FLUORIDE, "Pb", _) => w(0.064, 0.064, 8.44),
+        (FLUORIDE, "Al", _) => w(0.56, 1.72, 3.10),
+        (FLUORIDE, "Zn", _) => w(1.5, 1.6, 4.90),
+        (FLUORIDE, "Cu", _) => s(4.7, 4.7, 4.23, [90, 160, 220], [150, 200, 230]),
+        (FLUORIDE, "Ni", _) => s(2.6, 2.6, 4.70, [70, 180, 110], [110, 190, 120]),
+        (FLUORIDE, "Co", _) => s(1.5, 1.5, 4.46, [215, 90, 135], [220, 130, 160]),
+        (FLUORIDE, "Mn", _) => w(1.06, 1.06, 3.98),
+        (FLUORIDE, "Sn", false) => w(31.0, 78.0, 4.57),
+        // The metals only hydrofluoric acid takes, as their fluoro-
+        // complexes (crystallising as the potassium salts: K₂TiF₆,
+        // K₂ZrF₆, K₂HfF₆, K₂NbOF₅, K₂TaF₇). Tantalum's far less soluble
+        // than niobium's, hafnium's a little more than zirconium's: how
+        // they're parted (Marignac), crystallising again and again.
+        (FLUORIDE, "Ti", _) => w(12.8, 30.0, 3.01),
+        (FLUORIDE, "Zr", _) => w(1.4, 25.0, 3.48),
+        (FLUORIDE, "Hf", _) => w(2.2, 35.0, 4.30),
+        (FLUORIDE, "Nb", _) => w(8.0, 50.0, 3.21),
+        (FLUORIDE, "Ta", _) => w(0.5, 6.0, 4.56),
+        // ---- Cyanides: the alkalis', and the complexes gold, silver,
+        // copper and zinc dissolve in it as (Na[Au(CN)₂]) ----
+        (CYANIDE, "Na", _) => w(48.0, 82.0, 1.60),
+        (CYANIDE, "K", _) => w(71.6, 100.0, 1.55),
+        (CYANIDE, "Au", _) => w(14.0, 30.0, 3.45),
+        (CYANIDE, "Ag", _) => w(20.0, 40.0, 3.95),
+        (CYANIDE, "Cu", _) => w(20.0, 40.0, 2.90),
+        (CYANIDE, "Zn", _) => w(12.0, 25.0, 1.85),
+        (CYANIDE, "Hg", _) => w(9.3, 33.0, 4.0),
+        (CYANIDE, "Cd", _) => w(1.7, 1.7, 2.23),
+        (CYANIDE, "Ni", _) => s(0.01, 0.01, 2.40, [170, 200, 140], [150, 190, 120]),
+        // ---- Chromates (yellow) and dichromates (orange) ----
+        (CHROMATE, "Na", _) => s(87.0, 126.0, 2.72, YELLOW_CR, [240, 200, 30]),
+        (CHROMATE, "K", _) => s(63.0, 79.0, 2.73, YELLOW_CR, [240, 205, 40]),
+        (CHROMATE, "Li", _) => s(111.0, 127.0, 2.43, YELLOW_CR, [240, 200, 30]),
+        (CHROMATE, "Cs", _) => s(45.0, 80.0, 4.24, YELLOW_CR, [240, 205, 40]),
+        (CHROMATE, "Mg", _) => s(73.0, 90.0, 2.75, YELLOW_CR, [240, 205, 60]),
+        (CHROMATE, "Ca", _) => s(2.2, 0.4, 3.12, YELLOW_CR, [240, 210, 80]),
+        (CHROMATE, "Sr", _) => s(0.12, 0.12, 3.90, CLEAR, [240, 215, 60]),
+        // Chrome yellow, silver's brick red, barium's yellow: the tests
+        // for lead, silver and barium.
+        (CHROMATE, "Pb", _) => s(0.000017, 0.000017, 6.12, CLEAR, [248, 200, 20]),
+        (CHROMATE, "Ag", _) => s(0.0022, 0.008, 5.63, CLEAR, [165, 50, 40]),
+        (CHROMATE, "Ba", _) => s(0.00028, 0.0004, 4.50, CLEAR, [240, 222, 70]),
+        (DICHROMATE, "Na", _) => s(180.0, 415.0, 2.35, ORANGE_CR, [235, 110, 30]),
+        (DICHROMATE, "K", _) => s(12.5, 102.0, 2.68, ORANGE_CR, [230, 95, 30]),
+        (DICHROMATE, "Li", _) => s(150.0, 200.0, 2.34, ORANGE_CR, [230, 100, 30]),
+        (DICHROMATE, "Cs", _) => s(3.6, 40.0, 3.8, ORANGE_CR, [230, 100, 30]),
+        // ---- Permanganates: purple; hot, they give off oxygen, leaving
+        // manganese dioxide ----
+        (PERMANGANATE, "K", _) => breaks(s(6.4, 25.0, 2.70, PURPLE_MN, [70, 15, 90]), 513.0, Oxide),
+        (PERMANGANATE, "Na", _) => breaks(s(90.0, 90.0, 1.97, PURPLE_MN, [80, 20, 100]), 443.0, Oxide),
+        (PERMANGANATE, "Cs", _) => breaks(s(0.23, 1.2, 3.60, PURPLE_MN, [70, 15, 90]), 593.0, Oxide),
+        (PERMANGANATE, "Ba", _) => breaks(s(62.0, 75.0, 3.77, PURPLE_MN, [70, 15, 90]), 473.0, Oxide),
+        // ---- Dimethylglyoxime: sodium's dissolves; nickel's comes down
+        // strawberry red, palladium's yellow; nothing else's forms.
+        // Heated, the organic part burns off ----
+        (DMG, "Na", _) => w(30.0, 60.0, 1.50),
+        (DMG, "K", _) => w(30.0, 60.0, 1.50),
+        (DMG, "Ni", _) => ins(1.70, [222, 40, 70], 523.0, Oxide),
+        (DMG, "Pd", _) => ins(2.10, [235, 210, 80], 523.0, Metal),
+        // ---- Ammine complexes: deep blue copper's, violet nickel's,
+        // cobalt's brown, the rest clear. Hot, they give off the ammonia
+        // (and the hydroxide comes back down) ----
+        (AMMINE, "Cu", _) => breaks(s(25.0, 25.0, 1.50, [20, 45, 215], [35, 40, 170]), 373.0, Oxide),
+        (AMMINE, "Ni", _) => breaks(s(20.0, 20.0, 1.50, [115, 110, 230], [120, 100, 220]), 373.0, Oxide),
+        (AMMINE, "Co", _) => breaks(s(20.0, 20.0, 1.50, [205, 150, 85], [200, 130, 70]), 373.0, Oxide),
+        (AMMINE, "Zn" | "Cd", _) => breaks(w(20.0, 20.0, 1.50), 373.0, Oxide),
+        (AMMINE, "Ag", _) => breaks(w(20.0, 20.0, 1.50), 373.0, Metal),
         _ => return None,
     };
     Some(Kind::Salt(salt))
@@ -602,6 +776,15 @@ pub fn an_name(a: u16) -> &'static str {
         SULFITE => "sulfite",
         AQUA => "chloride",
         SULFIDE => "sulfide",
+        BROMIDE => "bromide",
+        IODIDE => "iodide",
+        FLUORIDE => "fluoride",
+        CYANIDE => "cyanide",
+        CHROMATE => "chromate",
+        DICHROMATE => "dichromate",
+        PERMANGANATE => "permanganate",
+        DMG => "dimethylglyoximate",
+        AMMINE => "ammine",
         _ => "oxide",
     }
 }
@@ -634,10 +817,29 @@ pub fn formula_text(p: Pair) -> String {
         AQUA => ("NO₃ + HCl", false),
         SULFITE => ("SO₃", true),
         SULFIDE => ("S", false),
+        BROMIDE => ("Br", false),
+        IODIDE => ("I", false),
+        FLUORIDE => ("F", false),
+        CYANIDE => ("CN", true),
+        CHROMATE => ("CrO₄", true),
+        DICHROMATE => ("Cr₂O₇", true),
+        PERMANGANATE => ("MnO₄", true),
+        DMG => ("dmgH", true),
         _ => ("O", false),
     };
     if p.a == AQUA {
         return "HNO₃ + 3 HCl".into();
+    }
+    if p.a == AMMINE {
+        // [Cu(NH₃)₄](OH)₂: two ammonias a charge (silver's two, nickel's
+        // and cobalt's six).
+        let v = charge(p.c);
+        let l = match c {
+            "Ni" | "Co" => 6,
+            "Ag" => 2,
+            _ => 4,
+        };
+        return format!("[{c}(NH₃){}](OH){}", sub(l), sub(v));
     }
     let (nc, na, _) = formula(p);
     let (nc, na) = (nc as u32, na as u32);
@@ -656,6 +858,14 @@ pub fn name(p: Pair) -> String {
         (Cat::H, SULFITE) => "Sulfurous acid".into(),
         (Cat::H, NITRITE) => "Nitrous acid".into(),
         (Cat::H, HYDROXIDE) => "Water".into(),
+        (Cat::H, BROMIDE) => "Hydrobromic acid".into(),
+        (Cat::H, IODIDE) => "Hydroiodic acid".into(),
+        (Cat::H, FLUORIDE) => "Hydrofluoric acid".into(),
+        (Cat::H, CYANIDE) => "Hydrocyanic acid".into(),
+        (Cat::Nh4, DICHROMATE) => "Ammonium dichromate".into(),
+        (Cat::M(k, _), FLUORIDE) if sym(k) == "Si" => "Fluorosilicic acid".into(),
+        (Cat::M(k, _), FLUORIDE) if sym(k) == "Ca" => "Calcium fluoride (fluorite)".into(),
+        (Cat::M(_, _), AMMINE) => format!("{} ammine", cat_name(p.c)),
         (Cat::Nh4, HYDROXIDE) => "Ammonia water".into(),
         (Cat::M(k, _), HYDROXIDE) if sym(k) == "Ca" => "Slaked lime".into(),
         (Cat::M(k, _), HYDROXIDE) if sym(k) == "Ag" => "Silver oxide".into(),
@@ -719,7 +929,7 @@ pub fn crystal_color(p: Pair, dry: bool) -> [u8; 3] {
 /// The cations with salts, for the palette: each metal (in each of its
 /// states), then ammonium.
 pub fn cations() -> Vec<Cat> {
-    let anions = [SULFATE, CHLORIDE, NITRATE, HYDROXIDE, CARBONATE];
+    let anions: Vec<u16> = (0..COUNT).filter(|&a| a != OXIDE && a != SULFIDE).collect();
     let mut v = Vec::new();
     for k in 0..METALS.len() {
         for high in [false, true] {
@@ -1013,7 +1223,9 @@ fn seep(w: &World, i: usize, g: Mat) -> Option<usize> {
                 if w.mat[j] == EMPTY || (w.mat[j] == g && w.gd[j] < FULL) {
                     return Some(j);
                 }
-                if matches!(mat::get(w.mat[j]).kind, mat::Kind::Powder | mat::Kind::Liquid) && w.body[j] == 0 {
+                // (Through powder and liquid, and past another gas: a second
+                // gas given off beside the first gets out past it.)
+                if matches!(mat::get(w.mat[j]).kind, mat::Kind::Powder | mat::Kind::Liquid | mat::Kind::Gas) && w.body[j] == 0 {
                     next.push(j);
                 }
             }
@@ -1036,6 +1248,12 @@ fn an_gas(a: u16) -> (Mat, u16, f32) {
         CARBONATE => (CO2, 0, 1.0),
         HYDROXIDE => (STEAM, 0, 0.5),
         SULFITE | SULFIDE => (SO2, 0, 1.0),
+        // 2 MnO₄⁻ → MnO₂ + MnO₄²⁻... here: half a mole of oxygen each.
+        PERMANGANATE => (OXYGEN, 0, 0.5),
+        // (Burning off: carbon dioxide, four a dmgH.)
+        DMG => (CO2, 0, 4.0),
+        AMMINE => (AMMONIA, 0, 2.0),
+        CHROMATE | DICHROMATE => (OXYGEN, 0, 0.75),
         _ => (NO2, 0, 1.0),
     }
 }
@@ -1075,11 +1293,13 @@ pub fn heat(w: &mut World, i: usize, dh: f32) -> bool {
     }
     w.mark(i);
     // (Faster the hotter past it.)
-    let rate = 8.0 * (1.0 + (t - tb) / 100.0).min(5.0);
+    // (Ammonium dichromate, once going, burns through fast.)
+    let volcano = p == Pair::new(Cat::Nh4, DICHROMATE);
+    let rate = 8.0 * (1.0 + (t - tb) / 100.0).min(5.0) * if volcano { 4.0 } else { 1.0 };
     if !w.rng.chance((rate * dt).min(1.0)) {
         return true;
     }
-    let bite = BITE.min(w.fuel[i].max(0.0));
+    let bite = (if volcano { 5.0 * BITE } else { BITE }).min(w.fuel[i].max(0.0));
     let (nc, na, eq) = formula(p);
     // Formulas of the salt broken down (a m³).
     let formulas = bite * crystal_eq(p) * 1000.0 / eq;
@@ -1100,6 +1320,13 @@ pub fn heat(w: &mut World, i: usize, dh: f32) -> bool {
             }
             heat_out = if p.a == NITRATE { 118e3 } else { 300e3 };
         }
+        // (NH₄)₂Cr₂O₇ → Cr₂O₃ + N₂ + 4 H₂O: the volcano, which keeps
+        // itself going.
+        (Cat::Nh4, DICHROMATE, _) => {
+            gases.push((NITROGEN, 0, 1.0));
+            gases.push((STEAM, 0, 4.0));
+            heat_out = 300e3;
+        }
         (Cat::Nh4, CHLORIDE, _) => {
             gases.push((AMMONIA, 0, 1.0));
             gases.push((HCL_GAS, 0, 1.0));
@@ -1112,9 +1339,10 @@ pub fn heat(w: &mut World, i: usize, dh: f32) -> bool {
     }
     let (x0, y0) = (i % w.w, i / w.w);
     let tg = w.t[i];
-    for &(gm, ga, n) in &gases {
-        if !put_gas(w, i, false, gm, n * formulas, tg) {
-            // Nowhere for the gas: it waits.
+    for (z, &(gm, ga, n)) in gases.iter().enumerate() {
+        if !put_gas(w, i, false, gm, n * formulas, tg) && z == 0 {
+            // Nowhere for the gas: it waits. (Past the first, what's
+            // already out stays out: going on beats making it twice.)
             return true;
         }
         if ga != 0 {
@@ -1128,8 +1356,25 @@ pub fn heat(w: &mut World, i: usize, dh: f32) -> bool {
         }
     }
     // (It takes heat to break, ~100 kJ a mole; ammonium nitrate gives it.)
-    let dtemp = heat_out * formulas * mat::VOL / w.cap(i).max(1e-9);
-    w.t[i] += dtemp.clamp(-30.0, 300.0);
+    let q = heat_out * formulas * mat::VOL;
+    if q > 0.0 {
+        // (Giving heat, half of it to what's beside it: a front that
+        // keeps itself going through the pile.)
+        let nbs: Vec<usize> = N4.iter().filter_map(|&(dx, dy)| w.nb(x0, y0, dx, dy)).filter(|&j| w.mat[j] != EMPTY && mat::get(w.mat[j]).kind != mat::Kind::Gas).collect();
+        if !nbs.is_empty() {
+            let each = 0.5 * q / nbs.len() as f32;
+            for &j in &nbs {
+                w.t[j] += (each / w.cap(j).max(1e-9)).min(300.0);
+                w.mark(j);
+            }
+            w.t[i] += (0.5 * q / w.cap(i).max(1e-9)).min(300.0);
+        } else {
+            w.t[i] += (q / w.cap(i).max(1e-9)).min(300.0);
+        }
+    } else {
+        let dtemp = q / w.cap(i).max(1e-9);
+        w.t[i] += dtemp.max(-30.0);
+    }
     w.fuel[i] -= bite;
     if w.fuel[i] > 1e-3 {
         return true;
@@ -1205,8 +1450,28 @@ fn roast(w: &mut World, i: usize, p: Pair, leaves: Leaves, dt: f32) -> bool {
 /// Crystal cell i (pair p) used up by breaking down or roasting: what's
 /// left, from the whole cell's metal (by chance, by the mole).
 fn residue(w: &mut World, i: usize, p: Pair, leaves: Leaves) {
-    let mol = cat_mol_per_cell(p);
+    let mut mol = cat_mol_per_cell(p);
     let t = w.t[i];
+    // What's left of the anion's own metal: ammonium dichromate's green
+    // chromium oxide (two chromiums a formula); a permanganate's
+    // manganese dioxide (as much of it as of the cation's oxide: one or
+    // the other a cell).
+    let own = match p.a {
+        DICHROMATE if p.c == Cat::Nh4 => Some((metal_index("Cr"), 1.0)),
+        PERMANGANATE if w.rng.chance(0.5) => Some((metal_index("Mn"), 2.0 * formula(p).1 / formula(p).0)),
+        _ => None,
+    };
+    let (p, leaves) = match own {
+        Some((k, per)) => {
+            mol *= per;
+            (Pair::metal(k, p.a), Leaves::Oxide)
+        }
+        None if p.a == PERMANGANATE => {
+            mol *= 2.0;
+            (p, leaves)
+        }
+        None => (p, leaves),
+    };
     let (to, to_aux, per_cell) = match (p.c, leaves) {
         (Cat::M(k, _), Leaves::Metal) => {
             let m = if t >= METALS[k].melt { mat::metal_molten(k) } else { mat::metal_solid(k) };

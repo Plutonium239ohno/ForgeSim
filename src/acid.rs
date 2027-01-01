@@ -277,6 +277,9 @@ fn meet(w: &mut World, i: usize, j: usize, (p, n1): (Pair, f32), (q, n2): (Pair,
         }
         return false;
     }
+    if let Some(done) = special_meet(w, i, j, (p, n1), (q, n2), dt) {
+        return done;
+    }
     if p.c == q.c || p.a == q.a {
         return false;
     }
@@ -340,6 +343,202 @@ fn meet(w: &mut World, i: usize, j: usize, (p, n1): (Pair, f32), (q, n2): (Pair,
         }
     }
     true
+}
+
+/// Ammonias an equivalent of metal k's ammine complex holds (Cu(NH₃)₄²⁺:
+/// two; Ni(NH₃)₆²⁺: three; Ag(NH₃)₂⁺: two). None: it forms none here.
+pub fn ammines(k: usize) -> Option<f32> {
+    match sym(k) {
+        "Cu" | "Zn" | "Cd" | "Ag" => Some(2.0),
+        "Ni" | "Co" => Some(3.0),
+        _ => None,
+    }
+}
+
+/// Is p a strong acid (hydrochloric, sulfuric, nitric...)?
+fn strong_acid(p: Pair) -> bool {
+    p.c == Cat::H && matches!(salts::kind(p), Some(Kind::Acid { .. })) && p.a != an::FLUORIDE
+}
+
+/// Solutions meeting that do more than swap partners: chromate and acid
+/// (dichromate), dichromate and lye (chromate), permanganate and
+/// hydrochloric acid (chlorine), an ammine complex and acid (the metal's
+/// salt and the ammonium's). None: not one of these.
+fn special_meet(w: &mut World, i: usize, j: usize, (p, n1): (Pair, f32), (q, n2): (Pair, f32), dt: f32) -> Option<bool> {
+    for ((a, na, ia), (b, nb, ib)) in [((p, n1, i), (q, n2, j)), ((q, n2, j), (p, n1, i))] {
+        // (Products: solutions, and chlorine moles a m³.)
+        let (sols, cl2, heat): (Vec<(Pair, f32)>, f32, f32) = if a.a == an::CHROMATE && strong_acid(b) {
+            // 2 CrO₄²⁻ + 2 H⁺ → Cr₂O₇²⁻ + H₂O: yellow to orange.
+            let x = nb.min(0.5 * na);
+            let (d, s2) = (Pair::new(a.c, an::DICHROMATE), salts::with_metal(Pair::new(a.c, b.a)));
+            if salts::kind(d).is_none() || salts::kind(s2).is_none() {
+                return Some(false);
+            }
+            (vec![(d, x), (s2, x), (a, na - 2.0 * x), (b, nb - x)], 0.0, 0.0)
+        } else if a.a == an::DICHROMATE && b.a == an::HYDROXIDE && b.c != Cat::H {
+            // Cr₂O₇²⁻ + 2 OH⁻ → 2 CrO₄²⁻ + H₂O: orange to yellow.
+            let x = nb.min(na);
+            let (c1, c2) = (Pair::new(a.c, an::CHROMATE), Pair::new(b.c, an::CHROMATE));
+            if salts::kind(c1).is_none() || salts::kind(c2).is_none() {
+                return Some(false);
+            }
+            let made = if c1 == c2 { vec![(c1, 2.0 * x)] } else { vec![(c1, x), (c2, x)] };
+            (made.into_iter().chain([(a, na - x), (b, nb - x)]).collect(), 0.0, NEUTRAL_HEAT * x * 1000.0 * VOL)
+        } else if a.a == an::PERMANGANATE && b == Pair::new(Cat::H, an::CHLORIDE) {
+            // 2 MnO₄⁻ + 16 HCl → 2 Cl⁻ + 2 Mn²⁺ + 5 Cl₂ + 8 H₂O: an
+            // equivalent of permanganate takes eight of the acid.
+            let x = na.min(nb / 8.0);
+            let (kcl, mn) = (Pair::new(a.c, an::CHLORIDE), Pair::metal(salts::metal_index("Mn"), an::CHLORIDE));
+            if salts::kind(kcl).is_none() {
+                return Some(false);
+            }
+            (vec![(mn, 2.0 * x), (kcl, x), (a, na - x), (b, nb - 8.0 * x)], 2.5 * x * 1000.0, 0.0)
+        } else if a.a == an::AMMINE && strong_acid(b) {
+            // [Cu(NH₃)₄](OH)₂ + 6 H⁺ → Cu²⁺ + 4 NH₄⁺ + 2 H₂O.
+            let Cat::M(k, _) = a.c else { return Some(false) };
+            let l = ammines(k).unwrap_or(2.0);
+            let x = na.min(nb / (1.0 + l));
+            let (ms, nh) = (salts::with_metal(Pair::new(a.c, b.a)), salts::with_metal(Pair::new(Cat::Nh4, b.a)));
+            if salts::kind(ms).is_none() || salts::kind(nh).is_none() {
+                return Some(false);
+            }
+            (vec![(ms, x), (nh, l * x), (a, na - x), (b, nb - (1.0 + l) * x)], 0.0, NEUTRAL_HEAT * (1.0 + l) * x * 1000.0 * VOL)
+        } else {
+            continue;
+        };
+        w.mark(i);
+        if !w.rng.chance((4.0 * dt).min(1.0)) {
+            return Some(true);
+        }
+        let sols: Vec<(Pair, f32)> = sols.into_iter().filter(|&(_, n)| n > LEAST).collect();
+        place_or_lump(w, &[ia, ib], &sols);
+        if heat > 0.0 {
+            let c = w.cap(ia) + w.cap(ib);
+            w.t[ia] += heat / c;
+            w.t[ib] += heat / c;
+        }
+        if cl2 > 0.0 {
+            let t = w.t[ia];
+            bubble(w, ia, CHLORINE, cl2, t);
+        }
+        return Some(true);
+    }
+    None
+}
+
+/// Ammonia water i (n eq/L) on solid j (metal hydroxide, oxide,
+/// carbonate; silver chloride, bromide): the metal's ammine complex, deep
+/// blue for copper. The solid's anion, if not hydroxide or oxide, goes
+/// with ammonium.
+fn ammine_dissolve(w: &mut World, i: usize, j: usize, n: f32, (sp, e, rate): (Pair, f32, f32), dt: f32) -> bool {
+    let Cat::M(k, _) = sp.c else { return false };
+    let Some(l) = ammines(k) else { return false };
+    let silver = sym(k) == "Ag";
+    let ok = match sp.a {
+        an::HYDROXIDE | an::OXIDE | an::CARBONATE => true,
+        an::CHLORIDE => silver,
+        // (Silver bromide only in strong ammonia; iodide not at all.)
+        an::BROMIDE => silver && n > 5.0,
+        _ => false,
+    };
+    let to = Pair::new(Cat::M(k, false), an::AMMINE);
+    if !ok || salts::kind(to).is_none() {
+        return false;
+    }
+    let extra = if matches!(sp.a, an::HYDROXIDE | an::OXIDE) { 0.0 } else { 1.0 };
+    let nh = Pair::new(Cat::Nh4, sp.a);
+    if extra > 0.0 && salts::kind(nh).is_none() {
+        return false;
+    }
+    w.mark(i);
+    let slow = if sp.a == an::OXIDE { 0.2 } else { 1.0 };
+    if !w.rng.chance((rate * slow * (n / 5.0).min(1.5) * dt).min(1.0)) {
+        return true;
+    }
+    let room = salts::saturated(to, w.t[i]);
+    let have = w.fuel[j].max(0.0) * e;
+    let x = (n / (l + extra)).min(have).min(room);
+    if x < LEAST {
+        return true;
+    }
+    let mut sols = vec![(to, x), (nh, extra * x), (Pair::new(Cat::Nh4, an::HYDROXIDE), n - (l + extra) * x)];
+    sols.retain(|&(_, a)| a > LEAST);
+    w.fuel[j] -= x / e;
+    let gone = w.fuel[j] <= 1e-3;
+    let cells: Vec<usize> = if gone { vec![i, j] } else { vec![i] };
+    if gone {
+        let t = w.t[j];
+        w.set(j, WATER, t);
+    }
+    place_or_lump(w, &cells, &sols);
+    true
+}
+
+/// Concentrated sulfuric acid i on a solid salt j of a volatile acid
+/// (salt, fluorite, saltpetre, a bromide): sets that acid free (2 NaCl +
+/// H₂SO₄ → Na₂SO₄ + 2 HCl: hydrogen chloride fumes off; hydrofluoric,
+/// nitric, hydrobromic acid go into the water beside it).
+fn frees_acid(w: &mut World, i: usize, j: usize, n: f32, (sp, e, rate): (Pair, f32, f32), dt: f32) -> bool {
+    if n < 0.7 * 36.8 || sp.c == Cat::H || !matches!(sp.a, an::CHLORIDE | an::FLUORIDE | an::NITRATE | an::BROMIDE) {
+        return false;
+    }
+    let sulf = salts::with_metal(Pair::new(sp.c, an::SULFATE));
+    let freed = Pair::new(Cat::H, sp.a);
+    if salts::kind(sulf).is_none() {
+        return false;
+    }
+    w.mark(i);
+    if !w.rng.chance((rate * 0.5 * dt).min(1.0)) {
+        return true;
+    }
+    let have = w.fuel[j].max(0.0) * e;
+    let x = (0.2 * n).min(have);
+    if x < LEAST {
+        return true;
+    }
+    let left = Pair::new(Cat::H, an::SULFATE);
+    let mut sols = vec![(left, n - x), (sulf, x)];
+    let gas = sp.a == an::CHLORIDE;
+    if !gas {
+        sols.push((freed, x));
+    }
+    sols.retain(|&(_, a)| a > LEAST);
+    w.fuel[j] -= x / e;
+    let gone = w.fuel[j] <= 1e-3;
+    if gone {
+        let t = w.t[j];
+        w.set(j, WATER, t);
+    }
+    let cells: Vec<usize> = if gone { vec![i, j] } else { vec![i] };
+    place_or_lump(w, &cells, &sols);
+    if gas {
+        let t = w.t[i];
+        bubble(w, i, HCL_GAS, x * 1000.0, t);
+    }
+    true
+}
+
+/// As `place` (solutions only); with nowhere beside them for all, each
+/// cell takes one of them, by chance as much as there is of it, at the
+/// strength of them all: by the mole on average.
+fn place_or_lump(w: &mut World, cells: &[usize], sols: &[(Pair, f32)]) {
+    if place(w, cells, sols, &[]) {
+        return;
+    }
+    let total: f32 = sols.iter().map(|s| s.1).sum();
+    let each = total / cells.len() as f32;
+    for &c in cells {
+        let mut r = w.rng.f32() * total;
+        let mut pick = sols[sols.len() - 1].0;
+        for &(sp, sn) in sols {
+            if r < sn {
+                pick = sp;
+                break;
+            }
+            r -= sn;
+        }
+        write(w, c, pick, each);
+    }
 }
 
 /// Puts solutions and crystals (cells of them: by chance) into cells i
@@ -457,6 +656,10 @@ fn solid_pair(w: &mut World, j: usize) -> Option<(Pair, f32, f32)> {
         // (Fe₃O₄: one iron(II) to two iron(III).)
         MAGNETITE => (Pair::new(Cat::M(fe, w.rng.chance(2.0 / 3.0)), an::OXIDE), 178.0, 0.3),
         WUSTITE => (Pair::new(Cat::M(fe, false), an::OXIDE), 160.0, 0.3),
+        // Silica: only hydrofluoric acid takes it (4 HF + SiO₂ → SiF₄ +
+        // 2 H₂O), glass faster than sand.
+        GLASS => (Pair::metal(salts::metal_index("Si"), an::OXIDE), 167.0, 0.4),
+        SAND => (Pair::metal(salts::metal_index("Si"), an::OXIDE), 100.0, 0.25),
         OXIDE => {
             let k = solution::metal_of(w.aux[j]);
             // (Chromium's green oxide shrugs acid off.)
@@ -478,6 +681,12 @@ fn solid_pair(w: &mut World, j: usize) -> Option<(Pair, f32, f32)> {
 fn eat(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), (sp, e, rate): (Pair, f32, f32), dt: f32) -> bool {
     if p.c == sp.c || n < LEAST {
         return false;
+    }
+    if p == Pair::new(Cat::Nh4, an::HYDROXIDE) {
+        return ammine_dissolve(w, i, j, n, (sp, e, rate), dt);
+    }
+    if p == Pair::new(Cat::H, an::SULFATE) && frees_acid(w, i, j, n, (sp, e, rate), dt) {
+        return true;
     }
     // What the solution becomes, and what goes off (water, gas).
     let (to, ka, eq_per) = if p.a == an::HYDROXIDE && sp.a == an::HYDROXIDE {
@@ -598,9 +807,13 @@ fn on_metal(w: &mut World, i: usize, j: usize, k: usize, (p, n): (Pair, f32), dt
                 bubble(w, i, NO2, salt * 1000.0, t);
                 return true;
             }
-            if r.series <= 4.0 || r.rate <= 0.0 {
+            // Hydrofluoric acid takes titanium, zirconium, hafnium,
+            // niobium, tantalum through their skin of oxide.
+            let hf = p.a == an::FLUORIDE && matches!(s, "Ti" | "Zr" | "Hf" | "Nb" | "Ta");
+            if !hf && (r.series <= 4.0 || r.rate <= 0.0) {
                 return false;
             }
+            let r = if hf { crate::acid::Reactivity { rate: r.rate.max(0.4), heat: r.heat.max(150e3), ..r } } else { r };
             let prod = Pair::new(Cat::M(k, false), p.a);
             if salts::kind(prod).is_none() {
                 return false;
@@ -646,6 +859,12 @@ fn on_metal(w: &mut World, i: usize, j: usize, k: usize, (p, n): (Pair, f32), dt
                 metal_gone(w, j, t);
                 bubble(w, i, HYDROGEN, n * h2_per_eq * 1000.0, t);
                 return true;
+            }
+            // Cyanide with air dissolves gold and silver (4 Au + 8 CN⁻ + O₂
+            // + 2 H₂O → 4 Au(CN)₂⁻ + 4 OH⁻): the metal's cyanide complex,
+            // and the cation's hydroxide into the water beside it.
+            if p.a == an::CYANIDE && matches!(s, "Au" | "Ag" | "Cu") && kc != k {
+                return leach(w, i, j, k, (p, n), fine, dt);
             }
             // Iron(III) eats copper and the like (etching circuit boards
             // with ferric chloride), going to iron(II): 2 Fe³⁺ + Cu → 2
@@ -872,6 +1091,41 @@ fn oxidise(w: &mut World, i: usize, j: usize, (p, n): (Pair, f32), dt: f32) -> b
     true
 }
 
+/// Cyanide solution i (p, n eq/L) on gold (silver, copper) cell j, with
+/// air beside it: see `on_metal`.
+fn leach(w: &mut World, i: usize, j: usize, k: usize, (p, n): (Pair, f32), fine: f32, dt: f32) -> bool {
+    let prod = Pair::metal(k, an::CYANIDE);
+    let oh = Pair::new(p.c, an::HYDROXIDE);
+    if salts::kind(oh).is_none() {
+        return false;
+    }
+    let (x, y) = (i % w.w, i / w.w);
+    let Some(a) = N4.iter().filter_map(|&(dx, dy)| w.nb(x, y, dx, dy)).find(|&c| oxygen_at(w, c) > 0.0) else { return false };
+    w.mark(i);
+    if !w.rng.chance((0.3 * fine * (n / 2.0).min(1.0) * dt).min(1.0)) {
+        return true;
+    }
+    // (A bite: a fifth of the cyanide a time, as the air brings oxygen.)
+    let x = 0.2 * n;
+    let o2 = x / 4.0 * 1000.0;
+    let got = oxygen_at(w, a).min(o2);
+    if !w.rng.chance(got / o2.max(1e-9)) {
+        take_oxygen(w, a, got);
+        return true;
+    }
+    let mol = x * 1000.0 / salts::charge(prod.c) as f32;
+    if !enough(w, j, k, mol) {
+        return true;
+    }
+    let sols: Vec<(Pair, f32)> = [(prod, x), (p, n - x), (oh, x)].into_iter().filter(|&(_, a)| a > LEAST).collect();
+    place_or_lump(w, &[i], &sols);
+    take_oxygen(w, a, got);
+    take_metal(w, j, k, mol);
+    let t = w.t[i];
+    metal_gone(w, j, t);
+    true
+}
+
 /// Iron(II) (and chromium(II)) hydroxide in air: going to iron(III)'s,
 /// rust brown, as the air brings oxygen.
 fn rust_hydroxide(w: &mut World, i: usize, j: usize, dt: f32) -> bool {
@@ -1032,6 +1286,39 @@ fn absorb_as(w: &mut World, gi: usize, sp: Option<usize>, j: usize, dt: f32) -> 
     // Equivalents a litre the gas makes: what it dissolves as, and with
     // what it reacts.
     let liq = ions_at(w, j);
+    // Chlorine sets bromine and iodine free from their salts (Cl₂ + 2 Br⁻
+    // → 2 Cl⁻ + Br₂): the solution goes to the chloride, the halogen comes
+    // out where the gas was.
+    if g == CHLORINE {
+        let Some((q, n)) = liq else { return false };
+        let el = match q.a {
+            an::BROMIDE => BROMINE,
+            an::IODIDE => IODINE,
+            _ => return false,
+        };
+        let to = Pair::new(q.c, an::CHLORIDE);
+        if salts::kind(to).is_none() || n < LEAST {
+            return false;
+        }
+        w.mark(gi);
+        if !w.rng.chance((4.0 * dt).min(1.0)) {
+            return true;
+        }
+        // (Moles of chlorine a m³ the cell's halide takes; a cell of
+        // bromine or iodine holds ~19 400 moles.)
+        let need = n * 500.0;
+        let got = gmol.min(need);
+        use_gas(w, gi, got);
+        if !w.rng.chance(got / need.max(1e-9)) {
+            return true;
+        }
+        write(w, j, to, n);
+        if w.rng.chance((need / 19_400.0).min(1.0)) {
+            let t = w.t[j];
+            w.set(gi, el, t);
+        }
+        return true;
+    }
     let water = w.mat[j] == WATER;
     let trioxide = g == SO2 && match sp {
         Some(k) => k == crate::gases::s::SO3,

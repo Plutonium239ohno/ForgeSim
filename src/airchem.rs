@@ -105,7 +105,7 @@ pub fn step(w: &mut World, i: usize, dh: f32) -> bool {
     if let Some(j) = j
         && mat::get(w.mat[j]).kind == Kind::Liquid
     {
-        for k in [s::NH3, s::HCL, s::NO2, s::SO3, s::SO2, s::CO2] {
+        for k in [s::NH3, s::HCL, s::NO2, s::SO3, s::SO2, s::CO2, s::CL2] {
             if x[k] > TRACE && crate::acid::absorb_gas(w, i, k, j, dt * 4.0) {
                 any = true;
                 break;

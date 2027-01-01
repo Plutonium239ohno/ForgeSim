@@ -448,6 +448,14 @@ pub const CRUSHED: Mat = ACETONE + 40;
 pub const METAL2: Mat = CRUSHED + 1;
 /// What comes after the third block of metals.
 pub const AFTER_METAL2: Mat = METAL2 + 3 * (NMETALS - MID_METALS) as Mat;
+/// Violet-black crystals that sublime.
+pub const IODINE: Mat = AFTER_METAL2;
+pub const IODINE_VAPOUR: Mat = AFTER_METAL2 + 1;
+/// SiF₄: what hydrofluoric acid makes of glass.
+pub const SIF4: Mat = AFTER_METAL2 + 2;
+/// Hydrogen cyanide.
+pub const HCN: Mat = AFTER_METAL2 + 3;
+pub const AFTER_HALIDES: Mat = AFTER_METAL2 + 4;
 pub const SODIUM: Mat = metal_solid(OLD_METALS);
 pub const POTASSIUM: Mat = metal_solid(OLD_METALS + 1);
 pub const CALCIUM: Mat = metal_solid(OLD_METALS + 2);
@@ -1434,6 +1442,28 @@ fn build() -> Vec<Material> {
         v.push(metal_vapour_mat(k));
     }
     assert_eq!(v.len(), AFTER_METAL2 as usize);
+    // ---- Halogens and the gases of the new anions ----
+    v.push(Material {
+        name: "Iodine",
+        kind: K::Powder,
+        group: G::Ores,
+        color: [62, 44, 78],
+        rho: 4930.0,
+        weight: 2900.0,
+        cp: 214.0,
+        k: 0.45,
+        eps: 0.6,
+        // (Melting at 114 °C and boiling at 184: here it sublimes,
+        // straight to the violet vapour.)
+        up: tr(387.0, IODINE_VAPOUR, 246e3),
+        molar: 0.254,
+        desc: "violet-black crystals: warmed, a violet vapour, nine times as heavy as air, which grows crystals again where it cools. Chlorine sets it free from an iodide",
+        ..BASE
+    });
+    v.push(Material { down: tr(387.0, IODINE, 246e3), molar: 0.254, rho: 4930.0, ..gas("Iodine vapour", [150, 60, 185], 10.6, 145.0, "violet and very heavy: cooled, it grows iodine crystals straight from the vapour") });
+    v.push(Material { molar: 0.104, rho: 1660.0, ..gas("Silicon tetrafluoride", [214, 218, 224], 4.7, 740.0, "what hydrofluoric acid makes of glass and sand: colourless, fuming, heavy") });
+    v.push(Material { molar: 0.027, rho: 690.0, ..gas("Hydrogen cyanide", [220, 226, 212], 1.15, 1330.0, "a little lighter than air, smelling of bitter almonds, deadly: from acid on a cyanide") });
+    assert_eq!(v.len(), AFTER_HALIDES as usize);
     // ---- Boiling that moves with the pressure: the vapours and liquids
     // that boil, and their molar masses ----
     let rock_up = tr(3200.0, ROCK_VAPOUR, 8.7e6);
