@@ -1834,8 +1834,22 @@ impl World {
             let t = self.t_gas_or_vapour(i).max(1.0);
             let dp = rate * if square { 1.0 } else { f } * dt;
             // P = gd·T/T_ambient.
-            let p = (self.gd[i] * t / amb + dp).clamp(1e-3, 2000.0);
-            self.gd[i] = p * amb / t;
+            let p0 = self.gd[i] * t / amb;
+            let p = (p0 + dp).clamp(1e-3, 2000.0);
+            let m = self.mat[i];
+            let in_gt = m == EMPTY || (mat::lite()[m as usize].open && mat::get(m).kind != Kind::Gas);
+            if p > p0 && in_gt && self.settings.gas_heat {
+                // Pumped in at the room's temperature (gas let in at the
+                // cell's own, where it had cooled spreading out, came in
+                // colder each time, down to a few kelvin): p − p0 of it,
+                // cells' worth at ambient, mixed with what's there.
+                let (g0, add) = (self.gd[i].max(0.0), p - p0);
+                let tn = ((g0 * t + add * amb) / (g0 + add)).max(1.0);
+                self.gd[i] = g0 + add;
+                self.set_gt(i, tn);
+            } else {
+                self.gd[i] = p * amb / t;
+            }
             self.pr[i] = p;
             self.mark(i);
         }

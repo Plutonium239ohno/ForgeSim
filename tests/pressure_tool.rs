@@ -99,3 +99,29 @@ fn water_under_pressure_stays_liquid_past_100_c() {
     assert!(p > 2.0, "pressurised: {p:.2} atm");
     assert!(w.count(WATER) > 110, "still liquid: {} of 120", w.count(WATER));
 }
+
+#[test]
+fn pumping_a_sealed_box_doesnt_freeze_its_gas() {
+    // Gas was let in at the cell's own temperature, which the pumped gas
+    // spreading out had cooled: a few seconds' pumping took it to ~70 K
+    // mean, some cells to a few kelvin.
+    let mut w = world(60, 60);
+    w.settings.radiation = false;
+    sealed(&mut w);
+    run(&mut w, 10);
+    pump(&mut w, 30.0, 30.0, 300.0, 2.0);
+    run(&mut w, 30);
+    let (mut g, mut h, mut lo) = (0.0f64, 0.0f64, f32::MAX);
+    for y in 20..40 {
+        for x in 20..40 {
+            let i = w.idx(x, y);
+            g += w.gd[i] as f64;
+            h += (w.gd[i] * w.gt[i]) as f64;
+            lo = lo.min(w.gt[i]);
+        }
+    }
+    let mean = (h / g) as f32;
+    assert!(mean > 270.0, "mean gas temperature {mean} K");
+    assert!(lo > 150.0, "coldest cell {lo} K");
+    assert!(mean_p(&w, 20, 20, 40, 40) > 10.0);
+}

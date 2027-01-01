@@ -589,6 +589,7 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
     let (fw, fh, cw) = (w.w, w.h, c.w);
     let ps = [P(o.gd.as_mut_ptr()), P(o.gt.as_mut_ptr()), P(o.t.as_mut_ptr()), P(o.pr.as_mut_ptr()), P(o.soot.as_mut_ptr()), P(o.u.as_mut_ptr()), P(o.v.as_mut_ptr()), P(o.power.as_mut_ptr()), P(o.o2.as_mut_ptr()), P(o.cu.as_mut_ptr()), P(o.cv.as_mut_ptr())];
     let amb = k.amb;
+    let o2_amb = w.settings.atmosphere.gas().o2;
     let lite = crate::mat::lite();
     (0..c.h).into_par_iter().for_each(|cy| {
         let [gd, gt, tt, pr, soot, uu, vv, pw, o2, cu, cv] = ps;
@@ -759,6 +760,17 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                         }
                     }
                 }
+                // (A solve gone wrong, a NaN or an infinity in what it left
+                // here, leaves the cells as they are rather than spreading
+                // it: a save once held air cells of NaN, spreading a cell a
+                // step.)
+                let sane = gn.is_finite()
+                    && inv.is_finite()
+                    && scale.is_finite()
+                    && o_shift.is_finite()
+                    && s_shift.is_finite()
+                    && tm.iter().all(|v| v.is_finite())
+                    && x_scale.iter().chain(x_shift.iter()).all(|v| v.is_finite());
                 for q in 0..4 {
                     let (i, mine) = cells[q];
                     if i == usize::MAX {
@@ -771,7 +783,7 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                             vv.put(i, 0.0);
                         }
                         o2.put(i, w.o2[i]);
-                        if mine {
+                        if mine && sane {
                             let g = gn / (tm[q] * inv);
                             let mut t = (scale * tm[q]).clamp(1.0, T_MAX);
                             if cfi & F_VAPOUR != 0 {
@@ -821,6 +833,17 @@ pub(super) fn hand_back(w: &World, fcf: &[u8], live: &Spans, c: &Coarse, out: &[
                                 let got = k.ke * (uc * uc + vc * vc) / (kk * kk) * (1.0 - kk * kk) / k.dt;
                                 pw.put(i, pw.get(i) * 0.9 + got * 0.1);
                             }
+                        } else if mine && !(gd.get(i).is_finite() && gt.get(i).is_finite() && w.o2[i].is_finite() && soot.get(i).is_finite()) {
+                            // (A cell already gone to NaN: the room's air
+                            // again, or it fed the next step's NaN.)
+                            gd.put(i, 1.0);
+                            gt.put(i, amb);
+                            if w.mat[i] == crate::mat::EMPTY {
+                                tt.put(i, amb);
+                            }
+                            pr.put(i, 1.0);
+                            o2.put(i, o2_amb);
+                            soot.put(i, 0.0);
                         }
                         cu.put(i, uu.get(i));
                         cv.put(i, vv.get(i));
